@@ -1,0 +1,12 @@
+[package]
+name = "fps_controller"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+avian3d = "0.8.0"
+bevy = { version = "0.20.1", features = ["experimental_pbr_pcss"] }
+rodio = { version = "0.22.2", default-features = false }
+fastrand = "2.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
