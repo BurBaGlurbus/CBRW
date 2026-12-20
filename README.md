@@ -8,7 +8,10 @@ read out of the game with Ghidra; `NOTES.md` maps each game function to the Rust
 
 ## Run the winter dorm
 
-Run `build.bat run` or `cargo run --release`. Click to capture the mouse.
+Run `build.bat run` or `cargo run --release` from any Windows checkout. The
+batch file resolves its own project directory and uses Rust from the normal
+system PATH or the current user's `%USERPROFILE%\.cargo\bin`. Click to capture
+the mouse.
 Use WASD to move, Left Shift to sprint, Space to jump and C to crouch or slide.
 Push into a bunk ladder to climb. R returns you to the opening view. Esc releases the mouse.
 Press E near the pedestal to toggle the ready display or near a snowball pile to

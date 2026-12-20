@@ -29,6 +29,10 @@ Use an issue or pull request title that names the subsystem and the observed gap
 3. Install Crab Game through Steam, or set `CRAB_GAME_DIR` to a folder containing `Crab Game.exe`.
 4. Build and run the sandbox with `build.bat run` or `cargo run --release`.
 
+`build.bat` is project-relative and does not depend on the maintainer's drive,
+username or Steam library path. Use `build.bat` to compile, `build.bat run` to
+launch the sandbox, and `build.bat test` to run the headless movement suite.
+
 The importer reads the local game installation and writes generated data into `target/`. Generated files, Steam files and captured media are ignored and should not be committed.
 
 ## Before opening a pull request

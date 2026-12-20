@@ -1,19 +1,20 @@
 @echo off
-rem Builds the Crab Game controller in release mode.
+rem Builds CBRW in release mode from any Windows checkout.
 rem   build.bat        build only
-rem   build.bat run    build, then start the test level
-rem   build.bat test   build, then run the headless sim tests
+rem   build.bat run    build, then start the dorm sandbox
+rem   build.bat test   build, then run the headless simulation tests
 setlocal
-cd /d "%~dp0"
+pushd "%~dp0"
 
-rem Rust is installed here but is not on PATH.
-set "PATH=%USERPROFILE%\.cargo\bin;C:\Users\ANIMA\.cargo\bin;%PATH%"
+rem rustup normally installs cargo here. Keep the existing PATH intact and
+rem add the conventional per-user location without referring to one account.
+if exist "%USERPROFILE%\.cargo\bin" set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 
 where cargo >nul 2>nul
 if errorlevel 1 (
     echo cargo was not found. Install Rust from https://rustup.rs and try again.
-    pause
-    exit /b 1
+    set "EXIT_CODE=1"
+    goto :finish
 )
 
 echo Building release...
@@ -21,20 +22,25 @@ cargo build --release
 if errorlevel 1 (
     echo.
     echo Build FAILED.
-    pause
-    exit /b 1
+    set "EXIT_CODE=1"
+    goto :finish
 )
 echo.
 echo Build OK: target\release\fps_controller.exe
 
 if /i "%~1"=="run" (
-    start "" "target\release\fps_controller.exe"
-    exit /b 0
+    start "CBRW" /d "%CD%" "target\release\fps_controller.exe"
+    set "EXIT_CODE=0"
+    goto :finish
 )
 if /i "%~1"=="test" (
     cargo test --release --test sim -- --nocapture --test-threads=1
-    pause
-    exit /b %errorlevel%
+    set "EXIT_CODE=%errorlevel%"
+    goto :finish
 )
 
-pause
+set "EXIT_CODE=0"
+
+:finish
+popd
+exit /b %EXIT_CODE%
