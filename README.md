@@ -1,5 +1,7 @@
 # fps_controller
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, testing, rendering comparison and pull request guidance.
+
 A rigidbody first-person controller for **Bevy 0.20** and **Avian 0.8** physics,
 that follows Crab Game's player controller rule for rule. The logic and numbers were
 read out of the game with Ghidra; `NOTES.md` maps each game function to the Rust code.
