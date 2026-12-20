@@ -2,6 +2,26 @@
 
 CBRW is a Rust and Bevy recreation of Crab Game focused on matching the original movement, audio, effects and winter dorm rendering. Contributions that improve measured fidelity are especially useful.
 
+## Mission for a coding agent
+
+Point your coding agent at the repository root and give it this mission:
+
+> Continue the CBRW rewrite toward 1:1 Crab Game behavior and presentation. Inspect the existing Rust implementation before changing it. Compare the result with the locally installed game and supplied reference footage when relevant. Work on one measurable subsystem at a time, preserve working behavior, add or update regression tests, run the required checks, and report the evidence for the change. Do not invent missing values when they can be measured from the reference. Keep proprietary game files local and commit only original source, permitted assets, tests and documentation.
+
+The agent should follow this loop for every task:
+
+1. Read `README.md`, `NOTES.md`, the relevant source files and existing tests.
+2. State the specific fidelity gap being addressed and identify the reference used to measure it.
+3. Make the smallest complete change that closes that gap. Keep movement, rendering, effects and import changes separated when possible.
+4. Run focused tests while iterating, then run `cargo fmt --all -- --check` and `cargo test --release -- --include-ignored --test-threads=1` before handing off.
+5. For visual work, run `cargo run --release -- --dorm-preview`, inspect the matching comparison view, and include before/after captures or a written measurement.
+6. Update `NOTES.md` when a value, source observation or Unity-to-Bevy approximation is added.
+7. Summarize changed files, tests, comparison evidence, known differences and useful next tasks.
+
+The long-term priority order is faithful movement and collision, camera and input behavior, sound and particle timing, scene geometry and materials, lighting and shadows, post-processing, HUD layout, and regression coverage. An agent may choose another order when its measurements show a more important mismatch, but it should explain that choice in the pull request.
+
+Use an issue or pull request title that names the subsystem and the observed gap, such as `Rendering: match dorm doorway shadow falloff`. Do not make broad rewrites, remove tests to make a build pass, or replace comparison evidence with visual guesses.
+
 ## Getting started
 
 1. Fork the repository and clone your fork.
