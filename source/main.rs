@@ -20,7 +20,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use fps_controller::{
     player::controller::{
-        FpsCamera, FpsControllerPlugin, FpsLook, FpsSettings, FpsTuning, player_bundle,
+        FpsCamera, FpsControllerPlugin, FpsLook, FpsSettings, FpsTuning, physics_plugins,
+        player_bundle,
     },
     settings::{ManagedGraphicsCamera, SettingsPlugin},
 };
@@ -79,7 +80,7 @@ fn main() -> std::io::Result<()> {
         });
     app.add_plugins((
         default_plugins,
-        PhysicsPlugins::default(),
+        physics_plugins(),
         FpsControllerPlugin,
         SettingsPlugin,
         SingleThreadedSchedulesPlugin,
@@ -96,6 +97,8 @@ fn main() -> std::io::Result<()> {
         app.add_systems(Startup, spawn_player);
         world::test_level::install(&mut app);
     } else {
+        ui::fade::install(&mut app);
+        ui::hover::install(&mut app);
         ui::menu::install(&mut app)?;
         world::dorm::install(&mut app)?;
         settings::ui::install(&mut app);
@@ -129,6 +132,7 @@ fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
         .id();
     let mut camera = commands.spawn((
         Camera3d::default(),
+        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
         Projection::from(PerspectiveProjection {
             fov: settings.fov.to_radians(),
             near: settings.near_clip,
@@ -145,7 +149,6 @@ fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
                 apply_fov: true,
                 allow_ao: true,
             },
-            bevy::core_pipeline::tonemapping::Tonemapping::Linear,
             Msaa::Off,
         ));
         commands.entity(player).insert((

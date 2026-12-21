@@ -21,11 +21,15 @@
 //! Every vector from the game is mirrored on Z. Yaw and pitch keep Bevy's sign
 //! convention (mouse right turns right, mouse up looks up).
 
+use std::collections::HashMap;
 use std::f32::consts::PI;
 
 use avian3d::prelude::*;
 use bevy::{
-    ecs::entity::EntityHashSet,
+    ecs::{
+        entity::EntityHashSet,
+        system::{SystemParam, lifetimeless::Read},
+    },
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
@@ -654,6 +658,7 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
             Restitution::ZERO.with_combine_rule(CoefficientCombine::Min),
             // Rigidbody: interpolate, continuous speculative, sleepThreshold 0.
             SpeculativeCcd::default(),
+            ActiveCollisionHooks::MODIFY_CONTACTS,
             TransformInterpolation,
             SleepingDisabled,
             // Gravity is integrated by `integrate_forces`, the way PhysX does it
@@ -665,6 +670,210 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
         FpsLook::default(),
         tuning,
     )
+}
+
+// ---------------------------------------------------------------------------
+// World trimesh welding & floor-seam ghost-collision elimination
+// ---------------------------------------------------------------------------
+
+/// Welds coincident vertices (0.1 mm tolerance), removes degenerate triangles,
+/// and builds a triangle-mesh collider with `TrimeshFlags::FIX_INTERNAL_EDGES`
+/// so sliding across flat/coplanar floor triangle edges never triggers ghost
+/// upward bumps. Falls back cleanly for non-manifold map meshes.
+pub fn build_solid_trimesh(vertices: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Option<Collider> {
+    if vertices.is_empty() || indices.is_empty() {
+        return None;
+    }
+    const WELD_SCALE: f32 = 10_000.0; // 0.1 mm grid
+    let mut welded_verts: Vec<Vec3> = Vec::with_capacity(vertices.len());
+    let mut remap: Vec<u32> = Vec::with_capacity(vertices.len());
+    let mut lookup: HashMap<(i64, i64, i64), u32> = HashMap::with_capacity(vertices.len());
+    for v in &vertices {
+        let key = (
+            (v.x * WELD_SCALE).round() as i64,
+            (v.y * WELD_SCALE).round() as i64,
+            (v.z * WELD_SCALE).round() as i64,
+        );
+        let idx = *lookup.entry(key).or_insert_with(|| {
+            let next = welded_verts.len() as u32;
+            welded_verts.push(*v);
+            next
+        });
+        remap.push(idx);
+    }
+
+    let mut clean_tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len());
+    for [a, b, c] in indices {
+        let (Some(&ia), Some(&ib), Some(&ic)) = (
+            remap.get(a as usize),
+            remap.get(b as usize),
+            remap.get(c as usize),
+        ) else {
+            continue;
+        };
+        if ia == ib || ib == ic || ic == ia {
+            continue;
+        }
+        let va = welded_verts[ia as usize];
+        let vb = welded_verts[ib as usize];
+        let vc = welded_verts[ic as usize];
+        if (vb - va).cross(vc - va).length_squared() < 1e-10 {
+            continue;
+        }
+        clean_tris.push([ia, ib, ic]);
+    }
+    if clean_tris.is_empty() {
+        return None;
+    }
+
+    let preferred = TrimeshFlags::FIX_INTERNAL_EDGES
+        | TrimeshFlags::DELETE_BAD_TOPOLOGY_TRIANGLES
+        | TrimeshFlags::DELETE_DEGENERATE_TRIANGLES
+        | TrimeshFlags::DELETE_DUPLICATE_TRIANGLES;
+    if let Ok(col) =
+        Collider::try_trimesh_with_config(welded_verts.clone(), clean_tris.clone(), preferred)
+    {
+        return Some(col);
+    }
+    let fallback = TrimeshFlags::MERGE_DUPLICATE_VERTICES
+        | TrimeshFlags::DELETE_DEGENERATE_TRIANGLES
+        | TrimeshFlags::DELETE_DUPLICATE_TRIANGLES;
+    Collider::try_trimesh_with_config(welded_verts.clone(), clean_tris.clone(), fallback)
+        .or_else(|_| Collider::try_trimesh(welded_verts, clean_tris))
+        .ok()
+}
+
+/// Avian `PhysicsPlugins` configured with [`FloorSeamHooks`] so flush seams
+/// between adjacent floor boxes/meshes never kick the player upward like
+/// invisible rocks.
+pub fn physics_plugins() -> impl PluginGroup {
+    PhysicsPlugins::default().with_collision_hooks::<FloorSeamHooks>()
+}
+
+/// Narrow-phase contact hook that eliminates ghost upward edge normals when the
+/// player slides across flush seams between adjacent static floor colliders
+/// (e.g., tiled `BoxCollider` floors or box-to-trimesh junctions), while leaving
+/// real slopes, curbs, stairs, and walls completely untouched.
+#[derive(SystemParam)]
+pub struct FloorSeamHooks<'w, 's> {
+    players: Query<
+        'w,
+        's,
+        (
+            Read<Position>,
+            Read<LinearVelocity>,
+            Read<FpsController>,
+            Read<FpsTuning>,
+        ),
+    >,
+    statics: Query<
+        'w,
+        's,
+        (Read<Collider>, Read<Position>, Read<Rotation>),
+        (With<RigidBody>, Without<Sensor>, Without<FpsController>),
+    >,
+}
+
+impl CollisionHooks for FloorSeamHooks<'_, '_> {
+    fn modify_contacts(&self, contacts: &mut ContactPair, _commands: &mut Commands) -> bool {
+        let (player_data, other_entity, flip) = if let Ok(p) = self.players.get(contacts.collider1)
+        {
+            (p, contacts.collider2, -1.0_f32)
+        } else if let Ok(p) = self.players.get(contacts.collider2) {
+            (p, contacts.collider1, 1.0_f32)
+        } else {
+            return true;
+        };
+
+        let (player_pos, player_vel, ctrl, tuning) = player_data;
+        if ctrl.noclip || (!ctrl.grounded && player_vel.0.y.abs() > 2.5) {
+            return true;
+        }
+        let Ok((other_col, other_pos, other_rot)) = self.statics.get(other_entity) else {
+            return true;
+        };
+
+        let s = tuning.scale(ctrl.stance);
+        let foot_bottom_y = player_pos.0.y + tuning.foot_sphere_y * s.y
+            - tuning.foot_sphere_radius * s.max_element();
+        let vel_xz = Vec2::new(player_vel.0.x, player_vel.0.z);
+        if vel_xz.length_squared() < 0.04 {
+            return true;
+        }
+
+        for manifold in &mut contacts.manifolds {
+            let outward = manifold.normal * flip;
+            // Already flat floor or downward ceiling normal — nothing to fix.
+            if outward.y >= 0.999_999 || outward.y < -0.1 {
+                continue;
+            }
+            let horiz = Vec2::new(outward.x, outward.z);
+            let hlen = horiz.length();
+            if hlen < 1e-4 {
+                continue;
+            }
+            // Only inspect edge normals opposing horizontal movement.
+            if horiz.dot(vel_xz) >= 0.0 {
+                continue;
+            }
+            // Use the lowest contact point on this manifold; project midpoint onto the static surface.
+            let Some(pt) = manifold.points.iter().min_by(|a, b| {
+                a.point
+                    .y
+                    .partial_cmp(&b.point.y)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }) else {
+                continue;
+            };
+            let on_static = pt.point + outward * (0.5 * pt.penetration);
+            if on_static.y > foot_bottom_y + 0.10 {
+                continue;
+            }
+            // Probe straight down 2.5 cm inside the static collider past the seam edge.
+            let inward_xz = -(horiz / hlen) * 0.025;
+            let probe_origin = Vec3::new(
+                on_static.x + inward_xz.x,
+                foot_bottom_y + 0.18,
+                on_static.z + inward_xz.y,
+            );
+            let Some((toi, face_normal)) = other_col.cast_ray(
+                other_pos.0,
+                *other_rot,
+                probe_origin,
+                Vec3::NEG_Y,
+                0.26,
+                true,
+            ) else {
+                continue;
+            };
+            // If toi <= 0.005, probe started inside a real wall/tall obstacle — keep untouched!
+            if toi <= 0.005 {
+                continue;
+            }
+            let hit_y = probe_origin.y - toi;
+            // Must be a flush top surface (within 2.5 cm of foot bottom) and genuinely flatter
+            // and walkable than the tilted seam edge normal (real ramps match their own face_normal).
+            // Use 1e-6 tolerance because cos(theta) is quadratic near 0 deg (1.8 deg is 0.9995).
+            if (hit_y - foot_bottom_y).abs() <= 0.025
+                && face_normal.y > 0.707
+                && face_normal.y > outward.y + 1e-6
+            {
+                let new_outward = face_normal.normalize_or(Vec3::Y);
+                manifold.normal = new_outward * flip;
+                let new_normal_speed = player_vel.0.dot(new_outward);
+                for p in &mut manifold.points {
+                    // Preserve real vertical separation so a speculative edge contact
+                    // never injects a bogus upward push once rotated to the flat top normal.
+                    let vert_pen = hit_y - foot_bottom_y;
+                    p.penetration = p.penetration.min(vert_pen);
+                    p.base_penetration = p.penetration;
+                    p.normal_speed = new_normal_speed;
+                    p.warm_start_normal_impulse = 0.0;
+                }
+            }
+        }
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------

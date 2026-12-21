@@ -15,7 +15,7 @@ fn app_at(start: Vec3) -> (App, Entity) {
         TransformPlugin,
         AssetPlugin::default(),
         bevy::mesh::MeshPlugin,
-        PhysicsPlugins::default(),
+        physics_plugins(),
         FpsControllerPlugin,
     ))
     .init_resource::<ButtonInput<KeyCode>>()
@@ -369,4 +369,165 @@ fn jump_across_render_rates() {
         assert!((3.24..3.36).contains(&peak));
         assert!((0.76..0.89).contains(&landing.unwrap()));
     }
+}
+
+#[test]
+fn floor_seams_do_not_pop_player() {
+    fn build_unwelded_grid() -> (Vec<Vec3>, Vec<[u32; 3]>) {
+        // Flat 60x60 m floor split into 2 m x 2 m quads (1800 unwelded triangles) at y = 0.0
+        let mut verts = Vec::new();
+        let mut indices = Vec::new();
+        let step = 2.0_f32;
+        for iz in -15..15 {
+            for ix in -15..15 {
+                let x0 = ix as f32 * step;
+                let x1 = x0 + step;
+                let z0 = iz as f32 * step;
+                let z1 = z0 + step;
+                let base = verts.len() as u32;
+                verts.push(Vec3::new(x0, 0.0, z0));
+                verts.push(Vec3::new(x0, 0.0, z1));
+                verts.push(Vec3::new(x1, 0.0, z1));
+                indices.push([base, base + 1, base + 2]);
+                verts.push(Vec3::new(x0, 0.0, z0));
+                verts.push(Vec3::new(x1, 0.0, z1));
+                verts.push(Vec3::new(x1, 0.0, z0));
+                indices.push([base + 3, base + 4, base + 5]);
+            }
+        }
+        (verts, indices)
+    }
+
+    fn run_floor_test(
+        label: &str,
+        spawn_floor: impl FnOnce(&mut App),
+        start: Vec3,
+    ) -> (f32, f32, usize, Vec3) {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            physics_plugins(),
+            FpsControllerPlugin,
+        ))
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
+        .insert_resource(Gravity(Vec3::NEG_Y * 9.81))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / 100.0,
+        )));
+        spawn_floor(&mut app);
+        let p = app
+            .world_mut()
+            .spawn(player_bundle(FpsTuning::default(), start))
+            .id();
+        app.finish();
+        app.cleanup();
+
+        run(&mut app, 1.0);
+        let rest_y = pos(&app, p).y;
+        press(&mut app, KeyCode::KeyW);
+        press(&mut app, KeyCode::ShiftLeft);
+        let mut max_lift = 0.0_f32;
+        let mut max_vy = 0.0_f32;
+        let mut air_ticks = 0usize;
+        for _ in 0..200 {
+            app.update();
+            clear_just(&mut app);
+            let dy = pos(&app, p).y - rest_y;
+            let vy = vel(&app, p).y;
+            max_lift = max_lift.max(dy);
+            max_vy = max_vy.max(vy);
+            if dy > 0.02 || !ctrl(&app, p).grounded {
+                air_ticks += 1;
+            }
+        }
+        let end_pos = pos(&app, p);
+        println!(
+            "{label}: rest_y={rest_y:.4}, max_lift={max_lift:.4} m, max_vy={max_vy:.4} m/s, bump_ticks={air_ticks}, end_pos={end_pos:.2}"
+        );
+        (max_lift, max_vy, air_ticks, end_pos)
+    }
+
+    // 1. Unwelded trimesh passed through build_solid_trimesh -> zero ghost lift.
+    let (lift, vy, bumps, _) = run_floor_test(
+        "build_solid_trimesh (1800 unwelded tris)",
+        |app| {
+            let (v, i) = build_unwelded_grid();
+            let col = build_solid_trimesh(v, i).expect("welded trimesh");
+            app.world_mut()
+                .spawn((Transform::default(), RigidBody::Static, col));
+        },
+        Vec3::new(0.0, 2.5, 25.0),
+    );
+    assert!(lift < 0.01, "trimesh floor popped player by {lift:.4} m");
+    assert!(vy < 0.1, "trimesh floor kicked vy={vy:.4} m/s");
+    assert_eq!(bumps, 0, "trimesh floor had {bumps} bump ticks");
+
+    // 2. Flush adjacent cuboids (2 m tiles) -> FloorSeamHooks kills seam launches.
+    let (lift, vy, bumps, _) = run_floor_test(
+        "flush adjacent cuboids (2m tiles)",
+        |app| {
+            for iz in -15..15 {
+                app.world_mut().spawn((
+                    Transform::from_xyz(0.0, -0.5, iz as f32 * 2.0 + 1.0),
+                    RigidBody::Static,
+                    Collider::cuboid(60.0, 1.0, 2.0),
+                ));
+            }
+        },
+        Vec3::new(0.0, 2.5, 25.0),
+    );
+    assert!(lift < 0.01, "adjacent cuboids popped player by {lift:.4} m");
+    assert!(vy < 0.1, "adjacent cuboids kicked vy={vy:.4} m/s");
+    assert_eq!(bumps, 0, "adjacent cuboids had {bumps} bump ticks");
+
+    // 3. Real 25-degree ramp is still climbed cleanly (not flattened).
+    let (ramp_lift, _, _, _) = run_floor_test(
+        "real 25-deg ramp",
+        |app| {
+            app.world_mut().spawn((
+                Transform::from_xyz(0.0, -0.5, 20.0),
+                RigidBody::Static,
+                Collider::cuboid(20.0, 1.0, 30.0),
+            ));
+            let angle = 25.0_f32.to_radians();
+            app.world_mut().spawn((
+                Transform::from_xyz(0.0, 1.8, -4.0).with_rotation(Quat::from_rotation_x(angle)),
+                RigidBody::Static,
+                Collider::cuboid(20.0, 1.0, 20.0),
+            ));
+        },
+        Vec3::new(0.0, 2.5, 16.0),
+    );
+    assert!(
+        ramp_lift > 1.5,
+        "player should climb real 25-deg ramp, got lift={ramp_lift:.3}"
+    );
+
+    // 4. Real vertical wall still blocks the player.
+    let (_, _, _, wall_end) = run_floor_test(
+        "real vertical wall",
+        |app| {
+            app.world_mut().spawn((
+                Transform::from_xyz(0.0, -0.5, 0.0),
+                RigidBody::Static,
+                Collider::cuboid(60.0, 1.0, 60.0),
+            ));
+            app.world_mut().spawn((
+                Transform::from_xyz(0.0, 2.0, 10.0),
+                RigidBody::Static,
+                Collider::cuboid(20.0, 4.0, 1.0),
+            ));
+        },
+        Vec3::new(0.0, 2.5, 18.0),
+    );
+    assert!(
+        wall_end.z > 10.4,
+        "wall at z=10.5 should block player, ended at z={:.2}",
+        wall_end.z
+    );
 }

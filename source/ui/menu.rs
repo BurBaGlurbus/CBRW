@@ -7,7 +7,13 @@ use crate::{
     AppMode,
     map::{MapPickerState, open_map_picker},
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
-    sound::{MenuAudioHandles, PcmClip, decode_pcm_chunk, play_btn_sfx},
+    sound::{
+        MenuAudioHandles, PcmClip, UiSfxCooldown, decode_pcm_chunk, derive_hover_clip, play_btn_sfx,
+    },
+    ui::{
+        fade::{FadeState, TransitionTarget, UiFadeIn},
+        hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+    },
 };
 use avian3d::prelude::{Physics, PhysicsTime};
 use bevy::{
@@ -53,11 +59,6 @@ const DRAG_SPEED_MULT: f32 = 4.0; // DAT_1818c0c10
 const DRAG_MIN_SPEED: f32 = 40.0; // DAT_1818c0c90
 const DRAG_MAX_SPEED: f32 = 1500.0; // DAT_181a337e4
 const DRAG_STOP_EPS: f32 = 0.1; // DAT_1818b3030
-
-// ButtonHoverAnim (0x177D920 / 0x177D6D0) constants.
-const HOVER_SCALE_OFFSET: f32 = 0.1; // 0x3dcccccd
-const HOVER_LERP_RATE: f32 = 25.0; // DAT_1818c0c58
-const HOVER_SNAP_EPS: f32 = 0.02; // DAT_1818cd2cc
 
 // Snow ParticleSystem (#1684) measured constants (Z-mirrored origin).
 const SNOW_ORIGIN: Vec3 = Vec3::new(8.718, 8.0, 5.5);
@@ -246,49 +247,6 @@ impl DragRotate {
 
     fn add_drag(&mut self, dx: f32) {
         self.rot_vel = (self.rot_vel - dx).clamp(-DRAG_MAX_VEL, DRAG_MAX_VEL);
-    }
-}
-
-#[derive(Component)]
-struct HoverScale {
-    target: f32,
-    current: f32,
-    done: bool,
-}
-
-impl Default for HoverScale {
-    fn default() -> Self {
-        Self {
-            target: 0.0,
-            current: 1.0,
-            done: true,
-        }
-    }
-}
-
-impl HoverScale {
-    fn enter(&mut self) {
-        self.target = 1.0;
-        self.done = false;
-    }
-
-    fn exit(&mut self) {
-        self.target = 0.0;
-        self.done = false;
-    }
-
-    fn step(&mut self, dt: f32) -> f32 {
-        if self.done {
-            return self.current;
-        }
-        let goal = 1.0 + HOVER_SCALE_OFFSET * self.target;
-        let alpha = (dt * HOVER_LERP_RATE).clamp(0.0, 1.0);
-        self.current += (goal - self.current) * alpha;
-        if (goal - self.current).abs() < HOVER_SNAP_EPS {
-            self.current = goal;
-            self.done = true;
-        }
-        self.current
     }
 }
 
@@ -493,9 +451,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
                 update_drag_rotate,
                 update_music,
                 sync_main_menu_visibility,
-                sync_button_hover,
                 handle_button_clicks,
-                update_hover_scales,
                 handle_escape_close,
             )
                 .run_if(in_state(AppMode::Menu)),
@@ -521,8 +477,10 @@ fn init_menu_audio(
     if existing.is_some() {
         return;
     }
+    let hover_clip = derive_hover_clip(&assets.clips[0]);
     let handles = MenuAudioHandles {
         btn_press: audio.add(assets.clips[0].clone()),
+        btn_hover: audio.add(hover_clip),
         lobby: audio.add(assets.clips[1].clone()),
         main_theme: audio.add(assets.clips[2].clone()),
     };
@@ -998,8 +956,10 @@ fn spawn_menu(
     let (lobby_handle, theme_handle) = if let Some(h) = existing_audio {
         (h.lobby.clone(), h.main_theme.clone())
     } else {
+        let hover_clip = derive_hover_clip(&assets.clips[0]);
         let handles = MenuAudioHandles {
             btn_press: audio.add(assets.clips[0].clone()),
+            btn_hover: audio.add(hover_clip),
             lobby: audio.add(assets.clips[1].clone()),
             main_theme: audio.add(assets.clips[2].clone()),
         };
@@ -1229,8 +1189,11 @@ fn spawn_menu_ui(
                                 Hovered::default(),
                                 action,
                                 HoverScale::default(),
+                                HoverChildImageTint::menu_text(),
+                                HoverSfx::default(),
                                 Node {
                                     height: unit(60.0),
+                                    padding: UiRect::right(unit(18.0)),
                                     align_items: AlignItems::Center,
                                     justify_content: JustifyContent::FlexStart,
                                     ..default()
@@ -1239,6 +1202,7 @@ fn spawn_menu_ui(
                             ))
                             .with_children(|btn| {
                                 btn.spawn((
+                                    Pickable::IGNORE,
                                     Node {
                                         width: unit(w),
                                         height: unit(h),
@@ -1526,7 +1490,10 @@ fn spawn_overlay(
                 p.spawn((
                     Hovered::default(),
                     MenuAction::CloseOverlay,
-                    HoverScale::default(),
+                    HoverScale::with_offset(0.05),
+                    HoverBgTint::auto(Color::srgb(0.239, 0.239, 0.322)),
+                    HoverChildImageTint::menu_text(),
+                    HoverSfx::default(),
                     Node {
                         padding: UiRect::axes(unit(18.0), unit(8.0)),
                         ..default()
@@ -1536,6 +1503,7 @@ fn spawn_overlay(
                 ))
                 .with_children(|b| {
                     b.spawn((
+                        Pickable::IGNORE,
                         Node {
                             width: unit(bw),
                             height: unit(bh),
@@ -1577,6 +1545,7 @@ fn spawn_overlay(
             MenuEntity,
             OverlayRoot,
             Hovered::default(),
+            UiFadeIn::backdrop(0.45),
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
@@ -1585,7 +1554,7 @@ fn spawn_overlay(
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
         ))
         .with_children(|backdrop| {
             backdrop
@@ -1618,6 +1587,12 @@ fn spawn_overlay(
                         hdr.spawn((
                             Hovered::default(),
                             MenuAction::CloseOverlay,
+                            HoverBgTint::new(
+                                Color::srgba(0.0, 0.0, 0.0, 0.3),
+                                Color::srgba(0.85, 0.14, 0.14, 0.85),
+                                Color::srgba(0.65, 0.08, 0.08, 0.95),
+                            ),
+                            HoverSfx::default(),
                             Node {
                                 width: unit(44.0),
                                 height: unit(44.0),
@@ -1629,6 +1604,7 @@ fn spawn_overlay(
                         ))
                         .with_children(|b| {
                             b.spawn((
+                                Pickable::IGNORE,
                                 Node {
                                     width: unit(cw),
                                     height: unit(ch),
@@ -1762,12 +1738,14 @@ fn update_drag_rotate(
 fn update_music(
     time: Res<Time>,
     settings: Res<GameSettings>,
+    fade: Res<FadeState>,
     mut music: Query<(&mut MenuMusic, Option<&mut AudioSink>)>,
     mut ambience: Query<&mut AudioSink, (With<MenuAmbience>, Without<MenuMusic>)>,
     mut last_music_vol: Local<Option<f32>>,
-    mut ambience_set: Local<bool>,
+    mut last_amb_vol: Local<Option<f32>>,
 ) {
     // GlobalVolume already applies settings.master_volume() (AudioListener.volume).
+    let duck = fade.audio_duck_factor();
     let target_music = settings.music_volume() * MUSIC_VOL_SCALE;
     for (mut m, sink) in &mut music {
         if m.timer < m.fade_secs {
@@ -1777,7 +1755,7 @@ fn update_music(
         let vol = if target_music <= 0.001 {
             0.0
         } else {
-            m.start_vol + (target_music - m.start_vol) * frac
+            (m.start_vol + (target_music - m.start_vol) * frac) * duck
         };
         if let Some(mut sink) = sink {
             if last_music_vol.is_none_or(|prev| (prev - vol).abs() > 1e-4) {
@@ -1786,10 +1764,11 @@ fn update_music(
             }
         }
     }
-    if !*ambience_set {
+    let amb_vol = AMBIENCE_VOL * duck;
+    if last_amb_vol.is_none_or(|prev| (prev - amb_vol).abs() > 1e-4) {
         for mut sink in &mut ambience {
-            sink.set_volume(Volume::Linear(AMBIENCE_VOL));
-            *ambience_set = true;
+            sink.set_volume(Volume::Linear(amb_vol));
+            *last_amb_vol = Some(amb_vol);
         }
     }
 }
@@ -1810,45 +1789,31 @@ fn sync_main_menu_visibility(
     }
 }
 
-fn update_hover_scales(time: Res<Time>, mut buttons: Query<(&mut HoverScale, &mut UiTransform)>) {
-    let dt = time.delta_secs();
-    for (mut hover, mut tf) in &mut buttons {
-        if hover.done {
-            continue;
-        }
-        let s = hover.step(dt);
-        tf.scale = Vec2::splat(s);
-    }
-}
-
-fn sync_button_hover(mut buttons: Query<(&Hovered, &mut HoverScale), Changed<Hovered>>) {
-    for (hovered, mut scale) in &mut buttons {
-        // ButtonSfx.OnPointerEnter (0x2257B0) is silent; only ButtonHoverAnim runs.
-        if hovered.get() {
-            scale.enter();
-        } else {
-            scale.exit();
-        }
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn handle_button_clicks(
     mut commands: Commands,
+    time: Res<Time>,
     mut clicks: MessageReader<PointerClick>,
-    handles: Res<MenuAudioHandles>,
+    (handles, mut cooldown): (Res<MenuAudioHandles>, ResMut<UiSfxCooldown>),
     fonts: Res<MenuFonts>,
     settings: Res<GameSettings>,
-    mut settings_ui: ResMut<SettingsUiState>,
-    mut picker: ResMut<MapPickerState>,
+    (mut settings_ui, mut picker, mut overlay, mut fade): (
+        ResMut<SettingsUiState>,
+        ResMut<MapPickerState>,
+        ResMut<ActiveOverlay>,
+        ResMut<FadeState>,
+    ),
     mut images: ResMut<Assets<Image>>,
-    mut overlay: ResMut<ActiveOverlay>,
-    mut next_mode: ResMut<NextState<AppMode>>,
     mut exit: MessageWriter<AppExit>,
     mut cam: Single<&mut MenuCameraCtrl>,
     overlays: Query<Entity, With<OverlayRoot>>,
     buttons: Query<&MenuAction>,
     parents: Query<&ChildOf>,
 ) {
+    if fade.is_fading_out() {
+        clicks.clear();
+        return;
+    }
     let mut rebuild_overlay: Option<ActiveOverlay> = None;
     for click in clicks.read() {
         if click.button != PointerButton::Primary {
@@ -1875,24 +1840,34 @@ fn handle_button_clicks(
         play_btn_sfx(&mut commands, &handles, settings.master_volume());
         match action {
             MenuAction::StartGame => {
-                next_mode.set(AppMode::Dorm);
+                fade.start_transition(TransitionTarget::Mode(AppMode::Dorm));
             }
             MenuAction::FindGame => {
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
                 open_map_picker(&mut picker);
             }
             MenuAction::Inventory => {
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
                 cam.set_cosmetics();
                 rebuild_overlay = Some(ActiveOverlay::Inventory);
             }
-            MenuAction::Crafting => rebuild_overlay = Some(ActiveOverlay::Crafting),
+            MenuAction::Crafting => {
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
+                rebuild_overlay = Some(ActiveOverlay::Crafting);
+            }
             MenuAction::Settings => {
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
                 open_settings(&mut settings_ui, SettingsTab::Gameplay);
             }
-            MenuAction::About => rebuild_overlay = Some(ActiveOverlay::About),
+            MenuAction::About => {
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
+                rebuild_overlay = Some(ActiveOverlay::About);
+            }
             MenuAction::Exit => {
                 exit.write(AppExit::Success);
             }
             MenuAction::CloseOverlay => {
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
                 if *overlay == ActiveOverlay::Inventory {
                     cam.set_menu();
                 }

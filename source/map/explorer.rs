@@ -4,8 +4,12 @@
 use crate::{
     AppMode,
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
-    sound::{MenuAudioHandles, play_btn_sfx},
-    ui::menu::{MenuFonts, render_sdf_text, unit},
+    sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
+    ui::{
+        fade::{FadeState, TransitionTarget, UiFadeIn},
+        hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+        menu::{MenuFonts, render_sdf_text, unit},
+    },
 };
 use avian3d::prelude::*;
 use bevy::{
@@ -13,7 +17,7 @@ use bevy::{
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     input::mouse::MouseWheel,
     mesh::PrimitiveTopology,
-    picking::{events::PointerClick, hover::Hovered, pointer::PointerButton},
+    picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -24,7 +28,7 @@ use bevy::{
 use fps_controller::{
     controller::{
         FpsCamera, FpsController, FpsLook, FpsSettings, FpsTuning, Ladder, Surface, Water,
-        player_bundle,
+        build_solid_trimesh, player_bundle,
     },
     settings::{GameSettings, ManagedGraphicsCamera, NoDynamicShadow},
 };
@@ -92,6 +96,9 @@ struct MapEntity;
 
 #[derive(Component)]
 struct MapPickerRoot;
+
+#[derive(Component)]
+struct MapPickerScrollContent;
 
 #[derive(Component)]
 struct PauseMenuRoot;
@@ -344,12 +351,13 @@ fn sync_ui_open_flag(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_ingame_hotkeys(
     mode: Res<State<AppMode>>,
     keys: Res<ButtonInput<KeyCode>>,
     catalog: Res<MapCatalog>,
-    mut active_map: ResMut<ActiveMap>,
-    mut next_mode: ResMut<NextState<AppMode>>,
+    active_map: Res<ActiveMap>,
+    mut fade: ResMut<FadeState>,
     mut settings_ui: ResMut<SettingsUiState>,
     mut picker: ResMut<MapPickerState>,
     mut pause: ResMut<PauseMenuState>,
@@ -358,7 +366,7 @@ fn handle_ingame_hotkeys(
     if is_preview_mode() || *mode.get() == AppMode::Menu || *mode.get() == AppMode::TestLevel {
         return;
     }
-    if settings_ui.listening_key.is_some() {
+    if settings_ui.listening_key.is_some() || fade.is_fading_out() {
         return;
     }
 
@@ -391,7 +399,7 @@ fn handle_ingame_hotkeys(
         return;
     }
 
-    // [ and ] cycle through all 67 maps rapidly
+    // [ and ] cycle through all 67 maps smoothly via FadeTransition (0.5 s out / 0.5 s in)
     let step = if keys.just_pressed(KeyCode::BracketRight) {
         Some(1_i32)
     } else if keys.just_pressed(KeyCode::BracketLeft) {
@@ -408,14 +416,11 @@ fn handle_ingame_hotkeys(
                 .unwrap_or(0) as i32;
             let next_idx = (cur_idx + delta).rem_euclid(catalog.entries.len() as i32) as usize;
             let next_entry = &catalog.entries[next_idx];
-            active_map.id = next_entry.id;
-            active_map.name = next_entry.name.clone();
-            active_map.category = next_entry.category.clone();
-            if *mode.get() == AppMode::Map {
-                active_map.reload = true;
-            } else {
-                next_mode.set(AppMode::Map);
-            }
+            fade.start_transition(TransitionTarget::LoadMap {
+                id: next_entry.id,
+                name: next_entry.name.clone(),
+                category: next_entry.category.clone(),
+            });
         }
     }
 
@@ -747,7 +752,9 @@ fn load_map_into_world(
                         .chunks_exact(3)
                         .map(|t| [t[0], t[1], t[2]])
                         .collect();
-                    e.insert(Collider::trimesh(verts, indices));
+                    if let Some(col) = build_solid_trimesh(verts, indices) {
+                        e.insert(col);
+                    }
                 }
             }
             _ => {}
@@ -820,6 +827,7 @@ fn load_map_into_world(
     commands.spawn((
         MapEntity,
         Camera3d::default(),
+        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb(sr, sg, sb)),
             ..default()
@@ -841,17 +849,43 @@ fn load_map_into_world(
     ));
 }
 
-fn handle_picker_scroll(mut wheel: MessageReader<MouseWheel>, mut state: ResMut<MapPickerState>) {
+fn handle_picker_scroll(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut state: ResMut<MapPickerState>,
+    catalog: Res<MapCatalog>,
+    settings: Res<GameSettings>,
+    sfx: Option<Res<MenuAudioHandles>>,
+    mut cooldown: ResMut<UiSfxCooldown>,
+    mut content: Query<&mut Node, With<MapPickerScrollContent>>,
+) {
     if !state.open {
         wheel.clear();
         return;
     }
     let dy: f32 = wheel.read().map(|e| e.y).sum();
     if dy != 0.0 {
-        let next = (state.scroll_px - dy * 64.0).clamp(0.0, 2600.0);
+        let total_items = catalog.entries.len() + 1;
+        let total_rows = total_items.div_ceil(2);
+        let content_h = (total_rows as f32) * 52.0;
+        let max_scroll = (content_h - 680.0).max(0.0);
+        let next = (state.scroll_px - dy * 64.0).clamp(0.0, max_scroll);
         if (next - state.scroll_px).abs() > 0.5 {
             state.scroll_px = next;
-            state.dirty = true;
+            // Mutate scroll offset in-place so buttons keep smooth hover state & zero stutter.
+            for mut node in &mut content {
+                node.top = unit(-state.scroll_px);
+            }
+            if let Some(ref sfx) = sfx {
+                play_scroll_sfx(
+                    &mut commands,
+                    sfx,
+                    &mut cooldown,
+                    time.elapsed_secs_f64(),
+                    settings.master_volume(),
+                );
+            }
         }
     }
 }
@@ -860,18 +894,16 @@ fn handle_picker_scroll(mut wheel: MessageReader<MouseWheel>, mut state: ResMut<
 fn handle_picker_clicks(
     mut commands: Commands,
     mut clicks: MessageReader<PointerClick>,
-    mode: Res<State<AppMode>>,
     catalog: Res<MapCatalog>,
     settings: Res<GameSettings>,
     sfx: Option<Res<MenuAudioHandles>>,
     mut state: ResMut<MapPickerState>,
     mut pause: ResMut<PauseMenuState>,
-    mut active_map: ResMut<ActiveMap>,
-    mut next_mode: ResMut<NextState<AppMode>>,
+    mut fade: ResMut<FadeState>,
     actions: Query<&PickerAction>,
     parents: Query<&ChildOf>,
 ) {
-    if !state.open {
+    if !state.open || fade.is_fading_out() {
         return;
     }
     for click in clicks.read() {
@@ -903,24 +935,19 @@ fn handle_picker_clicks(
                 close_map_picker(&mut state);
                 pause.open = false;
                 pause.dirty = true;
-                next_mode.set(AppMode::Dorm);
+                fade.start_transition(TransitionTarget::Mode(AppMode::Dorm));
             }
             PickerAction::SelectMap(id) => {
-                if let Some(e) = catalog.entries.iter().find(|m| m.id == id) {
-                    active_map.id = e.id;
-                    active_map.name = e.name.clone();
-                    active_map.category = e.category.clone();
-                } else {
-                    active_map.id = id;
-                }
+                let (name, category) = catalog
+                    .entries
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|e| (e.name.clone(), e.category.clone()))
+                    .unwrap_or_else(|| (format!("Map {id}"), "Unknown".into()));
                 close_map_picker(&mut state);
                 pause.open = false;
                 pause.dirty = true;
-                if *mode.get() == AppMode::Map {
-                    active_map.reload = true;
-                } else {
-                    next_mode.set(AppMode::Map);
-                }
+                fade.start_transition(TransitionTarget::LoadMap { id, name, category });
             }
         }
     }
@@ -928,9 +955,11 @@ fn handle_picker_clicks(
 
 fn rebuild_picker_ui(
     mut commands: Commands,
+    time: Res<Time>,
     mut state: ResMut<MapPickerState>,
     catalog: Res<MapCatalog>,
     fonts: Option<Res<MenuFonts>>,
+    mut cooldown: ResMut<UiSfxCooldown>,
     mut images: ResMut<Assets<Image>>,
     roots: Query<Entity, With<MapPickerRoot>>,
 ) {
@@ -947,6 +976,7 @@ fn rebuild_picker_ui(
     let Some(fonts) = fonts else {
         return;
     };
+    cooldown.suppress_briefly(time.elapsed_secs_f64());
 
     let title = format!(
         "Explore All {} Crab Game Maps (Scroll to browse)",
@@ -976,6 +1006,7 @@ fn rebuild_picker_ui(
         .spawn((
             MapPickerRoot,
             Hovered::default(),
+            UiFadeIn::backdrop(0.45),
             GlobalZIndex(35),
             Node {
                 position_type: PositionType::Absolute,
@@ -985,7 +1016,7 @@ fn rebuild_picker_ui(
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
         ))
         .with_children(|backdrop| {
             backdrop
@@ -1019,6 +1050,8 @@ fn rebuild_picker_ui(
                         hdr.spawn((
                             Hovered::default(),
                             PickerAction::Close,
+                            HoverBgTint::auto(Color::srgb(0.88, 0.08, 0.08)),
+                            HoverSfx::default(),
                             Node {
                                 width: unit(36.0),
                                 height: unit(36.0),
@@ -1031,6 +1064,7 @@ fn rebuild_picker_ui(
                         ))
                         .with_children(|b| {
                             b.spawn((
+                                Pickable::IGNORE,
                                 Node {
                                     width: unit(xw),
                                     height: unit(xh),
@@ -1053,15 +1087,18 @@ fn rebuild_picker_ui(
                         ..default()
                     })
                     .with_children(|clip| {
-                        clip.spawn(Node {
-                            width: percent(100),
-                            flex_direction: FlexDirection::Row,
-                            flex_wrap: FlexWrap::Wrap,
-                            column_gap: unit(10.0),
-                            row_gap: unit(8.0),
-                            top: unit(-scroll_px),
-                            ..default()
-                        })
+                        clip.spawn((
+                            MapPickerScrollContent,
+                            Node {
+                                width: percent(100),
+                                flex_direction: FlexDirection::Row,
+                                flex_wrap: FlexWrap::Wrap,
+                                column_gap: unit(10.0),
+                                row_gap: unit(8.0),
+                                top: unit(-scroll_px),
+                                ..default()
+                            },
+                        ))
                         .with_children(|grid| {
                             // Dedicated Winter Dorm Sandbox button first
                             let (di, dw, dh) = render_sdf_text(
@@ -1076,6 +1113,8 @@ fn rebuild_picker_ui(
                             grid.spawn((
                                 Hovered::default(),
                                 PickerAction::SelectDorm,
+                                HoverBgTint::auto(BG_GREEN),
+                                HoverSfx::default(),
                                 Node {
                                     width: unit(445.0),
                                     height: unit(44.0),
@@ -1087,6 +1126,7 @@ fn rebuild_picker_ui(
                             ))
                             .with_children(|b| {
                                 b.spawn((
+                                    Pickable::IGNORE,
                                     Node {
                                         width: unit(dw),
                                         height: unit(dh),
@@ -1111,6 +1151,8 @@ fn rebuild_picker_ui(
                                 grid.spawn((
                                     Hovered::default(),
                                     PickerAction::SelectMap(entry.id),
+                                    HoverBgTint::auto(BG_ROW),
+                                    HoverSfx::default(),
                                     Node {
                                         width: unit(445.0),
                                         height: unit(44.0),
@@ -1122,6 +1164,7 @@ fn rebuild_picker_ui(
                                 ))
                                 .with_children(|b| {
                                     b.spawn((
+                                        Pickable::IGNORE,
                                         Node {
                                             width: unit(lw),
                                             height: unit(lh),
@@ -1146,14 +1189,14 @@ fn handle_pause_clicks(
     mut pause: ResMut<PauseMenuState>,
     mut picker: ResMut<MapPickerState>,
     mut settings_ui: ResMut<SettingsUiState>,
-    mut next_mode: ResMut<NextState<AppMode>>,
+    mut fade: ResMut<FadeState>,
     mut exit: MessageWriter<AppExit>,
     mut cursor: Query<&mut CursorOptions>,
     mut players: Query<(Entity, &mut FpsController, &mut LinearVelocity)>,
     actions: Query<&PauseAction>,
     parents: Query<&ChildOf>,
 ) {
-    if !pause.open {
+    if !pause.open || fade.is_fading_out() {
         return;
     }
     for click in clicks.read() {
@@ -1214,7 +1257,7 @@ fn handle_pause_clicks(
             PauseAction::MainMenu => {
                 pause.open = false;
                 pause.dirty = true;
-                next_mode.set(AppMode::Menu);
+                fade.start_transition(TransitionTarget::Mode(AppMode::Menu));
             }
             PauseAction::Exit => {
                 exit.write(AppExit::Success);
@@ -1225,8 +1268,10 @@ fn handle_pause_clicks(
 
 fn rebuild_pause_ui(
     mut commands: Commands,
+    time: Res<Time>,
     mut pause: ResMut<PauseMenuState>,
     fonts: Option<Res<MenuFonts>>,
+    mut cooldown: ResMut<UiSfxCooldown>,
     mut images: ResMut<Assets<Image>>,
     roots: Query<Entity, With<PauseMenuRoot>>,
 ) {
@@ -1243,6 +1288,7 @@ fn rebuild_pause_ui(
     let Some(fonts) = fonts else {
         return;
     };
+    cooldown.suppress_briefly(time.elapsed_secs_f64());
 
     let (ti, tw, th) = render_sdf_text(
         "Paused",
@@ -1258,6 +1304,7 @@ fn rebuild_pause_ui(
         .spawn((
             PauseMenuRoot,
             Hovered::default(),
+            UiFadeIn::backdrop(0.45),
             GlobalZIndex(30),
             Node {
                 position_type: PositionType::Absolute,
@@ -1267,7 +1314,7 @@ fn rebuild_pause_ui(
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
         ))
         .with_children(|backdrop| {
             backdrop
@@ -1312,6 +1359,10 @@ fn rebuild_pause_ui(
                         win.spawn((
                             Hovered::default(),
                             act,
+                            HoverBgTint::auto(bg),
+                            HoverChildImageTint::menu_text(),
+                            HoverScale::with_offset(0.03),
+                            HoverSfx::default(),
                             Node {
                                 width: percent(100),
                                 height: unit(48.0),
@@ -1320,9 +1371,11 @@ fn rebuild_pause_ui(
                                 ..default()
                             },
                             BackgroundColor(bg),
+                            UiTransform::default(),
                         ))
                         .with_children(|b| {
                             b.spawn((
+                                Pickable::IGNORE,
                                 Node {
                                     width: unit(bw),
                                     height: unit(bh),

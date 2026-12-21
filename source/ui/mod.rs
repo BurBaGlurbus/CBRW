@@ -1,3 +1,5 @@
-//! Main Menu (`level0`), TMP SDF text rendering, and menu overlays.
+//! Main Menu (`level0`), `FadeTransition`, unified UI hover/highlight/SFX, and TMP SDF rendering.
 
+pub mod fade;
+pub mod hover;
 pub mod menu;

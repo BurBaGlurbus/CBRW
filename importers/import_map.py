@@ -370,9 +370,12 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         layer = go["m_Layer"]
         tag = tags.get(go["m_Tag"], "")
         name_low = go["m_Name"].lower()
-        if layer == 13 or "underwater" in name_low:
+        # Crab Game TagManager layers:
+        # 0=Default, 4=Water, 6=Ground, 7=Object, 8=Player, 9=Interact,
+        # 11=PP, 13=Hurtbox (includes UnderwaterZone & SafeZone), 14=DetectPlayer (Ladders), 16=GroundOnly
+        if layer == 4 or tag == "Water" or "underwater" in name_low:
             return "water", True
-        if layer == 14 or "ladder" in name_low:
+        if "ladder" in name_low and (is_trigger or layer == 14):
             return "ladder", True
         if is_trigger:
             return None, True
@@ -380,7 +383,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
             return "ice", False
         if tag == "IceButNotThatIcy":
             return "light_ice", False
-        if layer in (6, 7, 16, 0, 8, 9, 11):
+        if layer in (0, 6, 7, 16):
             return "solid", False
         return None, False
 

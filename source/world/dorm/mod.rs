@@ -210,13 +210,17 @@ fn collision(commands: &mut Commands, scene: &Scene) {
     }
     for s in &scene.triangles {
         let vertices = s.vertices.iter().copied().map(Vec3::from).collect();
-        commands.spawn((
-            DormEntity,
-            Name::new(s.name.clone()),
-            RigidBody::Static,
-            Transform::default(),
-            Collider::trimesh(vertices, s.indices.clone()),
-        ));
+        if let Some(collider) =
+            fps_controller::controller::build_solid_trimesh(vertices, s.indices.clone())
+        {
+            commands.spawn((
+                DormEntity,
+                Name::new(s.name.clone()),
+                RigidBody::Static,
+                Transform::default(),
+                collider,
+            ));
+        }
     }
 }
 
