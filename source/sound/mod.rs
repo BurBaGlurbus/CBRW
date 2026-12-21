@@ -1,0 +1,73 @@
+//! Shared PCM audio decoding, UI sound effects, and menu music handles.
+
+use bevy::{
+    audio::{AddAudioSource, Volume},
+    prelude::*,
+};
+use rodio::buffer::SamplesBuffer;
+use std::io::{self, Read};
+
+/// Decoded stereo or mono PCM clip playable through Bevy's `AudioPlayer`.
+#[derive(Asset, TypePath, Clone)]
+pub struct PcmClip(pub SamplesBuffer);
+
+impl Decodable for PcmClip {
+    type Decoder = SamplesBuffer;
+
+    fn decoder(&self) -> SamplesBuffer {
+        self.0.clone()
+    }
+}
+
+/// Register the shared `PcmClip` audio source type once for the whole app.
+pub fn install(app: &mut App) {
+    app.add_audio_source::<PcmClip>();
+}
+
+/// Decode one `[channels: u16][rate: u32][byte_len: u32][i16 PCM...]` record from an importer cache.
+pub fn decode_pcm_chunk(bytes: &mut &[u8], err_msg: &str) -> io::Result<PcmClip> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, err_msg);
+    let mut header = [0u8; 10];
+    bytes.read_exact(&mut header).map_err(|_| invalid())?;
+    let channels = u16::from_le_bytes(header[..2].try_into().unwrap());
+    let rate = u32::from_le_bytes(header[2..6].try_into().unwrap());
+    let len = u32::from_le_bytes(header[6..10].try_into().unwrap()) as usize;
+    if !(1..=2).contains(&channels)
+        || !(8000..=192000).contains(&rate)
+        || len == 0
+        || len % (2 * channels as usize) != 0
+    {
+        return Err(invalid());
+    }
+    let (pcm, rest) = bytes.split_at_checked(len).ok_or_else(invalid)?;
+    *bytes = rest;
+    let samples: Vec<f32> = pcm
+        .chunks_exact(2)
+        .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.0)
+        .collect();
+    Ok(PcmClip(SamplesBuffer::new(
+        channels.try_into().unwrap(),
+        rate.try_into().unwrap(),
+        samples,
+    )))
+}
+
+/// Persistent handles to Crab Game's decoded Main Menu & UI audio clips.
+#[derive(Resource)]
+pub struct MenuAudioHandles {
+    pub btn_press: Handle<PcmClip>,
+    pub lobby: Handle<PcmClip>,
+    pub main_theme: Handle<PcmClip>,
+}
+
+/// Play Crab Game's UI click sound (`BtnPress`, `sa0#574`).
+/// `GlobalVolume` already scales all playback by `settings.master_volume()`.
+pub fn play_btn_sfx(commands: &mut Commands, handles: &MenuAudioHandles, master_volume: f32) {
+    if master_volume <= 0.001 {
+        return;
+    }
+    commands.spawn((
+        AudioPlayer(handles.btn_press.clone()),
+        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(0.85)),
+    ));
+}

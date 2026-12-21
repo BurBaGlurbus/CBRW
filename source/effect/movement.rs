@@ -1,30 +1,12 @@
+use crate::sound::{PcmClip, decode_pcm_chunk};
 use avian3d::prelude::Position;
-use bevy::{
-    asset::RenderAssetUsages,
-    audio::{AddAudioSource, Volume},
-    mesh::PrimitiveTopology,
-    prelude::*,
-};
+use bevy::{asset::RenderAssetUsages, audio::Volume, mesh::PrimitiveTopology, prelude::*};
 use fps_controller::{controller::*, shake::perlin_noise};
-use rodio::buffer::SamplesBuffer;
-use std::{
-    io::{self, Read},
-    path::PathBuf,
-    process::Command,
-};
-
-#[derive(Asset, TypePath, Clone)]
-struct Clip(SamplesBuffer);
-impl Decodable for Clip {
-    type Decoder = SamplesBuffer;
-    fn decoder(&self) -> SamplesBuffer {
-        self.0.clone()
-    }
-}
+use std::{io, path::PathBuf, process::Command};
 
 #[derive(Resource)]
 struct Imported {
-    clips: [Clip; 9],
+    clips: [PcmClip; 9],
     vertices: Vec<[f32; 3]>,
 }
 
@@ -33,29 +15,7 @@ fn decode(mut bytes: &[u8]) -> io::Result<Imported> {
     bytes = bytes.strip_prefix(b"FX01").ok_or_else(invalid)?;
     let mut clips = Vec::new();
     for _ in 0..9 {
-        let mut header = [0; 10];
-        bytes.read_exact(&mut header)?;
-        let channels = u16::from_le_bytes(header[..2].try_into().unwrap());
-        let rate = u32::from_le_bytes(header[2..6].try_into().unwrap());
-        let len = u32::from_le_bytes(header[6..].try_into().unwrap()) as usize;
-        if !(1..=2).contains(&channels)
-            || !(8000..=192000).contains(&rate)
-            || len == 0
-            || len % (2 * channels as usize) != 0
-        {
-            return Err(invalid());
-        }
-        let (pcm, rest) = bytes.split_at_checked(len).ok_or_else(invalid)?;
-        bytes = rest;
-        let samples = pcm
-            .chunks_exact(2)
-            .map(|v| i16::from_le_bytes([v[0], v[1]]) as f32 / 32768.)
-            .collect::<Vec<_>>();
-        clips.push(Clip(SamplesBuffer::new(
-            channels.try_into().unwrap(),
-            rate.try_into().unwrap(),
-            samples,
-        )));
+        clips.push(decode_pcm_chunk(&mut bytes, "Invalid movement cache")?);
     }
     if bytes.is_empty() || bytes.len() % 36 != 0 {
         return Err(invalid());
@@ -86,7 +46,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
     let data = game_data();
     let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let cache = project.join("target/movement.fx");
-    let script = project.join("import_fx.py");
+    let script = project.join("importers/import_fx.py");
     let mut latest = script.metadata()?.modified()?;
     for name in [
         "sharedassets0.assets",
@@ -117,8 +77,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
         }
     }
     let imported = decode(&std::fs::read(cache)?)?;
-    app.add_audio_source::<Clip>()
-        .insert_resource(imported)
+    app.insert_resource(imported)
         .add_systems(Startup, prepare)
         .add_systems(
             PostUpdate,
@@ -132,7 +91,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
 
 #[derive(Resource)]
 struct Bank {
-    clips: [Handle<Clip>; 9],
+    clips: [Handle<PcmClip>; 9],
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
 }
@@ -140,7 +99,7 @@ struct Bank {
 fn prepare(
     mut commands: Commands,
     src: Res<Imported>,
-    mut audio: ResMut<Assets<Clip>>,
+    mut audio: ResMut<Assets<PcmClip>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -201,7 +160,7 @@ fn burst(commands: &mut Commands, bank: &Bank, at: Vec3) {
     }
 }
 
-fn once(commands: &mut Commands, clip: &Handle<Clip>, volume: f32, speed: f32) {
+fn once(commands: &mut Commands, clip: &Handle<PcmClip>, volume: f32, speed: f32) {
     commands.spawn((
         AudioPlayer(clip.clone()),
         PlaybackSettings::DESPAWN
@@ -335,7 +294,7 @@ mod tests {
             assert!(c.decoder().any(|x| x.abs() > 0.001));
         }
         let mut app = App::new();
-        app.init_resource::<Assets<Clip>>()
+        app.init_resource::<Assets<PcmClip>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .insert_resource(src)
@@ -367,7 +326,7 @@ mod tests {
         let w = app.world_mut();
         assert_eq!(w.query::<&Smoke>().iter(w).count(), 8);
         let sounds = w
-            .query::<&AudioPlayer<Clip>>()
+            .query::<&AudioPlayer<PcmClip>>()
             .iter(w)
             .map(|s| s.0.clone())
             .collect::<Vec<_>>();

@@ -1,7 +1,7 @@
 @echo off
 rem Builds CBRW in release mode from any Windows checkout.
 rem   build.bat        build only
-rem   build.bat run    build, then start the dorm sandbox
+rem   build.bat run    build, then start CBRW.exe
 rem   build.bat test   build, then run the headless simulation tests
 setlocal
 pushd "%~dp0"
@@ -26,10 +26,10 @@ if errorlevel 1 (
     goto :finish
 )
 echo.
-echo Build OK: target\release\fps_controller.exe
+echo Build OK: target\release\CBRW.exe
 
 if /i "%~1"=="run" (
-    start "CBRW" /d "%CD%" "target\release\fps_controller.exe"
+    start "CBRW" /d "%CD%" "target\release\CBRW.exe"
     set "EXIT_CODE=0"
     goto :finish
 )

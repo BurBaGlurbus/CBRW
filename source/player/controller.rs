@@ -55,6 +55,7 @@ impl Plugin for FpsControllerPlugin {
                     grab_cursor,
                     player_input,
                     mouse_look,
+                    noclip_update,
                     movement_update,
                     tick_invokes,
                     sync_collider,
@@ -63,7 +64,13 @@ impl Plugin for FpsControllerPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (movement_tick, apply_height_shift, sync_collider, integrate_forces).chain(),
+                (
+                    movement_tick,
+                    apply_height_shift,
+                    sync_collider,
+                    integrate_forces,
+                )
+                    .chain(),
             )
             .add_systems(
                 FixedPostUpdate,
@@ -116,6 +123,10 @@ pub struct FpsSettings {
     pub near_clip: f32,
     /// `CurrentSettings.cameraShake`: off skips every camera shake.
     pub camera_shake: bool,
+    /// Full Crab Game key/mouse bindings (synced from `GameSettings`).
+    pub keys: crate::settings::KeyBindings,
+    /// True while a pause/settings/map overlay is open (blocks cursor lock, look, and movement).
+    pub ui_open: bool,
 }
 
 impl Default for FpsSettings {
@@ -136,6 +147,8 @@ impl Default for FpsSettings {
             fov: 85.0,
             near_clip: 0.18,
             camera_shake: true,
+            keys: crate::settings::KeyBindings::default(),
+            ui_open: false,
         }
     }
 }
@@ -503,6 +516,10 @@ pub struct FpsController {
     pub slide_volume: f32,
     /// `dead`: skips Update and the movement tick after the look-relative speed.
     pub dead: bool,
+    /// Map-inspection noclip mode (`N` key): disables physics collisions/gravity and flies freely.
+    pub noclip: bool,
+    /// Base fly speed in m/s while noclip is active (scroll wheel adjusts `4..=160`).
+    pub noclip_speed: f32,
     /// Forces added with `AddForce` this tick (N). Like PhysX, they only reach
     /// the velocity when the physics step runs; `rb.velocity` reads do not see them.
     force: Vec3,
@@ -563,6 +580,8 @@ impl Default for FpsController {
             step_accum: 0.0,
             slide_volume: 0.0,
             dead: false,
+            noclip: false,
+            noclip_speed: 22.0,
             force: Vec3::ZERO,
             impulse: Vec3::ZERO,
             height_shift: 0.0,
@@ -699,7 +718,17 @@ fn grab_cursor(
     mut cursor: Single<&mut CursorOptions>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    settings: Res<FpsSettings>,
+    players: Query<(), With<FpsController>>,
 ) {
+    if players.is_empty() {
+        return;
+    }
+    if settings.ui_open {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+        return;
+    }
     if mouse.just_pressed(MouseButton::Left) {
         cursor.visible = false;
         cursor.grab_mode = CursorGrabMode::Locked;
@@ -714,12 +743,20 @@ fn grab_cursor(
 fn player_input(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
     settings: Res<FpsSettings>,
-    mut players: Query<(&mut FpsInput, &mut LinearVelocity, &mut FpsController, &FpsTuning)>,
+    mut players: Query<(
+        &mut FpsInput,
+        &mut LinearVelocity,
+        &mut FpsController,
+        &FpsTuning,
+    )>,
 ) {
+    let empty_mouse = ButtonInput::<MouseButton>::default();
+    let mouse = mouse.as_deref().unwrap_or(&empty_mouse);
     for (mut input, mut vel, mut c, t) in &mut players {
         c.now = time.elapsed_secs_f64();
-        if input.frozen {
+        if input.frozen || settings.ui_open || c.noclip {
             // Frozen: x, y, jumping, crouching and sprinting are all zeroed
             // (this also drops a crouch toggle) and SetInput gets the zeros.
             input.axis = Vec2::ZERO;
@@ -731,25 +768,25 @@ fn player_input(
         let mut axis = Vec2::ZERO;
         // Forward wins over backward (`if forward y += 1 else if backward y -= 1`);
         // left and right cancel out.
-        if keys.pressed(settings.forward) {
+        if settings.keys.forward.pressed(&keys, mouse) {
             axis.y += 1.0;
-        } else if keys.pressed(settings.backward) {
+        } else if settings.keys.backward.pressed(&keys, mouse) {
             axis.y -= 1.0;
         }
-        if keys.pressed(settings.left) {
+        if settings.keys.left.pressed(&keys, mouse) {
             axis.x -= 1.0;
         }
-        if keys.pressed(settings.right) {
+        if settings.keys.right.pressed(&keys, mouse) {
             axis.x += 1.0;
         }
         input.axis = axis;
-        input.jumping = keys.just_pressed(settings.jump);
+        input.jumping = settings.keys.jump.just_pressed(&keys, mouse);
         if settings.hold_crouch {
-            input.crouching = keys.pressed(settings.crouch);
-        } else if keys.just_pressed(settings.crouch) {
+            input.crouching = settings.keys.crouch.pressed(&keys, mouse);
+        } else if settings.keys.crouch.just_pressed(&keys, mouse) {
             input.crouching = !input.crouching;
         }
-        input.sprinting = keys.pressed(settings.sprint);
+        input.sprinting = settings.keys.sprint.pressed(&keys, mouse);
         // GetKeyDown(jump) calls Jump() directly, then SetInput calls it again
         // when jumping is set; the second call is a no-op once it succeeds.
         if input.jumping {
@@ -767,7 +804,7 @@ fn mouse_look(
     cursor: Single<&CursorOptions>,
     mut players: Query<&mut FpsLook>,
 ) {
-    if cursor.grab_mode == CursorGrabMode::None {
+    if cursor.grab_mode == CursorGrabMode::None || settings.ui_open {
         return;
     }
     let scale = settings.sensitivity * 0.02 * settings.sens_multiplier;
@@ -786,15 +823,110 @@ fn mouse_look(
     }
 }
 
+/// Quick noclip mode (`N` key) for inspecting ported maps freely.
+fn noclip_update(
+    mut commands: Commands,
+    time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
+    mut wheel: Option<MessageReader<bevy::input::mouse::MouseWheel>>,
+    settings: Res<FpsSettings>,
+    mut players: Query<(
+        Entity,
+        &mut Position,
+        &mut Transform,
+        &mut LinearVelocity,
+        &FpsLook,
+        &mut FpsController,
+    )>,
+) {
+    let empty_mouse = ButtonInput::<MouseButton>::default();
+    let mouse = mouse.as_deref().unwrap_or(&empty_mouse);
+    let scroll_y: f32 = wheel
+        .as_mut()
+        .map(|r| r.read().map(|e| e.y).sum())
+        .unwrap_or(0.0);
+    let dt = time.delta_secs();
+    for (entity, mut pos, mut tf, mut vel, look, mut c) in &mut players {
+        if !settings.ui_open && keys.just_pressed(KeyCode::KeyN) {
+            c.noclip = !c.noclip;
+            vel.0 = Vec3::ZERO;
+            c.force = Vec3::ZERO;
+            c.impulse = Vec3::ZERO;
+            c.slide_volume = 0.0;
+            c.grounded = false;
+            c.on_ladder = false;
+            c.underwater = false;
+            if c.noclip {
+                commands.entity(entity).insert(Sensor);
+            } else {
+                commands.entity(entity).remove::<Sensor>();
+            }
+        }
+        if !c.noclip {
+            continue;
+        }
+        vel.0 = Vec3::ZERO;
+        if settings.ui_open {
+            continue;
+        }
+        if scroll_y != 0.0 {
+            c.noclip_speed = (c.noclip_speed * (1.0 + scroll_y * 0.15)).clamp(4.0, 180.0);
+        }
+        let rot = Quat::from_euler(
+            EulerRot::YXZ,
+            look.yaw.to_radians(),
+            look.pitch.to_radians(),
+            0.0,
+        );
+        let forward = rot * Vec3::NEG_Z;
+        let right = rot * Vec3::X;
+        let mut dir = Vec3::ZERO;
+        if settings.keys.forward.pressed(&keys, mouse) {
+            dir += forward;
+        }
+        if settings.keys.backward.pressed(&keys, mouse) {
+            dir -= forward;
+        }
+        if settings.keys.right.pressed(&keys, mouse) {
+            dir += right;
+        }
+        if settings.keys.left.pressed(&keys, mouse) {
+            dir -= right;
+        }
+        if settings.keys.jump.pressed(&keys, mouse) {
+            dir += Vec3::Y;
+        }
+        if settings.keys.crouch.pressed(&keys, mouse) || keys.pressed(KeyCode::ControlLeft) {
+            dir -= Vec3::Y;
+        }
+        if dir.length_squared() > 0.0 {
+            let mult = if settings.keys.sprint.pressed(&keys, mouse) {
+                3.0
+            } else {
+                1.0
+            };
+            pos.0 += dir.normalize() * c.noclip_speed * mult * dt;
+            tf.translation = pos.0;
+        }
+    }
+}
+
 /// `PlayerMovement.Update`: footsteps, slide audio, speedMult recovery, lastVelY.
 fn movement_update(
     time: Res<Time>,
     mut steps: MessageWriter<Footstep>,
-    mut players: Query<(Entity, &Position, &LinearVelocity, &mut FpsController, &FpsTuning)>,
+    mut players: Query<(
+        Entity,
+        &Position,
+        &LinearVelocity,
+        &mut FpsController,
+        &FpsTuning,
+    )>,
 ) {
     let dt = time.delta_secs();
     for (entity, pos, vel, mut c, t) in &mut players {
-        if c.dead {
+        if c.dead || c.noclip {
             continue;
         }
         if c.grounded && c.stance == Stance::Standing {
@@ -877,6 +1009,12 @@ fn integrate_forces(
     mut players: Query<(&mut LinearVelocity, &mut FpsController, &FpsTuning)>,
 ) {
     for (mut vel, mut c, t) in &mut players {
+        if c.noclip {
+            c.impulse = Vec3::ZERO;
+            c.force = Vec3::ZERO;
+            vel.0 = Vec3::ZERO;
+            continue;
+        }
         let mut v = vel.0;
         v += std::mem::take(&mut c.impulse) / t.mass;
         v += std::mem::take(&mut c.force) / t.mass * DT;
@@ -949,7 +1087,11 @@ fn camera_follow(
         // Head + offset + desyncOffset + vaultOffset + bob (offsets are 0 here).
         cam_tf.translation = body.translation + t.head_offset(c.stance) + cam.bob_pos;
         // Slide roll.
-        let target = if c.stance == Stance::Sliding { 4.0 } else { 0.0 };
+        let target = if c.stance == Stance::Sliding {
+            4.0
+        } else {
+            0.0
+        };
         cam.tilt = lerp_clamped(cam.tilt, target, dt * 8.0);
         // Unity Euler(x, y, z) applies z, then x, then y.
         let look_rot = Quat::from_euler(
@@ -1101,7 +1243,8 @@ fn start_slide(vel: Vec3, c: &mut FpsController, forward: Vec3, t: &FpsTuning) {
     if !c.slide_ready {
         return;
     }
-    let mut boost = ((c.last_vel_y.abs() - 10.0).clamp(0.0, 2_147_483_648.0) * t.slide_fall_boost).abs();
+    let mut boost =
+        ((c.last_vel_y.abs() - 10.0).clamp(0.0, 2_147_483_648.0) * t.slide_fall_boost).abs();
     if vel.y > 0.0 {
         boost *= 0.5;
     }
@@ -1133,6 +1276,10 @@ fn movement_tick(
     let is_ground = |e: Entity| !zones.contains(e);
     let is_ground_only = |e: Entity| !zones.contains(e) && !other_players.contains(e);
     for (entity, position, mut lin, mut c, input, look, t) in &mut players {
+        if c.noclip {
+            lin.0 = Vec3::ZERO;
+            continue;
+        }
         let mut ctx = Ctx {
             spatial: &spatial,
             entity,
@@ -1200,7 +1347,11 @@ fn movement_tick(
         }
         // The body itself is moved right after this system (`apply_height_shift`).
         c.height_shift += ctx.pos.y - position.0.y;
-        c.max_speed = if sprinting { t.max_speed_sprint } else { t.max_speed_walk };
+        c.max_speed = if sprinting {
+            t.max_speed_sprint
+        } else {
+            t.max_speed_walk
+        };
         if c.stance == Stance::Crouching {
             c.max_speed *= t.crouch_speed_factor;
         }
@@ -1243,7 +1394,9 @@ fn movement_tick(
             add_force(c, Vec3::NEG_Y * t.scaled(t.extra_gravity));
         }
 
-        counter_movement(&ctx, vel, c, x, y, mag, forward, right, jumping, move_speed, t);
+        counter_movement(
+            &ctx, vel, c, x, y, mag, forward, right, jumping, move_speed, t,
+        );
 
         // Too slow to keep sliding (or crouch-walking): become crouched.
         if c.stance != Stance::Standing && vel.length() < t.slide_speed_threshold {
@@ -1276,7 +1429,11 @@ fn movement_tick(
         // Control multipliers.
         let opposing_y = (mag.y < -t.threshold && y > 0.0) || (mag.y > t.threshold && y < 0.0);
         let (mult_f, mult_r) = if !c.grounded {
-            let f = if opposing_y { (mag.y * 0.025).abs().max(0.5) } else { 0.2 };
+            let f = if opposing_y {
+                (mag.y * 0.025).abs().max(0.5)
+            } else {
+                0.2
+            };
             (f, 0.2)
         } else if c.stance == Stance::Sliding {
             (if opposing_y { 0.25 } else { 0.0 }, 0.15)
@@ -1322,7 +1479,11 @@ fn ladder_move(
     let wish = right * x + forward * y;
     // Unity AngleAxis(90, right) mirrored into right-handed space is -90 degrees.
     let climb = Quat::from_axis_angle(c.ladder_right, -PI / 2.0) * wish;
-    let crouch = if c.stance != Stance::Standing { 0.5 } else { 1.0 };
+    let crouch = if c.stance != Stance::Standing {
+        0.5
+    } else {
+        1.0
+    };
     *vel = climb * t.ladder_speed * crouch;
     if c.grounded && angle(wish, c.ladder_normal) < 50.0 {
         c.on_ladder = false;
@@ -1378,13 +1539,20 @@ fn counter_movement(
     let cm = c.counter_movement;
 
     if c.stance == Stance::Sliding {
-        add_force(c, -vel.normalize_or_zero() * (move_speed * 0.02) * t.slide_counter_movement);
+        add_force(
+            c,
+            -vel.normalize_or_zero() * (move_speed * 0.02) * t.slide_counter_movement,
+        );
         return;
     }
 
     let horizontal = xz(*vel).length();
     if horizontal > c.max_speed {
-        let factor = if c.speed_mult < 1.0 || horizontal >= 20.0 { 0.01 } else { 0.1 };
+        let factor = if c.speed_mult < 1.0 || horizontal >= 20.0 {
+            0.01
+        } else {
+            0.1
+        };
         let f = ((horizontal - c.max_speed) / DT * mass).clamp(0.0, move_speed * factor);
         add_force(c, -xz(vel.normalize_or_zero()) * f);
     }
@@ -1473,7 +1641,11 @@ fn physics_callbacks(
         c.now = time.elapsed_secs_f64();
         let (forward, right) = orientation(look.yaw);
         // The movement fields SetInput last wrote.
-        let (x, y) = if input.frozen { (0.0, 0.0) } else { (input.axis.x, input.axis.y) };
+        let (x, y) = if input.frozen {
+            (0.0, 0.0)
+        } else {
+            (input.axis.x, input.axis.y)
+        };
         let crouching = input.crouching && !input.frozen;
 
         // --- Triggers --------------------------------------------------------
@@ -1499,7 +1671,11 @@ fn physics_callbacks(
             if !pair.is_touching() || pair.manifolds.is_empty() {
                 continue;
             }
-            let other = if pair.collider1 == entity { pair.collider2 } else { pair.collider1 };
+            let other = if pair.collider1 == entity {
+                pair.collider2
+            } else {
+                pair.collider1
+            };
             if sensors.contains(other) {
                 continue;
             }
@@ -1515,7 +1691,11 @@ fn physics_callbacks(
                 if slope < t.max_ground_angle {
                     if !c.grounded {
                         c.landed_recently = true;
-                        invoke(&mut c.invokes.clear_landed, c.now, t.landing_slide_block_secs);
+                        invoke(
+                            &mut c.invokes.clear_landed,
+                            c.now,
+                            t.landing_slide_block_secs,
+                        );
                     }
                     c.mode = match surfaces.get(other) {
                         Ok(Surface::Ice) => 1,
@@ -1637,7 +1817,8 @@ pub fn push_shake(c: &mut FpsController) {
 
 /// `obf_11107.DamageShake(d)`: the "Damage" preset, strength scale clamp(2d, 0.2, 1).
 pub fn damage_shake(c: &mut FpsController, d: f32) {
-    c.shake_requests.push((ShakePreset::DAMAGE, (d + d).clamp(0.2, 1.0)));
+    c.shake_requests
+        .push((ShakePreset::DAMAGE, (d + d).clamp(0.2, 1.0)));
 }
 
 /// `obf_11107.GunShake(s)`: the "GunShake" preset scaled by s.

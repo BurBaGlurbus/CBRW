@@ -50,12 +50,17 @@ For movement changes, run `cargo test --release --test sim -- --nocapture` and d
 
 ## Where changes belong
 
-- `src/controller.rs` contains movement, collision and surface behavior.
-- `src/shake.rs` contains camera shake and noise behavior.
-- `src/effects.rs` contains imported audio and particle effects.
-- `src/dorm.rs` and `src/dorm/surface.wesl` contain the dorm scene and renderer.
-- `src/dorm/hud.rs` contains the dorm HUD.
-- `import_dorm.py` and `import_fx.py` convert data from the local Unity installation.
+- `source/player/controller.rs` contains movement, collision, noclip, and surface behavior.
+- `source/player/shake.rs` contains camera shake and noise behavior.
+- `source/player/capsule_mesh.rs` contains the Unity capsule collider mesh.
+- `source/settings/config.rs` and `source/settings/ui.rs` contain settings state, engine sync, persistence, and the 5-tab Settings UI.
+- `source/sound/mod.rs` contains shared PCM decoding, UI click SFX, and menu audio handles.
+- `source/effect/movement.rs` contains imported movement audio and smoke particle effects.
+- `source/ui/menu.rs` contains the Main Menu (`level0`) scene, character preview, snow, and TMP SDF text renderer.
+- `source/world/dorm/` (`mod.rs`, `hud.rs`, `surface.wesl`) contains the winter Dorm scene, HUD, and relief shader.
+- `source/world/test_level.rs` contains the diagnostic movement test level.
+- `source/map/explorer.rs` contains the universal 67-map loader, picker UI, Pause Menu, and live HUD.
+- `importers/` (`import_menu.py`, `import_dorm.py`, `import_map.py`, `import_fx.py`) converts data from the local Unity installation into `target/`.
 - `tests/sim.rs` contains deterministic movement checks.
 
 Prefer small, focused pull requests. Explain the evidence for a fidelity change, keep unrelated formatting changes out of the diff, and update tests or notes when behavior changes. Do not commit proprietary Crab Game binaries, decoded asset dumps, recordings or copied source code. Contributors should work from a legally obtained local installation and submit original code or permitted assets.

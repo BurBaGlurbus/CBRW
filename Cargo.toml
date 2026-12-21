@@ -2,6 +2,15 @@
 name = "fps_controller"
 version = "0.1.0"
 edition = "2024"
+default-run = "CBRW"
+
+[lib]
+name = "fps_controller"
+path = "source/lib.rs"
+
+[[bin]]
+name = "CBRW"
+path = "source/main.rs"
 
 [dependencies]
 avian3d = "0.8.0"
@@ -10,3 +19,9 @@ rodio = { version = "0.22.2", default-features = false }
 fastrand = "2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+

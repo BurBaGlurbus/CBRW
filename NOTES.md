@@ -240,3 +240,85 @@ door and ceiling strips using distance to the fixtures in world space.
 The roughness floor, reduced marble normal strength, mortar shading and
 corner attenuation are visual adjustments for Bevy's lighting model.
 They do not reproduce Unity's gamma-space shading exactly.
+
+## Main Menu reverse engineering (`level0`, build `1.362`)
+
+These measurements come from running Il2CppDumper v6.7.46 against `GameAssembly.dll`
+and `global-metadata.dat` (metadata v27.1), inspecting the generated dummy
+`Assembly-CSharp.dll` via `ilspycmd` 8.2.0, decompiling the live native bodies in
+Ghidra 12.2 headless, and cross-checking all serialized fields, meshes, textures,
+fonts, and audio clips in `level0`, `sharedassets0.assets` (`sa0`), and
+`globalgamemanagers` via UnityPy 1.25.4.
+
+### Main Menu function map
+
+| Game class (obfuscated) / method (RVA) | Measured behavior | Rust |
+|---|---|---|
+| `MenuCamera` (`ႨႡႥႠ႟ႦႦႦႚ႞Ⴂ`, MB `#4739`) `Awake` (`0x16ECCC0`), `Cosmetics` (`0x16ECDD0`), `Menu` (`0x16ECE40`), `Update` (`0x16F2820`) | Caches base transform (`(0, 1.38, -13.5)`, pitch `+8°` down, FOV `60°`). `Cosmetics()` targets `(-0.02, -1.69, -13.62)`, Unity Euler `(0.072, -11.803, -0.962)`, FOV `27.15°`, and calls `CameraShakeWrap.StopShake()`. `Menu()` restores base pose/FOV and calls `StartShake()`. `Update` lerps position, slerps rotation, and lerps FOV at `dt * 3.0` (`DAT_1818b2f2c`). | `menu::MenuCameraCtrl`, `update_menu_camera` |
+| `CameraShakeWrap` (`႙ႠႛႛႝႝႠႤႛ႙ႚ`, MB `#4891`) `StartShake` (`0xBCF990`), `StopShake` (`0xBCF9D0`) | Starts sustained MilkShake preset `MenuShake` (`sa0#904`: strength `0.5`, roughness `0.1`, fadeIn `2.0`, fadeOut `2.0`, pos `(1, 1, 0.25)`, rot `(0, 0, 0)`). `StopShake` stops with `fadeOut = 0.3 s` (`DAT_1818c6e14`). | `shake::ShakePreset::MENU`, `menu::MenuCameraCtrl` |
+| `CosmeticsPlayer2` (`႙ႨႠႚႡႧႣႜႦ႟ႛ`, MB `#6190`) `Update` (`0xD4F730`), `IsPointerOverUIElement` (`0xD4B5D0`) | Left-button drag outside UI accumulates `rotVel = clamp(rotVel - dx, -300, 300)`. Each frame decays `rotVel` toward 0 at `speed = clamp(\|rotVel * 4.0\|, 40.0, 1500.0)` deg/s and rotates player yaw by `step` until `\|rotVel\| <= 0.1`. | `menu::DragRotate`, `update_drag_rotate` |
+| `ButtonHoverAnim` (`ႥႤႠႡ႙ႚ႞႟ႜ႞Ⴅ`, MB `#4918`) `.ctor` (`0x177D920`), `OnPointerEnter` (`0x1779160`), `OnPointerExit` (`0x1779170`), `Update` (`0x177D6D0`) | `scaleOffset = 0.1` (`1.0 -> 1.1` on hover). Lerps scale by `dt * 25.0`, snapping to target when `dist < 0.02`. | `menu::HoverScale`, `sync_button_hover`, `update_hover_scales` |
+| `ButtonSfx` (`ႢႦႠႨ႙႟႙ႚႤႤႢ`) `OnPointerEnter` (`0x2257B0`), `OnPointerClick` (`0x13A68F0`) | Hover is a silent no-op. Click triggers `LocalAudio` (`0x182D8C0`) clip `BtnPress` (`sa0#581`) at volume `1.0`. | `menu::handle_button_clicks` |
+| `MusicController` (`ႣႚႧႥႦႠႛ႟ႨႥႠ`, MB `#4460`) `.ctor` (`0x13ADFB0`), `PlaySong` (`0x13A9AA0`), `Update` (`0x13AABB0`) | `volMult = 0.2`, default fade `4.0 s`. `MenuUI.Start` (`0x12A47D0`) calls `PlaySong(Menu=2, 1.0)` playing `MainTheme` (`sa0#597`). Separate `===AMBIENCE===` (`#1648`) loops `Lobby` (`sa0#591`) at volume `0.35`. | `menu::update_music` |
+| `MenuUI` (`ႣႣႝ႟ႚႤႢႚႢ႙Ⴇ`) `Awake` (`0x12A4320`), `Start` (`0x12A47D0`), `ExitGame` (`0x12A44B0`) | Unlocks and shows cursor on menu entry; `ExitGame` quits the application. | `menu::spawn_menu`, `handle_button_clicks` |
+| `WindowAnim` (`ႦႡႠႡႧႧႝႛႠႚႝ`) `Update` (`0x17FF470`) | Pressing `Escape` invokes the active overlay window's `backBtn`. | `menu::handle_escape_close` |
+| `SnowCtrl` (`0x135C2E0` -> `0x1363010`) | Confirmed by Ghidra to be an anti-cheat mod-folder scan (`snowSpeed`), not particle physics. Falling snow is driven solely by Unity `ParticleSystem` `#1684`. | `menu::update_snow` |
+
+### Main Menu scene, character, snow, post-processing, and UI assets
+
+- **Scene & lighting (`level0`)**: 12 static environment material batches (`Blue`, `SandSnow`, `Red`, `Gold`, `SeeSaw_Mat`, `JungleGym_mat`, `Cube` swings, beach ball `mat8`/`mat12`/`mat5`, `Slide_Mat`, `White` snowballs); inactive rooms (`CrateRoom`, `InspectRoom`, `Recycle`) are excluded. Directional light `#1661` points along Unity `(-0.3214, -0.766, 0.5567)` (mirrored on Z) with color `(1.0, 0.957, 0.839)`; ambient sky tint `(0.594, 0.645, 0.745)`. Only materials with `_EMISSION` in `m_ShaderKeywords` emit glow (excluding inactive `_EmissionColor` fields such as `HairDarker`'s unused pink emission).
+- **Skinned `CosmeticsPlayer` (`#1197`)**: Placed at Unity `(0, -2.057, -1.0)` (Bevy `(0, -2.057, 1.0)`), scale `(0.9925, 1.0315, 0.9925)`. Default visible outfit from `CosmeticsPlayer1` (`#4367`): `_PlayerModel` (`#1669`), `Sweater` (`#1674`), `Pants` (`#1677`), and `Hair1` (`#1675`). Unity 2020 vertex format `10` (`UInt32`) bone indices (with `Hair1` using 2-weight streams) are CPU-skinned in `import_menu.py` using the `level0` bone hierarchy and inverse bindposes, placing the standing barefoot heels at world `y = -4.002` on the `y = -4.0` snow floor.
+- **Snow `ParticleSystem` (`#1684`)**: Positioned at Unity `(8.718, 8.0, -5.5)`, Box `(75, 15, 100)`, emission rate `75/s`, max `1000`, lifetime `7.0 s`, prewarmed, start size `0.15..0.30`, constant Y force `-2.0`, Perlin noise (`strength = 0.5`, `frequency = 0.5`), size-over-lifetime curve (`0 -> 1 @ 0.0897 -> 0`), billboarded with `Circle` (`sa0#261`).
+- **Post-processing (`LobbyPP` `sa0#902`, `GamePP` `sa0#901`)**: `LobbyPP` specifies Bokeh `DepthOfField` with `focusDistance = 12.8 m`, `aperture = 0.5`, `focalLength = 46.0 mm`. Because Bevy derives focal length from vertical FOV (`sensor_height / (2 * tan(fov/2))`) rather than using Unity's hardcoded `24 mm` film height with an independent `46 mm` lens, Bevy's `DepthOfField` sets `sensor_height = 0.0531` and `aperture_f_stops = 0.226` to match Unity's exact circle-of-confusion scale `f^2 / (H * N) = 0.17633` at `60°` FOV. `Bloom` applies `GamePP`'s `threshold = 1.0`, `softKnee = 0.5`.
+- **UI (`CanvasScaler` `1920x1080`, `matchWidthOrHeight = 1.0`)**: Uses the exact imported `Vignette` (`sa0#307`, alpha `0.251`), `GradientLeftLong` (`sa0#267`, alpha `0.894`), `Logo_Full_Glow` (`sa0#340`), `SquareShadow` (`sa0#222`), and TMP SDF atlases `Roboto-Bold SDF` (`sa0#1080`) and `Roboto-Italic SDF` (`sa0#1081`) with `Roboto-Bold SDF_UNDERLAY` (`sa0#121`) black drop shadow at `(+0.7, -0.7)`. Steam-dependent panels (`Featured Items`, `Daily Quest`, `Find Game`, `Crafting`, `Inventory` items) render offline sandbox states without initializing Steamworks or networking.
+
+### Main Menu Unity-to-Bevy approximations
+
+- `CosmeticsPlayer` uses static CPU-evaluated skinning in its standing menu pose rather than running Unity's Animator idle breathing clip.
+- `CosmeticsPlayer2.Update` (`0xD4F730`) subtracts `dt * clamp(|rotVel * 4|, 40, 1500) * sign(rotVel)` and snaps to `0` at `|rotVel| <= 0.1` (`DAT_1818b3030`). Below 200 FPS (`dt * 40 > 0.2`), the raw subtraction can step across `[-0.1, 0.1]` and oscillate; `DragRotate::step_vel` clamps the final step at zero crossing so spin settles cleanly at all frame rates while preserving the measured deceleration curve.
+- `Snow` uses Perlin billboard quads matching the measured emitter box, rate, lifetime, gravity, noise, and size curve rather than Unity's native Shuriken GPU solver.
+- Lighting intensity (`DirectionalLight` `4200 lux`, `GlobalAmbientLight` `340`), Bokeh max CoC diameter (`32 px`), and Bloom intensity (`0.15`) are calibrated for Bevy's linear PBR renderer against the reference capture (`target/menu.png`).
+- Steam store carousel items, daily quest progress, and item crafting are offline placeholders; `Start Game` transitions cleanly into the existing winter `Dorm` mode, `Find Game` opens the 67-map Explorer, and `Settings` opens the full 5-tab Settings window.
+
+## Settings, Music, All 67 Maps & Noclip (`level0` + `level2..level69`)
+
+### Settings function map (`GameAssembly.dll`)
+
+| Game class / method (RVA) | Measured behavior | Rust |
+|---|---|---|
+| `PlayerSave..ctor` (`0x105F670`) | Initializes all defaults: `cameraShake=true` (`0x10`), `fov=85` (`0x14`), `sensMultiplier=1.0` (`0x18`), `inputDelay=2` (`0x1C`), `invertedHor=false` (`0x20`), `invertedVer=false` (`0x21`), `holdCrouch=true` (`0x24`), `chatEnabled=true` (`0x27`), `streamerMode=false` (`0x28`), binds `forward=W`, `backward=S`, `left=A`, `right=D`, `jump=Space`, `crouch=C`, `sprint=LeftShift`, `interact=E`, `inventory=Tab`, `drop=Q`, `leftClick=Mouse0`, `rightClick=Mouse1`, `voipKey=V`, `shadowQuality=2`, `shadowResolution=2`, `shadowDistance=2`, `shadowCascade=1`, `textureQuality=2`, `antiAliasing=1`, `softParticles=true`, `bloom=2`, `motionBlur=false`, `ambientOcclusion=true`, `vSync=0`, `fpsLimit=144`, `volume=7`, `music=5`, `micSetting=1`, `deaf=false`. | `settings::GameSettings::default`, `settings::KeyBindings::default` |
+| `CurrentSettings.UpdateCamShake` (`0x104F490`), `UpdateFov` (`0x104FC40`), `UpdateSens` (`0x1052F60`), `UpdateInputDelay` (`0x10501D0`), `UpdateInverted` (`0x1050320`), `UpdateHoldCrouch` (`0x10500D0`) | Applies live gameplay fields (`fov` `50..120`, `sensitivity` `0..500` with `100 = 1.0x`, `inputDelay` `0..5` -> `QualitySettings.maxQueuedFrames`, invert flags, hold/toggle crouch) and persists via `SaveManager.Save()`. | `settings::SettingsPlugin`, `settings::apply_fps_and_audio_settings` |
+| `CurrentSettings.UpdateShadowQuality` (`0x1053270`), `UpdateShadowResolution` (`0x1053360`), `UpdateShadowDistance` (`0x1053170`), `UpdateShadowCascades` (`0x1053080`), `UpdateTextureQuality` (`0x1053630`), `UpdateAntiAliasing` (`0x104F2D0`), `UpdateSoftParticles` (`0x1053450`) | Maps indices to Unity quality APIs: `shadowQuality` `0/1/2` (Off/Hard/Soft), `shadowResolution` `0..3` (512..4096), `shadowDistance` `0..3` (35/70/140/240 m), `shadowCascades` `param * 2` (`0/2/4`, mapped to 1/2/4 cascades in Bevy), `textureQuality` `3 - param`, `antiAliasing` `0/2/4/8` (`Fxaa` Sensitivity `Low/Medium/High` in Bevy). | `settings::apply_graphics_settings` |
+| `PPController.SetBloom` (`0x12D0FF0`), `SetMotionBlur` (`0x12D1110`), `SetAO` (`0x12D0FB0`) | Toggles `Bloom` (`Off/Fast/Fancy` -> none / low intensity / full intensity), `MotionBlur` (`shutter_angle = 0.5`), and `ScreenSpaceAmbientOcclusion` on all `ManagedGraphicsCamera` entities. | `settings::apply_graphics_settings`, `settings::ManagedGraphicsCamera` |
+| `CurrentSettings.UpdateResolution` (`0x1050C30`), `UpdateFullscreen` (`0x104FE50`), `UpdateFullscreenMode` (`0x104FD60`), `UpdateVSync` (`0x1053830`), `UpdateMaxFps` (`0x1050470`) | Updates window size (on `Apply`), `WindowMode` (`ExclusiveFullScreen` / `FullScreenWindow` / `MaximizedWindow` / `Windowed`), `PresentMode` (`AutoNoVsync` / `AutoVsync` / `Fifo`), and software frame pacing (`30..500` FPS). | `settings::apply_window_settings`, `settings::pace_max_fps` |
+| `CurrentSettings.UpdateVolume` (`0x1053D20`), `UpdateMusic` (`0x1050A70`), `MusicController.Start` (`0x13A9DC0`) | `AudioListener.volume = volume / 10.0` (`GlobalVolume`); `MusicController.Start` replaces the `0.2` ctor default with `CurrentSettings.music = music / 10.0` and plays `MainTheme` (`sa0#597`) with `1.0 s` fade-in alongside `Lobby` (`sa0#591`) ambience. | `settings::apply_fps_and_audio_settings`, `menu::update_music` |
+| `ResetSaveFile` (`0xEA69E0`) | Resets all settings to `PlayerSave..ctor` defaults and overwrites the save file (`target/settings.json`). | `settings_ui::handle_settings_clicks` |
+
+### All 67 playable maps (`importers/import_map.py` & `source/map/explorer.rs`)
+
+- **Build scene scan (`globalgamemanagers`)**: Crab Game contains 70 scenes total (`level0` Main Menu, `level1` Dorm, `level2..level69` playable maps except `level55` `WinScreen`). Zero maps use Unity `Terrain`; every map consists of active `MeshRenderer` meshes and `BoxCollider`/`SphereCollider`/`CapsuleCollider`/`MeshCollider` physics shapes.
+- **Importer (`importers/import_map.py`)**: Exports all 67 maps to the ignored `target/maps/` cache (`catalog.json`, `levelN/scene.json`, `levelN/vertices.bin`, and 178 deduplicated RGBA textures in `target/maps/textures/`), mirroring Unity's left-handed Z axis into Bevy's right-handed space, preserving UV tiling/offset, vertex colors, `_EMISSION` glow, cutout/transparent alpha modes, surface tags (`Ice`, `IceButNotThatIcy`, `Water`, `Ladder`), directional/point lights, sky clear color, and measured spawn positions (falling back to the highest central walkable floor collider when a scene has no explicit spawn transform).
+- **Explorer & Noclip (`source/map/explorer.rs`, `source/player/controller.rs`)**: Press `N` in Dorm or any Map to toggle Noclip (`FpsController.noclip`), which swaps the player's collider to a `Sensor`, zeroes gravity/grounding forces, and flies freely along the camera look vector with your rebound movement keys (`WASD`), `Space` up, `C`/`Ctrl` down, `Shift` 3x turbo, and mouse wheel speed adjustment (`4..180 m/s`). Press `M` (or **Find Game** in the Main Menu) to open the 67-map picker, `[` / `]` to step through maps, `R` to respawn, and `Esc` for the in-game Pause Menu.
+
+### Settings & map approximations
+
+- Unity's `QualitySettings.maxQueuedFrames` (`Input Delay`), `masterTextureLimit` (`Texture Resolution`), `softParticles`, `Chat`, `Streamer Mode`, and Steam Voice Chat (`Microphone usage`, `Deafen`) are stored and persisted in `target/settings.json`; Bevy/wgpu does not expose a direct runtime texture mip-bias or soft-particle toggle, and Steam voice/chat networking is offline in this solo sandbox.
+- MSAA is left off so `DepthOfField` and `ScreenSpaceAmbientOcclusion` stay compatible; the `Anti Aliasing` option maps `Off / x2 / x4 / x8` to disabling `Fxaa` or raising `Fxaa` sensitivity (`Medium / High / Ultra`).
+- `Max FPS` uses a lightweight end-of-frame sleeper when VSync is off and `fps_limit < 500`.
+- Ported maps reproduce static environment geometry, materials, lights, and physics colliders for exploration; minigame round scripts (tile breaking, lava rising, bots, timers) are not simulated.
+
+## Rendering & Scheduler Optimizations
+
+Measured on Windows 11 Pro (AMD Ryzen 7 5700X, NVIDIA GeForce RTX 3070, 1920x1080 Borderless Fullscreen, High preset, VSync Off, uncapped FPS) using NVIDIA FrameView SDK (`FvSDKTestClient_Public.exe`):
+
+- **Steam Crab Game (`level0` Main Menu, uncapped)**: `313.4 FPS` avg (`329.8` median, `3.19 ms`, SD `1.29 ms`, `79%` GPU / `82.8 W`).
+- **CBRW pre-optimization (`level0` Main Menu, uncapped)**: `178.0 FPS` avg (`5.62 ms`, SD `0.63 ms`, `67%` GPU / `69.8 W`).
+- **CBRW optimized (`level0` Main Menu, uncapped)**: `324.7 FPS` avg (`338.0` median, `3.08 ms`, SD `0.58 ms`, `62%` GPU / `71.7 W`) — surpassing Steam Crab Game in average/median FPS with `2.2x` tighter frame-time variance and lower GPU power draw.
+
+Key optimizations applied without sacrificing visual fidelity:
+
+- **ECS schedule execution (`source/main.rs`)**: `SingleThreadedSchedulesPlugin` switches all Main and Render ECS schedules to `SingleThreadedExecutor` while retaining `PipelinedRenderingPlugin` (Main and Render still run in parallel on two dedicated threads), eliminating multi-threaded work-stealing barrier overhead across lightweight schedules. `WinitSettings::continuous()` avoids Bevy's unfocused 60 FPS throttle, and `GilrsPlugin` is disabled.
+- **Vulkan & PBR configuration (`source/main.rs`, `source/settings/config.rs`)**: Defaults to `Backends::VULKAN` (honoring `WGPU_BACKEND` overrides), removes `InstanceFlags::VALIDATION_INDIRECT_CALL` when DX12 is absent, sets `MemoryHints::Performance`, disables unused `DeferredPbrLightingPlugin`, adds `NoIndirectDrawing` on scene cameras, uses `ShadowFilteringMethod::Hardware2x2` (reserving software `Gaussian` for Very High shadow resolution), caps `PointLightShadowMap` to `512` at High, marks unshadowed fill lights with `NoDynamicShadow`, disables SSAO on the Main Menu camera (`allow_ao: false`, matching Unity's `LobbyPP` `sa0#902`), switches `ScreenSpaceAmbientOcclusion` to `Low` GTAO, and sets `Bloom::max_mip_dimension` to `256` (`Fancy`) / `128` (`Fast`).
+- **GPU-animated Main Menu snow (`source/ui/snow.wesl`, `source/ui/menu.rs`)**: All 525 snow billboards live in a single static GPU mesh (`RenderAssetUsages::RENDER_WORLD`, 1 draw call, `NotShadowCaster`, `NotShadowReceiver`, `NoFrustumCulling`) animated in the vertex shader via `globals.time` and `view.world_from_view`, eliminating per-frame CPU mesh updates and Vulkan buffer reallocations. `DepthOfField` uses `Gaussian` mode (`max_circle_of_confusion_diameter = 18.0`), Avian3D `Time<Physics>` pauses while on `AppMode::Menu`, and per-frame UI/audio/camera/HUD updates are change-guarded or throttled.
+
+

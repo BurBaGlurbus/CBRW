@@ -1,0 +1,1364 @@
+//! Universal Crab Game Map Explorer (`level2..level69`), Map Picker overlay (all 67 maps),
+//! in-game Pause Menu, and Noclip HUD.
+
+use crate::{
+    AppMode,
+    settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
+    sound::{MenuAudioHandles, play_btn_sfx},
+    ui::menu::{MenuFonts, render_sdf_text, unit},
+};
+use avian3d::prelude::*;
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    input::mouse::MouseWheel,
+    mesh::PrimitiveTopology,
+    picking::{events::PointerClick, hover::Hovered, pointer::PointerButton},
+    prelude::*,
+    render::{
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        view::screenshot::{Screenshot, save_to_disk},
+    },
+    window::{CursorGrabMode, CursorOptions},
+};
+use fps_controller::{
+    controller::{
+        FpsCamera, FpsController, FpsLook, FpsSettings, FpsTuning, Ladder, Surface, Water,
+        player_bundle,
+    },
+    settings::{GameSettings, ManagedGraphicsCamera, NoDynamicShadow},
+};
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const BG_WINDOW: Color = Color::srgb(0.239, 0.239, 0.322);
+const BG_ROW: Color = Color::srgba(0.08, 0.085, 0.135, 0.78);
+const BG_BLUE: Color = Color::srgb(0.227, 0.278, 0.800);
+const BG_GREEN: Color = Color::srgb(0.23, 0.68, 0.22);
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct MapEntry {
+    pub id: u32,
+    pub name: String,
+    pub category: String,
+}
+
+#[derive(Resource, Default)]
+pub struct MapCatalog {
+    pub entries: Vec<MapEntry>,
+}
+
+#[derive(Resource)]
+pub struct ActiveMap {
+    pub id: u32,
+    pub name: String,
+    pub category: String,
+    pub spawn: Vec3,
+    pub reload: bool,
+}
+
+impl Default for ActiveMap {
+    fn default() -> Self {
+        Self {
+            id: 3, // Desert
+            name: "Desert".into(),
+            category: "RedLight".into(),
+            spawn: Vec3::new(0.0, 5.0, 0.0),
+            reload: false,
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct MapPickerState {
+    pub open: bool,
+    pub scroll_px: f32,
+    pub dirty: bool,
+}
+
+#[derive(Resource, Default)]
+pub struct PauseMenuState {
+    pub open: bool,
+    pub dirty: bool,
+}
+
+#[derive(Component)]
+struct MapEntity;
+
+#[derive(Component)]
+struct MapPickerRoot;
+
+#[derive(Component)]
+struct PauseMenuRoot;
+
+#[derive(Component)]
+struct ExplorerHudText;
+
+#[derive(Component, Clone, Copy)]
+enum PickerAction {
+    Close,
+    SelectDorm,
+    SelectMap(u32),
+}
+
+#[derive(Component, Clone, Copy)]
+enum PauseAction {
+    Resume,
+    OpenMaps,
+    OpenSettings,
+    ToggleNoclip,
+    MainMenu,
+    Exit,
+}
+
+#[derive(Deserialize)]
+struct MapBatch {
+    color: [f32; 4],
+    glow: [f32; 3],
+    count: usize,
+    gloss: f32,
+    metallic: f32,
+    bump: f32,
+    alpha_mode: String,
+    texture: Option<(String, u32, u32)>,
+    normal: Option<(String, u32, u32)>,
+}
+
+#[derive(Deserialize)]
+struct MapCollider {
+    shape: String,
+    kind: String,
+    sensor: bool,
+    #[serde(default)]
+    pos: [f32; 3],
+    #[serde(default)]
+    rot: [f32; 4],
+    #[serde(default)]
+    size: [f32; 3],
+    #[serde(default)]
+    radius: f32,
+    #[serde(default)]
+    length: f32,
+    #[serde(default)]
+    dir: u32,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    count: usize,
+}
+
+#[derive(Deserialize)]
+struct MapLight {
+    #[serde(rename = "type")]
+    kind: u32,
+    pos: [f32; 3],
+    dir: [f32; 3],
+    color: [f32; 3],
+    intensity: f32,
+    range: f32,
+    shadows: bool,
+}
+
+#[derive(Deserialize)]
+#[allow(dead_code)]
+struct MapScene {
+    id: u32,
+    name: String,
+    category: String,
+    spawn: [f32; 3],
+    ambient: [f32; 3],
+    sky: [f32; 3],
+    lights: Vec<MapLight>,
+    batches: Vec<MapBatch>,
+    colliders: Vec<MapCollider>,
+}
+
+pub fn maps_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/maps")
+}
+
+pub fn ensure_catalog() -> io::Result<Vec<MapEntry>> {
+    let dir = maps_dir();
+    let cat_path = dir.join("catalog.json");
+    if !cat_path.exists() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let status = Command::new("uv")
+            .args([
+                "run",
+                "--no-project",
+                "--with",
+                "UnityPy==1.25.4",
+                "--with",
+                "numpy",
+                "python",
+            ])
+            .arg(root.join("importers/import_map.py"))
+            .arg("--list")
+            .arg(crate::effect::game_data())
+            .arg(&cat_path)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("import_map.py --list failed"));
+        }
+    }
+    let text = fs::read_to_string(&cat_path)?;
+    serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+pub fn ensure_map_imported(level_id: u32) -> io::Result<PathBuf> {
+    let root_maps = maps_dir();
+    let dest = root_maps.join(format!("level{level_id}"));
+    if dest.join("scene.json").exists()
+        && dest.join("vertices.bin").exists()
+        && dest.join("colliders.bin").exists()
+    {
+        return Ok(dest);
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let status = Command::new("uv")
+        .args([
+            "run",
+            "--no-project",
+            "--with",
+            "UnityPy==1.25.4",
+            "--with",
+            "numpy",
+            "python",
+        ])
+        .arg(root.join("importers/import_map.py"))
+        .arg(crate::effect::game_data())
+        .arg(level_id.to_string())
+        .arg(&root_maps)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "import_map.py failed for level{level_id}"
+        )));
+    }
+    Ok(dest)
+}
+
+pub fn open_map_picker(state: &mut MapPickerState) {
+    state.open = true;
+    state.scroll_px = 0.0;
+    state.dirty = true;
+}
+
+pub fn close_map_picker(state: &mut MapPickerState) {
+    state.open = false;
+    state.dirty = true;
+}
+
+pub fn install(app: &mut App) -> io::Result<()> {
+    let entries = ensure_catalog().unwrap_or_default();
+    let mut initial = ActiveMap::default();
+    if let Some(id) = cli_map_arg(&entries) {
+        if let Some(e) = entries.iter().find(|m| m.id == id) {
+            initial.id = e.id;
+            initial.name = e.name.clone();
+            initial.category = e.category.clone();
+        }
+    }
+
+    app.insert_resource(MapCatalog { entries })
+        .insert_resource(initial)
+        .init_resource::<MapPickerState>()
+        .init_resource::<PauseMenuState>()
+        .add_systems(OnEnter(AppMode::Map), spawn_active_map)
+        .add_systems(OnExit(AppMode::Map), despawn_map)
+        .add_systems(OnEnter(AppMode::Dorm), spawn_explorer_hud)
+        .add_systems(OnExit(AppMode::Dorm), despawn_hud)
+        .add_systems(
+            Update,
+            (
+                sync_ui_open_flag,
+                handle_ingame_hotkeys,
+                reload_map_if_requested.run_if(in_state(AppMode::Map)),
+                update_explorer_hud,
+                handle_picker_scroll,
+                handle_picker_clicks,
+                rebuild_picker_ui,
+                handle_pause_clicks,
+                rebuild_pause_ui,
+            ),
+        );
+
+    if std::env::args_os().any(|s| s == "--map-preview") {
+        app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
+    }
+    Ok(())
+}
+
+pub fn has_cli_map_arg() -> bool {
+    std::env::args().any(|a| a == "--map" || a == "--map-preview")
+}
+
+pub fn cli_map_arg(entries: &[MapEntry]) -> Option<u32> {
+    let mut args = std::env::args();
+    while let Some(a) = args.next() {
+        if a == "--map" || a == "--map-preview" {
+            let val = args.next()?;
+            if let Ok(id) = val.parse::<u32>() {
+                return Some(id);
+            }
+            let low = val.to_lowercase();
+            if let Some(m) = entries.iter().find(|e| e.name.to_lowercase() == low) {
+                return Some(m.id);
+            }
+            if let Some(m) = entries
+                .iter()
+                .find(|e| e.name.to_lowercase().contains(&low))
+            {
+                return Some(m.id);
+            }
+        }
+    }
+    None
+}
+
+fn is_preview_mode() -> bool {
+    std::env::args_os().any(|s| {
+        s == "--dorm-preview"
+            || s == "--menu-preview"
+            || s == "--map-preview"
+            || s == "--settings-preview"
+            || s == "--fx-preview"
+    })
+}
+
+fn sync_ui_open_flag(
+    mode: Res<State<AppMode>>,
+    settings_ui: Res<SettingsUiState>,
+    picker: Res<MapPickerState>,
+    pause: Res<PauseMenuState>,
+    mut fps: ResMut<FpsSettings>,
+) {
+    let want = *mode.get() == AppMode::Menu || settings_ui.open || picker.open || pause.open;
+    if fps.ui_open != want {
+        fps.ui_open = want;
+    }
+}
+
+fn handle_ingame_hotkeys(
+    mode: Res<State<AppMode>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    catalog: Res<MapCatalog>,
+    mut active_map: ResMut<ActiveMap>,
+    mut next_mode: ResMut<NextState<AppMode>>,
+    mut settings_ui: ResMut<SettingsUiState>,
+    mut picker: ResMut<MapPickerState>,
+    mut pause: ResMut<PauseMenuState>,
+    mut players: Query<(&mut Position, &mut LinearVelocity, &mut FpsLook), With<FpsController>>,
+) {
+    if is_preview_mode() || *mode.get() == AppMode::Menu || *mode.get() == AppMode::TestLevel {
+        return;
+    }
+    if settings_ui.listening_key.is_some() {
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::Escape) {
+        if settings_ui.open {
+            close_settings(&mut settings_ui);
+        } else if picker.open {
+            close_map_picker(&mut picker);
+        } else {
+            pause.open = !pause.open;
+            pause.dirty = true;
+        }
+        return;
+    }
+
+    if settings_ui.open || pause.open {
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::KeyM) {
+        if picker.open {
+            close_map_picker(&mut picker);
+        } else {
+            open_map_picker(&mut picker);
+        }
+        return;
+    }
+
+    if picker.open {
+        return;
+    }
+
+    // [ and ] cycle through all 67 maps rapidly
+    let step = if keys.just_pressed(KeyCode::BracketRight) {
+        Some(1_i32)
+    } else if keys.just_pressed(KeyCode::BracketLeft) {
+        Some(-1_i32)
+    } else {
+        None
+    };
+    if let Some(delta) = step {
+        if !catalog.entries.is_empty() {
+            let cur_idx = catalog
+                .entries
+                .iter()
+                .position(|e| e.id == active_map.id)
+                .unwrap_or(0) as i32;
+            let next_idx = (cur_idx + delta).rem_euclid(catalog.entries.len() as i32) as usize;
+            let next_entry = &catalog.entries[next_idx];
+            active_map.id = next_entry.id;
+            active_map.name = next_entry.name.clone();
+            active_map.category = next_entry.category.clone();
+            if *mode.get() == AppMode::Map {
+                active_map.reload = true;
+            } else {
+                next_mode.set(AppMode::Map);
+            }
+        }
+    }
+
+    // R respawns player at map spawn in AppMode::Map
+    if *mode.get() == AppMode::Map && keys.just_pressed(KeyCode::KeyR) {
+        for (mut pos, mut vel, mut look) in &mut players {
+            pos.0 = active_map.spawn;
+            vel.0 = Vec3::ZERO;
+            look.pitch = 0.0;
+        }
+    }
+}
+
+fn reload_map_if_requested(
+    mut commands: Commands,
+    mut active_map: ResMut<ActiveMap>,
+    settings: Res<FpsSettings>,
+    entities: Query<Entity, With<MapEntity>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if !active_map.reload {
+        return;
+    }
+    active_map.reload = false;
+    for e in &entities {
+        commands.entity(e).despawn();
+    }
+    load_map_into_world(
+        &mut commands,
+        &mut active_map,
+        &settings,
+        &mut meshes,
+        &mut mats,
+        &mut images,
+    );
+}
+
+fn spawn_active_map(
+    mut commands: Commands,
+    mut active_map: ResMut<ActiveMap>,
+    settings: Res<FpsSettings>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    active_map.reload = false;
+    load_map_into_world(
+        &mut commands,
+        &mut active_map,
+        &settings,
+        &mut meshes,
+        &mut mats,
+        &mut images,
+    );
+    spawn_explorer_hud(commands);
+}
+
+fn despawn_map(
+    mut commands: Commands,
+    entities: Query<Entity, With<MapEntity>>,
+    huds: Query<Entity, With<ExplorerHudText>>,
+) {
+    for e in &entities {
+        commands.entity(e).despawn();
+    }
+    for e in &huds {
+        commands.entity(e).despawn();
+    }
+}
+
+fn despawn_hud(mut commands: Commands, huds: Query<Entity, With<ExplorerHudText>>) {
+    for e in &huds {
+        commands.entity(e).despawn();
+    }
+}
+
+fn spawn_explorer_hud(mut commands: Commands) {
+    if is_preview_mode() {
+        return;
+    }
+    commands.spawn((
+        ExplorerHudText,
+        Text::new(""),
+        TextFont::from_font_size(15.0),
+        TextColor(Color::srgb(0.95, 0.97, 1.0)),
+        BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.65)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(10.0),
+            left: px(10.0),
+            padding: UiRect::axes(px(10.0), px(6.0)),
+            ..default()
+        },
+        GlobalZIndex(10),
+    ));
+}
+
+fn update_explorer_hud(
+    time: Res<Time>,
+    mut accum: Local<f32>,
+    mode: Res<State<AppMode>>,
+    active_map: Res<ActiveMap>,
+    player: Query<(&Position, &LinearVelocity, &FpsController)>,
+    mut hud: Query<&mut Text, With<ExplorerHudText>>,
+) {
+    let Ok(mut text) = hud.single_mut() else {
+        return;
+    };
+    *accum += time.delta_secs();
+    if *accum < 0.1 && !text.0.is_empty() && !active_map.is_changed() {
+        return;
+    }
+    *accum = 0.0;
+    let map_label = if *mode.get() == AppMode::Dorm {
+        "Dorm (Winter Sandbox)".to_string()
+    } else {
+        format!(
+            "level{} - {} [{}]",
+            active_map.id, active_map.name, active_map.category
+        )
+    };
+    if let Ok((pos, vel, c)) = player.single() {
+        let nc = if c.noclip {
+            format!("NOCLIP ON ({:.0} m/s, scroll=speed)", c.noclip_speed)
+        } else {
+            "Noclip OFF".into()
+        };
+        text.0 = format!(
+            "{map_label}\nPos ({:.1}, {:.1}, {:.1}) | Speed {:.1} m/s | {nc}\n[N] Noclip  [M] All 67 Maps  [[ / ]] Prev/Next  [R] Respawn  [Esc] Menu",
+            pos.0.x,
+            pos.0.y,
+            pos.0.z,
+            vel.0.length(),
+        );
+    }
+}
+
+fn load_map_texture(
+    tex_root: &Path,
+    tex_id: &str,
+    w: u32,
+    h: u32,
+    linear: bool,
+    cache: &mut HashMap<(String, bool), Handle<Image>>,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    let key = (tex_id.to_string(), linear);
+    if let Some(h) = cache.get(&key) {
+        return Some(h.clone());
+    }
+    let data = fs::read(tex_root.join(format!("{tex_id}.rgba"))).ok()?;
+    let mut img = Image::new(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        if linear {
+            TextureFormat::Rgba8Unorm
+        } else {
+            TextureFormat::Rgba8UnormSrgb
+        },
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    let handle = images.add(img);
+    cache.insert(key, handle.clone());
+    Some(handle)
+}
+
+fn load_map_into_world(
+    commands: &mut Commands,
+    active_map: &mut ActiveMap,
+    settings: &FpsSettings,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+) {
+    let dest = ensure_map_imported(active_map.id).expect("Failed to import map");
+    let scene: MapScene =
+        serde_json::from_str(&fs::read_to_string(dest.join("scene.json")).unwrap()).unwrap();
+    let vbytes = fs::read(dest.join("vertices.bin")).unwrap();
+    let cbytes = fs::read(dest.join("colliders.bin")).unwrap();
+
+    active_map.name = scene.name.clone();
+    active_map.category = scene.category.clone();
+    active_map.spawn = Vec3::from_array(scene.spawn);
+
+    let mut vfloats = vbytes
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let cfloats: Vec<f32> = cbytes
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+
+    let tex_root = maps_dir().join("textures");
+    let mut tex_cache = HashMap::new();
+
+    // 1. Render meshes
+    for b in &scene.batches {
+        if b.count == 0 {
+            continue;
+        }
+        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(b.count);
+        let mut normals: Vec<[f32; 3]> = Vec::with_capacity(b.count);
+        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(b.count);
+        for _ in 0..b.count {
+            positions.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+            normals.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+            uvs.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_indices(bevy::mesh::Indices::U32((0..b.count as u32).collect()));
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+
+        let base_color_texture = b.texture.as_ref().and_then(|(id, w, h)| {
+            load_map_texture(&tex_root, id, *w, *h, false, &mut tex_cache, images)
+        });
+        let normal_map_texture = b.normal.as_ref().and_then(|(id, w, h)| {
+            let _ = mesh.generate_tangents();
+            load_map_texture(&tex_root, id, *w, *h, true, &mut tex_cache, images)
+        });
+
+        let [r, g, bl, a] = b.color;
+        let [er, eg, eb] = b.glow;
+        let alpha_mode = match b.alpha_mode.as_str() {
+            "blend" => AlphaMode::Blend,
+            "mask" => AlphaMode::Mask(0.5),
+            _ => AlphaMode::Opaque,
+        };
+        let mat = mats.add(StandardMaterial {
+            base_color: Color::srgba(r, g, bl, a),
+            base_color_texture,
+            normal_map_texture,
+            flip_normal_map_y: true,
+            perceptual_roughness: (1.0 - b.gloss).clamp(0.12, 1.0),
+            metallic: b.metallic.clamp(0.0, 1.0),
+            emissive: LinearRgba::new(er, eg, eb, 1.0),
+            alpha_mode,
+            double_sided: alpha_mode != AlphaMode::Opaque,
+            cull_mode: if alpha_mode != AlphaMode::Opaque {
+                None
+            } else {
+                Some(bevy::render::render_resource::Face::Back)
+            },
+            ..default()
+        });
+        let _ = b.bump;
+        commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+    }
+
+    // 2. Physics colliders
+    for c in &scene.colliders {
+        let mut e = commands.spawn((MapEntity, RigidBody::Static, Friction::ZERO));
+        if c.sensor {
+            e.insert(Sensor);
+        }
+        match c.kind.as_str() {
+            "ice" => {
+                e.insert(Surface::Ice);
+            }
+            "light_ice" => {
+                e.insert(Surface::IceButNotThatIcy);
+            }
+            "water" => {
+                e.insert(Water);
+            }
+            "ladder" => {
+                e.insert(Ladder);
+            }
+            _ => {}
+        }
+        match c.shape.as_str() {
+            "box" => {
+                let q = Quat::from_array(c.rot).normalize();
+                e.insert((
+                    Collider::cuboid(
+                        c.size[0].max(0.01),
+                        c.size[1].max(0.01),
+                        c.size[2].max(0.01),
+                    ),
+                    Transform::from_translation(Vec3::from_array(c.pos)).with_rotation(q),
+                ));
+            }
+            "sphere" => {
+                e.insert((
+                    Collider::sphere(c.radius.max(0.02)),
+                    Transform::from_translation(Vec3::from_array(c.pos)),
+                ));
+            }
+            "capsule" => {
+                let mut q = Quat::from_array(c.rot).normalize();
+                if c.dir == 0 {
+                    q *= Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+                } else if c.dir == 2 {
+                    q *= Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+                }
+                e.insert((
+                    Collider::capsule(c.radius.max(0.05), c.length.max(0.01)),
+                    Transform::from_translation(Vec3::from_array(c.pos)).with_rotation(q),
+                ));
+            }
+            "mesh" => {
+                if c.count >= 3 && (c.offset + c.count) * 3 <= cfloats.len() {
+                    let mut verts = Vec::with_capacity(c.count);
+                    for i in c.offset..c.offset + c.count {
+                        verts.push(Vec3::new(
+                            cfloats[i * 3],
+                            cfloats[i * 3 + 1],
+                            cfloats[i * 3 + 2],
+                        ));
+                    }
+                    let indices: Vec<[u32; 3]> = (0..c.count as u32)
+                        .collect::<Vec<_>>()
+                        .chunks_exact(3)
+                        .map(|t| [t[0], t[1], t[2]])
+                        .collect();
+                    e.insert(Collider::trimesh(verts, indices));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // 3. Lighting & Sky
+    let [ar, ag, ab] = scene.ambient;
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::srgb(ar, ag, ab),
+        brightness: 460.0,
+        ..default()
+    });
+    let mut has_dir = false;
+    for l in &scene.lights {
+        let [cr, cg, cb] = l.color;
+        if l.kind == 1 {
+            has_dir = true;
+            let dir = Vec3::from_array(l.dir).normalize_or(Vec3::new(-0.3, -0.8, -0.5));
+            let mut e = commands.spawn((
+                MapEntity,
+                DirectionalLight {
+                    color: Color::srgb(cr, cg, cb),
+                    illuminance: (l.intensity * 4500.0).clamp(1500.0, 9000.0),
+                    shadow_maps_enabled: l.shadows,
+                    ..default()
+                },
+                Transform::from_translation(-dir * 40.0).looking_at(Vec3::ZERO, Vec3::Y),
+            ));
+            if !l.shadows {
+                e.insert(NoDynamicShadow);
+            }
+        } else if l.kind == 2 {
+            let mut e = commands.spawn((
+                MapEntity,
+                PointLight {
+                    color: Color::srgb(cr, cg, cb),
+                    intensity: (l.intensity * 180_000.0).clamp(20_000.0, 2_000_000.0),
+                    range: l.range.max(10.0),
+                    shadow_maps_enabled: l.shadows,
+                    ..default()
+                },
+                Transform::from_translation(Vec3::from_array(l.pos)),
+            ));
+            if !l.shadows {
+                e.insert(NoDynamicShadow);
+            }
+        }
+    }
+    if !has_dir {
+        commands.spawn((
+            MapEntity,
+            DirectionalLight {
+                illuminance: 4500.0,
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            Transform::from_xyz(30.0, 50.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+
+    // 4. Player + FPS Camera with ManagedGraphicsCamera
+    let [sr, sg, sb] = scene.sky;
+    let player = commands
+        .spawn((
+            MapEntity,
+            player_bundle(FpsTuning::default(), active_map.spawn),
+        ))
+        .id();
+    commands.spawn((
+        MapEntity,
+        Camera3d::default(),
+        Camera {
+            clear_color: ClearColorConfig::Custom(Color::srgb(sr, sg, sb)),
+            ..default()
+        },
+        Projection::from(PerspectiveProjection {
+            fov: settings.fov.to_radians(),
+            near: settings.near_clip,
+            far: 1500.0,
+            ..default()
+        }),
+        Transform::from_translation(active_map.spawn),
+        FpsCamera::new(player),
+        ManagedGraphicsCamera {
+            bloom_intensity: 0.14,
+            apply_fov: true,
+            allow_ao: true,
+        },
+        Msaa::Off,
+    ));
+}
+
+fn handle_picker_scroll(mut wheel: MessageReader<MouseWheel>, mut state: ResMut<MapPickerState>) {
+    if !state.open {
+        wheel.clear();
+        return;
+    }
+    let dy: f32 = wheel.read().map(|e| e.y).sum();
+    if dy != 0.0 {
+        let next = (state.scroll_px - dy * 64.0).clamp(0.0, 2600.0);
+        if (next - state.scroll_px).abs() > 0.5 {
+            state.scroll_px = next;
+            state.dirty = true;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_picker_clicks(
+    mut commands: Commands,
+    mut clicks: MessageReader<PointerClick>,
+    mode: Res<State<AppMode>>,
+    catalog: Res<MapCatalog>,
+    settings: Res<GameSettings>,
+    sfx: Option<Res<MenuAudioHandles>>,
+    mut state: ResMut<MapPickerState>,
+    mut pause: ResMut<PauseMenuState>,
+    mut active_map: ResMut<ActiveMap>,
+    mut next_mode: ResMut<NextState<AppMode>>,
+    actions: Query<&PickerAction>,
+    parents: Query<&ChildOf>,
+) {
+    if !state.open {
+        return;
+    }
+    for click in clicks.read() {
+        if click.button != PointerButton::Primary {
+            continue;
+        }
+        let mut cursor = click.entity;
+        let mut found = None;
+        for _ in 0..4 {
+            if let Ok(a) = actions.get(cursor) {
+                found = Some(*a);
+                break;
+            }
+            if let Ok(parent) = parents.get(cursor) {
+                cursor = parent.parent();
+            } else {
+                break;
+            }
+        }
+        let Some(act) = found else {
+            continue;
+        };
+        if let Some(ref sfx) = sfx {
+            play_btn_sfx(&mut commands, sfx, settings.master_volume());
+        }
+        match act {
+            PickerAction::Close => close_map_picker(&mut state),
+            PickerAction::SelectDorm => {
+                close_map_picker(&mut state);
+                pause.open = false;
+                pause.dirty = true;
+                next_mode.set(AppMode::Dorm);
+            }
+            PickerAction::SelectMap(id) => {
+                if let Some(e) = catalog.entries.iter().find(|m| m.id == id) {
+                    active_map.id = e.id;
+                    active_map.name = e.name.clone();
+                    active_map.category = e.category.clone();
+                } else {
+                    active_map.id = id;
+                }
+                close_map_picker(&mut state);
+                pause.open = false;
+                pause.dirty = true;
+                if *mode.get() == AppMode::Map {
+                    active_map.reload = true;
+                } else {
+                    next_mode.set(AppMode::Map);
+                }
+            }
+        }
+    }
+}
+
+fn rebuild_picker_ui(
+    mut commands: Commands,
+    mut state: ResMut<MapPickerState>,
+    catalog: Res<MapCatalog>,
+    fonts: Option<Res<MenuFonts>>,
+    mut images: ResMut<Assets<Image>>,
+    roots: Query<Entity, With<MapPickerRoot>>,
+) {
+    if !state.dirty {
+        return;
+    }
+    state.dirty = false;
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    if !state.open {
+        return;
+    }
+    let Some(fonts) = fonts else {
+        return;
+    };
+
+    let title = format!(
+        "Explore All {} Crab Game Maps (Scroll to browse)",
+        catalog.entries.len()
+    );
+    let (ti, tw, th) = render_sdf_text(
+        &title,
+        &fonts.bold,
+        &fonts.bold_atlas,
+        28.0,
+        [255, 255, 255],
+        false,
+        &mut images,
+    );
+    let (xi, xw, xh) = render_sdf_text(
+        "X",
+        &fonts.bold,
+        &fonts.bold_atlas,
+        24.0,
+        [20, 12, 12],
+        false,
+        &mut images,
+    );
+    let scroll_px = state.scroll_px;
+
+    commands
+        .spawn((
+            MapPickerRoot,
+            Hovered::default(),
+            GlobalZIndex(35),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+        ))
+        .with_children(|backdrop| {
+            backdrop
+                .spawn((
+                    Node {
+                        width: unit(960.0),
+                        height: unit(800.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(unit(18.0)),
+                        row_gap: unit(12.0),
+                        ..default()
+                    },
+                    BackgroundColor(BG_WINDOW),
+                ))
+                .with_children(|win| {
+                    win.spawn(Node {
+                        width: percent(100),
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|hdr| {
+                        hdr.spawn((
+                            Node {
+                                width: unit(tw),
+                                height: unit(th),
+                                ..default()
+                            },
+                            ImageNode::new(ti),
+                        ));
+                        hdr.spawn((
+                            Hovered::default(),
+                            PickerAction::Close,
+                            Node {
+                                width: unit(36.0),
+                                height: unit(36.0),
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                border_radius: BorderRadius::all(Val::Percent(50.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.88, 0.08, 0.08)),
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                Node {
+                                    width: unit(xw),
+                                    height: unit(xh),
+                                    ..default()
+                                },
+                                ImageNode::new(xi),
+                            ));
+                        });
+                    });
+
+                    // Scrollable 2-column grid of all 67 maps + Winter Dorm Sandbox
+                    win.spawn(Node {
+                        width: percent(100),
+                        min_width: px(0.0),
+                        min_height: px(0.0),
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        align_items: AlignItems::FlexStart,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .with_children(|clip| {
+                        clip.spawn(Node {
+                            width: percent(100),
+                            flex_direction: FlexDirection::Row,
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: unit(10.0),
+                            row_gap: unit(8.0),
+                            top: unit(-scroll_px),
+                            ..default()
+                        })
+                        .with_children(|grid| {
+                            // Dedicated Winter Dorm Sandbox button first
+                            let (di, dw, dh) = render_sdf_text(
+                                "Winter Dorm (Full Sandbox)",
+                                &fonts.bold,
+                                &fonts.bold_atlas,
+                                20.0,
+                                [255, 255, 255],
+                                false,
+                                &mut images,
+                            );
+                            grid.spawn((
+                                Hovered::default(),
+                                PickerAction::SelectDorm,
+                                Node {
+                                    width: unit(445.0),
+                                    height: unit(44.0),
+                                    padding: UiRect::horizontal(unit(14.0)),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },
+                                BackgroundColor(BG_GREEN),
+                            ))
+                            .with_children(|b| {
+                                b.spawn((
+                                    Node {
+                                        width: unit(dw),
+                                        height: unit(dh),
+                                        ..default()
+                                    },
+                                    ImageNode::new(di),
+                                ));
+                            });
+
+                            for entry in &catalog.entries {
+                                let label =
+                                    format!("#{:02} {} [{}]", entry.id, entry.name, entry.category);
+                                let (li, lw, lh) = render_sdf_text(
+                                    &label,
+                                    &fonts.bold,
+                                    &fonts.bold_atlas,
+                                    19.0,
+                                    [240, 244, 255],
+                                    false,
+                                    &mut images,
+                                );
+                                grid.spawn((
+                                    Hovered::default(),
+                                    PickerAction::SelectMap(entry.id),
+                                    Node {
+                                        width: unit(445.0),
+                                        height: unit(44.0),
+                                        padding: UiRect::horizontal(unit(14.0)),
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    },
+                                    BackgroundColor(BG_ROW),
+                                ))
+                                .with_children(|b| {
+                                    b.spawn((
+                                        Node {
+                                            width: unit(lw),
+                                            height: unit(lh),
+                                            ..default()
+                                        },
+                                        ImageNode::new(li),
+                                    ));
+                                });
+                            }
+                        });
+                    });
+                });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_pause_clicks(
+    mut commands: Commands,
+    mut clicks: MessageReader<PointerClick>,
+    settings: Res<GameSettings>,
+    sfx: Option<Res<MenuAudioHandles>>,
+    mut pause: ResMut<PauseMenuState>,
+    mut picker: ResMut<MapPickerState>,
+    mut settings_ui: ResMut<SettingsUiState>,
+    mut next_mode: ResMut<NextState<AppMode>>,
+    mut exit: MessageWriter<AppExit>,
+    mut cursor: Query<&mut CursorOptions>,
+    mut players: Query<(Entity, &mut FpsController, &mut LinearVelocity)>,
+    actions: Query<&PauseAction>,
+    parents: Query<&ChildOf>,
+) {
+    if !pause.open {
+        return;
+    }
+    for click in clicks.read() {
+        if click.button != PointerButton::Primary {
+            continue;
+        }
+        let mut cursor_e = click.entity;
+        let mut found = None;
+        for _ in 0..4 {
+            if let Ok(a) = actions.get(cursor_e) {
+                found = Some(*a);
+                break;
+            }
+            if let Ok(parent) = parents.get(cursor_e) {
+                cursor_e = parent.parent();
+            } else {
+                break;
+            }
+        }
+        let Some(act) = found else {
+            continue;
+        };
+        if let Some(ref sfx) = sfx {
+            play_btn_sfx(&mut commands, sfx, settings.master_volume());
+        }
+        match act {
+            PauseAction::Resume => {
+                pause.open = false;
+                pause.dirty = true;
+                if let Ok(mut cur) = cursor.single_mut() {
+                    cur.visible = false;
+                    cur.grab_mode = CursorGrabMode::Locked;
+                }
+            }
+            PauseAction::OpenMaps => {
+                pause.open = false;
+                pause.dirty = true;
+                open_map_picker(&mut picker);
+            }
+            PauseAction::OpenSettings => {
+                pause.open = false;
+                pause.dirty = true;
+                open_settings(&mut settings_ui, SettingsTab::Gameplay);
+            }
+            PauseAction::ToggleNoclip => {
+                for (entity, mut c, mut vel) in &mut players {
+                    c.noclip = !c.noclip;
+                    vel.0 = Vec3::ZERO;
+                    if c.noclip {
+                        commands.entity(entity).insert(Sensor);
+                    } else {
+                        commands.entity(entity).remove::<Sensor>();
+                    }
+                }
+                pause.open = false;
+                pause.dirty = true;
+            }
+            PauseAction::MainMenu => {
+                pause.open = false;
+                pause.dirty = true;
+                next_mode.set(AppMode::Menu);
+            }
+            PauseAction::Exit => {
+                exit.write(AppExit::Success);
+            }
+        }
+    }
+}
+
+fn rebuild_pause_ui(
+    mut commands: Commands,
+    mut pause: ResMut<PauseMenuState>,
+    fonts: Option<Res<MenuFonts>>,
+    mut images: ResMut<Assets<Image>>,
+    roots: Query<Entity, With<PauseMenuRoot>>,
+) {
+    if !pause.dirty {
+        return;
+    }
+    pause.dirty = false;
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    if !pause.open {
+        return;
+    }
+    let Some(fonts) = fonts else {
+        return;
+    };
+
+    let (ti, tw, th) = render_sdf_text(
+        "Paused",
+        &fonts.bold,
+        &fonts.bold_atlas,
+        36.0,
+        [255, 255, 255],
+        false,
+        &mut images,
+    );
+
+    commands
+        .spawn((
+            PauseMenuRoot,
+            Hovered::default(),
+            GlobalZIndex(30),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
+        ))
+        .with_children(|backdrop| {
+            backdrop
+                .spawn((
+                    Node {
+                        width: unit(380.0),
+                        padding: UiRect::all(unit(24.0)),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        row_gap: unit(12.0),
+                        ..default()
+                    },
+                    BackgroundColor(BG_WINDOW),
+                ))
+                .with_children(|win| {
+                    win.spawn((
+                        Node {
+                            width: unit(tw),
+                            height: unit(th),
+                            margin: UiRect::bottom(unit(8.0)),
+                            ..default()
+                        },
+                        ImageNode::new(ti),
+                    ));
+                    for (label, act, bg) in [
+                        ("Resume", PauseAction::Resume, BG_BLUE),
+                        ("Explore Maps (67)", PauseAction::OpenMaps, BG_GREEN),
+                        ("Settings", PauseAction::OpenSettings, BG_ROW),
+                        ("Toggle Noclip (N)", PauseAction::ToggleNoclip, BG_ROW),
+                        ("Main Menu", PauseAction::MainMenu, BG_ROW),
+                        ("Exit", PauseAction::Exit, Color::srgb(0.75, 0.14, 0.14)),
+                    ] {
+                        let (bi, bw, bh) = render_sdf_text(
+                            label,
+                            &fonts.bold,
+                            &fonts.bold_atlas,
+                            24.0,
+                            [255, 255, 255],
+                            false,
+                            &mut images,
+                        );
+                        win.spawn((
+                            Hovered::default(),
+                            act,
+                            Node {
+                                width: percent(100),
+                                height: unit(48.0),
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                            BackgroundColor(bg),
+                        ))
+                        .with_children(|b| {
+                            b.spawn((
+                                Node {
+                                    width: unit(bw),
+                                    height: unit(bh),
+                                    ..default()
+                                },
+                                ImageNode::new(bi),
+                            ));
+                        });
+                    }
+                });
+        });
+}
+
+fn map_preview(
+    mut stage: Local<u8>,
+    mut timer: Local<f32>,
+    time: Res<Time>,
+    active_map: Res<ActiveMap>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    *timer += time.delta_secs();
+    let out = format!("target/map-{}.png", active_map.id);
+    match *stage {
+        0 if *timer >= 2.5 => {
+            let _ = fs::remove_file(&out);
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(out.clone()));
+            *stage = 1;
+            *timer = 0.0;
+        }
+        1 if Path::new(&out).exists() || *timer >= 5.0 => {
+            println!("Map preview written to {out}");
+            exit.write(AppExit::Success);
+        }
+        _ => {}
+    }
+}

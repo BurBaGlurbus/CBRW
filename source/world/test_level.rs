@@ -1,93 +1,15 @@
-//! Winter dorm sandbox and optional controller test level.
-//!
-//! Controls (the game's defaults): click to grab the mouse, Esc to release.
-//! WASD move, Left Shift sprint, Space jump, C crouch (hold; slide when fast).
-//! P pushes you backwards (test for `push_player` and the push camera shake).
-//!
-//! The test level has ramps, crates, a low ceiling, an ice platform, a "light ice"
-//! platform, a ladder and a water pool.
+//! Diagnostic movement test level with crates, ramps, low ceiling, ice, ladder, and water.
 
-mod dorm;
-mod effects;
+use crate::effect::Grass;
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use fps_controller::controller::{
-    FpsCamera, FpsController, FpsControllerPlugin, FpsLook, FpsSettings, FpsTuning, Ladder,
-    Surface, Water, player_bundle, push_player,
+use fps_controller::player::controller::{
+    FpsController, FpsLook, Ladder, Surface, Water, push_player,
 };
 
-fn main() -> std::io::Result<()> {
-    let mut app = App::new();
-    app.add_plugins((
-        DefaultPlugins,
-        PhysicsPlugins::default(),
-        FpsControllerPlugin,
-    ))
-    .insert_resource(Gravity(Vec3::NEG_Y * 9.81))
-    .add_systems(Startup, spawn_player)
-    .add_systems(Update, test_push);
-    effects::install(&mut app)?;
-    if test_level() {
-        app.add_systems(Startup, (spawn_level, spawn_hud))
-            .add_systems(Update, update_hud);
-    } else {
-        dorm::install(&mut app)?;
-    }
-    if std::env::args_os().any(|s| s == "--fx-preview") {
-        app.add_systems(Update, effects::preview);
-    }
-    app.run();
-    Ok(())
-}
-
-fn test_level() -> bool {
-    std::env::args_os()
-        .any(|s| s == "--test-level" || s == "--controller-only" || s == "--fx-preview")
-}
-
-fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
-    let start = if test_level() {
-        Vec3::new(0., 3., 8.)
-    } else {
-        dorm::SPAWN
-    };
-    let player = commands
-        .spawn(player_bundle(FpsTuning::default(), start))
-        .id();
-    let mut camera = commands.spawn((
-        Camera3d::default(),
-        Projection::from(PerspectiveProjection {
-            fov: settings.fov.to_radians(),
-            near: settings.near_clip,
-            ..default()
-        }),
-        Transform::default(),
-        FpsCamera::new(player),
-    ));
-    if !test_level() {
-        camera.insert((
-            bevy::post_process::bloom::Bloom {
-                intensity: 0.20,
-                low_frequency_boost: 0.72,
-                low_frequency_boost_curvature: 0.84,
-                ..bevy::post_process::bloom::Bloom::OLD_SCHOOL
-            },
-            bevy::core_pipeline::tonemapping::Tonemapping::Linear,
-            bevy::anti_alias::fxaa::Fxaa::default(),
-            bevy::light::ShadowFilteringMethod::Gaussian,
-            bevy::pbr::ScreenSpaceAmbientOcclusion {
-                radius: 3.6,
-                constant_object_thickness: 1.4,
-                ..default()
-            },
-            Msaa::Off,
-        ));
-        commands.entity(player).insert(FpsLook {
-            yaw: dorm::YAW,
-            pitch: dorm::PITCH,
-            ..default()
-        });
-    }
+pub fn install(app: &mut App) {
+    app.add_systems(Startup, (spawn_level, spawn_hud))
+        .add_systems(Update, update_hud);
 }
 
 fn spawn_level(
@@ -119,7 +41,7 @@ fn spawn_level(
         Transform::from_xyz(0.0, -0.5, 0.0),
         ground_mat.clone(),
     );
-    commands.entity(floor).insert(effects::Grass);
+    commands.entity(floor).insert(Grass);
 
     // Crates to jump on.
     for (i, h) in [1.0, 2.0, 3.0, 4.5].iter().enumerate() {
@@ -169,10 +91,6 @@ fn spawn_level(
     );
 
     // Ice ("Ice" tag) and light ice ("IceButNotThatIcy") platforms, 1 m high.
-    // They are thick on purpose: the player uses speculative contacts like the
-    // game, so at speed it also "touches" whatever lies within one step of
-    // travel, and a thin ice sheet over normal floor would keep resetting the
-    // surface to normal.
     let ice_mat = materials.add(Color::srgb(0.75, 0.9, 1.0));
     let light_ice_mat = materials.add(Color::srgb(0.6, 0.75, 0.85));
     for (x, surface, mat) in [
@@ -282,7 +200,7 @@ fn update_hud(
 }
 
 /// P: a push like a punch from the front, to try `push_player` and its camera shake.
-fn test_push(
+pub fn test_push(
     keys: Res<ButtonInput<KeyCode>>,
     mut players: Query<(&mut LinearVelocity, &mut FpsController, &FpsLook)>,
 ) {

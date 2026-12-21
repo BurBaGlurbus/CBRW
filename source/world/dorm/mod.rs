@@ -23,6 +23,10 @@ pub const SPAWN: Vec3 = Vec3::new(-25., -17.8, 14.57);
 pub const YAW: f32 = -59.6;
 pub const PITCH: f32 = -0.86;
 
+/// Marker for all entities owned by the winter Dorm scene so `OnExit(AppMode::Dorm)` cleans up cleanly.
+#[derive(Component)]
+pub struct DormEntity;
+
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 struct Relief {
     #[texture(100)]
@@ -33,7 +37,7 @@ struct Relief {
 }
 impl MaterialExtension for Relief {
     fn fragment_shader() -> ShaderRef {
-        "embedded://fps_controller/dorm/surface.wesl".into()
+        "embedded://CBRW/world/dorm/surface.wesl".into()
     }
 }
 type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Relief>;
@@ -81,8 +85,8 @@ struct Dorm(PathBuf, Scene, Vec<u8>);
 pub fn install(app: &mut App) -> io::Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dest = root.join("target/dorm");
-    let data = crate::effects::game_data();
-    let script = root.join("import_dorm.py");
+    let data = crate::effect::game_data();
+    let script = root.join("importers/import_dorm.py");
     let mut changed = script.metadata()?.modified()?;
     for file in [
         "resources.assets",
@@ -151,21 +155,31 @@ pub fn install(app: &mut App) -> io::Result<()> {
     if vertices.len() != scene.batches.iter().map(|b| b.count * 36).sum::<usize>() {
         return Err(io::Error::other("Incomplete dorm cache"));
     }
-    bevy::asset::embedded_asset!(app, "dorm/surface.wesl");
+    bevy::asset::embedded_asset!(app, "source", "surface.wesl");
     app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
         .insert_resource(Dorm(dest, scene, vertices))
-        .add_systems(Startup, (spawn, hud::spawn))
-        .add_systems(Update, respawn)
-        .add_systems(Startup, props)
+        .add_systems(
+            OnEnter(crate::AppMode::Dorm),
+            (hud::spawn, spawn, props).chain(),
+        )
+        .add_systems(OnExit(crate::AppMode::Dorm), despawn_dorm)
+        .add_systems(Update, respawn.run_if(in_state(crate::AppMode::Dorm)))
         .add_systems(
             PostUpdate,
             (interact, hud::update, fly)
                 .chain()
                 .after(MovementEvents)
-                .before(TransformSystems::Propagate),
+                .before(TransformSystems::Propagate)
+                .run_if(in_state(crate::AppMode::Dorm)),
         );
     if std::env::args_os().any(|s| s == "--dorm-preview") {
-        app.add_systems(PostUpdate, preview.after(MovementEvents).before(interact));
+        app.add_systems(
+            PostUpdate,
+            preview
+                .after(MovementEvents)
+                .before(interact)
+                .run_if(in_state(crate::AppMode::Dorm)),
+        );
     }
     Ok(())
 }
@@ -180,6 +194,7 @@ fn collision(commands: &mut Commands, scene: &Scene) {
         };
         let axes = Mat3::from_cols_array_2d(&s.axes);
         let mut entity = commands.spawn((
+            DormEntity,
             Name::new(s.name.clone()),
             RigidBody::Static,
             collider,
@@ -196,6 +211,7 @@ fn collision(commands: &mut Commands, scene: &Scene) {
     for s in &scene.triangles {
         let vertices = s.vertices.iter().copied().map(Vec3::from).collect();
         commands.spawn((
+            DormEntity,
             Name::new(s.name.clone()),
             RigidBody::Static,
             Transform::default(),
@@ -241,7 +257,7 @@ fn spawn(
         }
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
+            RenderAssetUsages::RENDER_WORLD,
         );
         mesh.insert_indices(bevy::mesh::Indices::U32((0..b.count as u32).collect()));
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
@@ -261,7 +277,7 @@ fn spawn(
                 } else {
                     TextureFormat::Rgba8UnormSrgb
                 },
-                RenderAssetUsages::default(),
+                RenderAssetUsages::RENDER_WORLD,
             );
             let mut bytes = fs::read(dorm.0.join(format!("{id}.rgba"))).unwrap();
             if normal {
@@ -348,7 +364,11 @@ fn spawn(
             occlusion_texture: b.occlusion.map(|map| load_texture(map, false, true)),
             ..default()
         };
-        let mut entity = commands.spawn((Name::new(b.name.clone()), Mesh3d(meshes.add(mesh))));
+        let mut entity = commands.spawn((
+            DormEntity,
+            Name::new(b.name.clone()),
+            Mesh3d(meshes.add(mesh)),
+        ));
         if let Some(map) = b.height {
             let extension = Relief {
                 height: load_texture(map, false, false),
@@ -375,29 +395,40 @@ fn spawn(
         ..default()
     });
     commands.spawn((
+        DormEntity,
+        fps_controller::settings::NoDynamicShadow,
         DirectionalLight {
             illuminance: 1680.,
             color: Color::srgb(1., 0.99, 0.98),
+            shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_xyz(0., 0.77, 0.64).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
+        DormEntity,
         PointLight {
             intensity: 1_900_000.,
             range: 150.,
             radius: 8.,
             shadow_maps_enabled: true,
-            soft_shadows_enabled: true,
+            soft_shadows_enabled: false,
             ..default()
         },
         Transform::from_xyz(1., 5.267, 5.5),
     ));
-    commands.remove_resource::<Dorm>();
+}
+
+fn despawn_dorm(mut commands: Commands, entities: Query<Entity, With<DormEntity>>) {
+    for e in &entities {
+        commands.entity(e).despawn();
+    }
+    commands.remove_resource::<Props>();
 }
 
 fn respawn(
     keys: Res<ButtonInput<KeyCode>>,
+    settings: Res<FpsSettings>,
     mut players: Query<(
         &mut Position,
         &mut LinearVelocity,
@@ -408,7 +439,7 @@ fn respawn(
     )>,
 ) {
     for (mut pos, mut vel, mut look, mut c, mut collider, tuning) in &mut players {
-        if keys.just_pressed(KeyCode::KeyR) || pos.y < -60. {
+        if (!settings.ui_open && keys.just_pressed(KeyCode::KeyR)) || pos.y < -60. {
             pos.0 = SPAWN;
             vel.0 = Vec3::ZERO;
             look.yaw = YAW;
@@ -678,6 +709,7 @@ fn props(
         })
     });
     commands.spawn((
+        DormEntity,
         Board,
         Mesh3d(meshes.add(Rectangle::new(3.8, 0.78))),
         MeshMaterial3d(signs[0].clone()),
@@ -686,6 +718,7 @@ fn props(
     let ball = meshes.add(Sphere::new(0.21).mesh().ico(1).unwrap());
     let snow = mats.add(Color::srgb(1., 0.99, 0.96));
     commands.spawn((
+        DormEntity,
         Held,
         Mesh3d(ball.clone()),
         MeshMaterial3d(snow.clone()),
@@ -706,6 +739,7 @@ fn interact(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
+    settings: Res<FpsSettings>,
     camera: Single<&Transform, With<FpsCamera>>,
     player: Single<&Position, With<FpsController>>,
     piles: Query<&Transform, (With<Pile>, Without<Held>)>,
@@ -713,25 +747,28 @@ fn interact(
     mut board: Single<&mut MeshMaterial3d<StandardMaterial>, With<Board>>,
     mut hand: Single<(&mut Transform, &mut Visibility), (With<Held>, Without<FpsCamera>)>,
 ) {
-    if keys.just_pressed(KeyCode::KeyR) {
-        props.carrying = false;
-    }
-    if keys.just_pressed(KeyCode::KeyE) {
-        if player.0.distance(Vec3::new(1., -18., -13.86)) < 4.5 {
-            props.ready = !props.ready;
-            board.0 = props.signs[props.ready as usize].clone();
-        } else if piles.iter().any(|p| player.0.distance(p.translation) < 4.5) {
-            props.carrying = true;
+    if !settings.ui_open {
+        if keys.just_pressed(KeyCode::KeyR) {
+            props.carrying = false;
         }
-    }
-    if props.carrying && mouse.just_pressed(MouseButton::Left) {
-        props.carrying = false;
-        commands.spawn((
-            Snowball(camera.forward() * 34.),
-            Mesh3d(props.ball.clone()),
-            MeshMaterial3d(props.snow.clone()),
-            Transform::from_translation(camera.translation),
-        ));
+        if settings.keys.interact.just_pressed(&keys, &mouse) {
+            if player.0.distance(Vec3::new(1., -18., -13.86)) < 4.5 {
+                props.ready = !props.ready;
+                board.0 = props.signs[props.ready as usize].clone();
+            } else if piles.iter().any(|p| player.0.distance(p.translation) < 4.5) {
+                props.carrying = true;
+            }
+        }
+        if props.carrying && settings.keys.left_click.just_pressed(&keys, &mouse) {
+            props.carrying = false;
+            commands.spawn((
+                DormEntity,
+                Snowball(camera.forward() * 34.),
+                Mesh3d(props.ball.clone()),
+                MeshMaterial3d(props.snow.clone()),
+                Transform::from_translation(camera.translation),
+            ));
+        }
     }
     hand.0.translation = camera.transform_point(Vec3::new(0.515, -0.625, -0.66));
     *hand.1 = if props.carrying {

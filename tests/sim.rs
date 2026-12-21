@@ -22,7 +22,9 @@ fn app_at(start: Vec3) -> (App, Entity) {
     .init_resource::<ButtonInput<MouseButton>>()
     .init_resource::<bevy::input::mouse::AccumulatedMouseMotion>()
     .insert_resource(Gravity(Vec3::NEG_Y * 9.81))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 100.0)));
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+        1.0 / 100.0,
+    )));
     app.world_mut().spawn((
         Transform::from_xyz(0.0, -0.5, 0.0),
         RigidBody::Static,
@@ -44,13 +46,19 @@ fn run(app: &mut App, secs: f32) {
 }
 
 fn press(app: &mut App, k: KeyCode) {
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(k);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(k);
 }
 fn release(app: &mut App, k: KeyCode) {
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(k);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(k);
 }
 fn clear_just(app: &mut App) {
-    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
 }
 fn vel(app: &App, p: Entity) -> Vec3 {
     app.world().get::<LinearVelocity>(p).unwrap().0
@@ -81,7 +89,11 @@ fn feel_numbers() {
     let walk = vel(&app, p);
     assert!((6.45..=7.4).contains(&walk.xz().length()));
     assert!((0.14..=0.18).contains(&t_to_top.unwrap()));
-    println!("walk speed {:.2} (reached 6 m/s after {:?} s)", Vec2::new(walk.x, walk.z).length(), t_to_top);
+    println!(
+        "walk speed {:.2} (reached 6 m/s after {:?} s)",
+        Vec2::new(walk.x, walk.z).length(),
+        t_to_top
+    );
 
     // Sprint.
     press(&mut app, KeyCode::ShiftLeft);
@@ -120,7 +132,7 @@ fn feel_numbers() {
         }
     }
     println!("jump apex +{:.2} m, airtime {:.2} s", apex - y0, air);
-    assert!((3.25..=3.35).contains(&(apex-y0)));
+    assert!((3.25..=3.35).contains(&(apex - y0)));
     assert!((0.78..=0.84).contains(&air));
 
     // Sprint then crouch into a slide.
@@ -178,7 +190,10 @@ fn holding_jump_does_not_rejump() {
     let y = pos(&app, p).y;
     println!("holding jump: landings {landings}, resting y {y:.3}");
     assert_eq!(landings, 1, "holding Space should produce one landing");
-    assert!(y < 2.0, "should be back on the ground while still holding jump");
+    assert!(
+        y < 2.0,
+        "should be back on the ground while still holding jump"
+    );
 }
 
 #[test]
@@ -206,7 +221,11 @@ fn ice_surfaces() {
             t6 = Some(i as f32 / 100.0);
         }
     }
-    println!("ice walk {:.2} m/s, reached 6 m/s after {:?} s", hspeed(&app, p), t6);
+    println!(
+        "ice walk {:.2} m/s, reached 6 m/s after {:?} s",
+        hspeed(&app, p),
+        t6
+    );
     release(&mut app, KeyCode::KeyW);
     let mut stop = None;
     for i in 0..600 {
@@ -244,7 +263,11 @@ fn ladder_climb() {
         max_vy = max_vy.max(vel(&app, p).y);
         on_ladder |= ctrl(&app, p).on_ladder;
     }
-    println!("ladder: on_ladder seen {on_ladder}, max climb speed {:.2}, height now {:.2}", max_vy, pos(&app, p).y);
+    println!(
+        "ladder: on_ladder seen {on_ladder}, max climb speed {:.2}, height now {:.2}",
+        max_vy,
+        pos(&app, p).y
+    );
     assert!(on_ladder, "should grab the ladder");
     assert!(pos(&app, p).y > 4.0, "should have climbed");
 }
@@ -268,7 +291,11 @@ fn water_sinks_slowly() {
             min_vy = min_vy.min(vel(&app, p).y);
         }
     }
-    println!("water: underwater seen {seen}, fastest sink in water {:.2} m/s, drag {}", min_vy, ctrl(&app, p).drag);
+    println!(
+        "water: underwater seen {seen}, fastest sink in water {:.2} m/s, drag {}",
+        min_vy,
+        ctrl(&app, p).drag
+    );
     assert!(seen);
 }
 
@@ -303,7 +330,11 @@ fn push_recovers() {
     let half = ctrl(&app, p).speed_mult;
     run(&mut app, 1.0);
     let after = shake_deg(&app);
-    println!("push: speedMult after 0.5 s {:.2}, after 1.5 s {:.2}", half, ctrl(&app, p).speed_mult);
+    println!(
+        "push: speedMult after 0.5 s {:.2}, after 1.5 s {:.2}",
+        half,
+        ctrl(&app, p).speed_mult
+    );
     println!("push camera shake: max {max_shake:.2} deg, after 1.5 s {after:.3} deg");
     assert!(half > 0.4 && half < 0.6);
     assert!(max_shake > 0.5, "push should shake the camera");
@@ -316,7 +347,9 @@ fn jump_across_render_rates() {
         let (mut app, p) = app();
         run(&mut app, 1.);
         let start = pos(&app, p).y;
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1. / fps as f64)));
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1. / fps as f64,
+        )));
         press(&mut app, KeyCode::Space);
         let mut peak = 0f32;
         let mut left_ground = false;

@@ -75,7 +75,11 @@ pub fn perlin_noise(x: f32, y: f32) -> f32 {
     let b = p(xi + 1) + yi;
     let (aa, ab, ba, bb) = (p(a), p(a + 1), p(b), p(b + 1));
     let x1 = lerp(u, grad(p(aa), xf, yf), grad(p(ba), xf - 1.0, yf));
-    let x2 = lerp(u, grad(p(ab), xf, yf - 1.0), grad(p(bb), xf - 1.0, yf - 1.0));
+    let x2 = lerp(
+        u,
+        grad(p(ab), xf, yf - 1.0),
+        grad(p(bb), xf - 1.0, yf - 1.0),
+    );
     (lerp(v, x1, x2) + 0.69) / 1.483
 }
 
@@ -146,6 +150,16 @@ impl ShakePreset {
         fade_out: 1.5,
         position_influence: Vec3::new(1.0, 1.0, 0.5),
         rotation_influence: Vec3::splat(1.0),
+    };
+    /// `menuCamera` ("MenuShake", sharedassets0 #904): sustained drift on the Main Menu camera.
+    pub const MENU: Self = Self {
+        shake_type: ShakeType::Sustained,
+        strength: 0.5,
+        roughness: 0.1,
+        fade_in: 2.0,
+        fade_out: 2.0,
+        position_influence: Vec3::new(1.0, 1.0, 0.25),
+        rotation_influence: Vec3::ZERO,
     };
 }
 
@@ -358,5 +372,25 @@ mod tests {
         }
         // 0.02 s in + 0.45 s out, sampled at 60 fps.
         assert!(t > 0.45 && t < 0.6, "{t}");
+    }
+
+    #[test]
+    fn menu_shake_sustains_and_stops() {
+        let mut s = Shaker::default();
+        s.shake(ShakePreset::MENU);
+        for _ in 0..150 {
+            s.update(1.0 / 60.0);
+        }
+        assert_eq!(s.instances.len(), 1);
+        assert_eq!(s.instances[0].state, ShakeState::Sustained);
+        // CameraShakeWrap.StopShake (0xBCF9D0) fades out over 0.3 s and removes when stopped.
+        s.instances[0].stop(0.3, true);
+        let mut t = 0.0;
+        while !s.instances.is_empty() {
+            s.update(1.0 / 60.0);
+            t += 1.0 / 60.0;
+            assert!(t < 1.0);
+        }
+        assert!(t > 0.28 && t < 0.4, "{t}");
     }
 }
