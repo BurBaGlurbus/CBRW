@@ -13,8 +13,44 @@ name = "CBRW"
 path = "source/main.rs"
 
 [dependencies]
-avian3d = "0.8.0"
-bevy = { version = "0.20.1", features = ["experimental_pbr_pcss"] }
+avian3d = { version = "0.8.0", default-features = false, features = [
+    "3d",
+    "parry-f32",
+] }
+bevy = { version = "0.20.1", default-features = false, features = [
+    "std",
+    "async_executor",
+    "multi_threaded",
+    "bevy_asset",
+    "bevy_log",
+    "bevy_state",
+    "keyboard",
+    "mouse",
+    "bevy_window",
+    "bevy_winit",
+    "x11",
+    "bevy_camera",
+    "bevy_color",
+    "bevy_image",
+    "bevy_mesh",
+    "bevy_mikktspace",
+    "bevy_shader",
+    "bevy_material",
+    "bevy_light",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_post_process",
+    "bevy_anti_alias",
+    "bevy_text",
+    "default_font",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_picking",
+    "ui_picking",
+    "bevy_audio",
+    "png",
+] }
 rodio = { version = "0.22.2", default-features = false }
 fastrand = "2.5"
 serde = { version = "1", features = ["derive"] }

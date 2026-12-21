@@ -412,7 +412,6 @@ fn spawn(
             range: 150.,
             radius: 8.,
             shadow_maps_enabled: true,
-            soft_shadows_enabled: false,
             ..default()
         },
         Transform::from_xyz(1., 5.267, 5.5),

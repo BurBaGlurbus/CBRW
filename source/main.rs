@@ -76,8 +76,7 @@ fn main() -> std::io::Result<()> {
         .set(bevy::pbr::PbrPlugin {
             add_default_deferred_lighting_plugin: false,
             ..default()
-        })
-        .disable::<bevy::gilrs::GilrsPlugin>();
+        });
     app.add_plugins((
         default_plugins,
         PhysicsPlugins::default(),
