@@ -11,13 +11,14 @@ use super::lobby::key;
 use super::movement::Movement;
 use super::packet::{
     CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, HostPacket, LeaveReason, LoadingState,
-    PeerPacket, PlayerId,
+    PeerPacket, PlayerId, short,
 };
 use super::tables::{ModeKind, net_map, net_mode};
 use super::transport::{Connection, Incoming, Link};
-use super::wire::Blob;
+use super::wire::{Blob, Reader};
+use bevy::log::{info, warn};
 use bevy::math::Vec3;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// `SteamManager.updateConnectionsRate`: seconds between two looks for broken connections.
 const CONNECTION_CHECK: f64 = 10.0;
@@ -51,6 +52,8 @@ const PING_SAMPLES: usize = 10;
 /// The host comes first. The other members are contacted once it has answered, or after this
 /// many seconds if it does not.
 const HOST_FIRST: f64 = 10.0;
+/// The log names so many kinds of useless packets.
+const MOST_USELESS: usize = 20;
 
 /// Items that no game mode hands out. An unmodified host bans whoever uses them
 /// (`ServerHandle.UseItem` `0xBFB4E0`): the Rifle and the Double Barrel.
@@ -122,6 +125,8 @@ struct Member {
     greeted: bool,
     /// [`Link::departures`] when this member was noticed.
     departures: u32,
+    /// Movement has come straight from this member since the connection was opened.
+    is_heard: bool,
 }
 
 pub struct Session {
@@ -166,6 +171,9 @@ pub struct Session {
     ping_report: Repeat,
     /// Round trip times in milliseconds, newest first.
     pings: VecDeque<i32>,
+    /// Numbers of the packets from the host that this program could do nothing with. The log
+    /// names each only once.
+    useless: BTreeSet<i32>,
 }
 
 impl Session {
@@ -199,6 +207,7 @@ impl Session {
             ping: Repeat::after(now, PING),
             ping_report: Repeat::after(now, PING_REPORT),
             pings: VecDeque::new(),
+            useless: BTreeSet::new(),
         }
     }
 
@@ -252,8 +261,13 @@ impl Session {
             }
             match message.channel {
                 CHANNEL_FROM_HOST if message.from == self.host => {
-                    if let Ok(packet) = HostPacket::decode(&message.bytes) {
-                        self.hear_host(packet, &mut events);
+                    match HostPacket::decode(&message.bytes) {
+                        Ok(packet) => self.hear_host(packet, &mut events),
+                        Err(error) => {
+                            let number = Reader::open(&message.bytes).map_or(-1, |(id, _)| id);
+                            let length = message.bytes.len();
+                            self.wonder(number, &format!("{length} bytes, {error}"));
+                        }
                     }
                 }
                 CHANNEL_TO_HOST => events.extend(self.hear_player(message)),
@@ -265,6 +279,13 @@ impl Session {
             self.repeat_requests(link, &mut events);
         }
         events
+    }
+
+    /// The host has sent something that this program can do nothing with.
+    fn wonder(&mut self, packet: i32, why: &str) {
+        if self.useless.len() < MOST_USELESS && self.useless.insert(packet) {
+            warn!("The host's packet {packet} is of no use: {why}");
+        }
     }
 
     /// The map from [`Event::LoadMap`] is ready to be shown.
@@ -385,6 +406,7 @@ impl Session {
                 Member {
                     greeted: false,
                     departures: link.departures(player),
+                    is_heard: false,
                 }
             });
         }
@@ -410,7 +432,12 @@ impl Session {
                 if !look_for_broken || link.connection(player) != Connection::Closed {
                     continue;
                 }
+                info!(
+                    "The connection to player {} is closed. Trying again.",
+                    short(player)
+                );
                 link.close(player);
+                member.is_heard = false;
             }
             member.greeted = true;
             link.accept(player);
@@ -436,6 +463,8 @@ impl Session {
         }
         match self.stage {
             Stage::WaitingForMap if self.map_request.is_due(self.now) => {
+                let connection = link.connection(self.host);
+                info!("The host has not named a map yet. Connection: {connection:?}.");
                 self.send(link, &ClientPacket::RequestLoadMap);
             }
             Stage::WaitingToEnter
@@ -453,6 +482,7 @@ impl Session {
             }
             Stage::InRound => {
                 if !self.spawned && self.spawn_request.is_due(self.now) {
+                    info!("The host has not placed this player in the map yet");
                     self.request_spawn(link);
                 }
                 // Never after the answer: another one would bring back what has fallen.
@@ -496,11 +526,12 @@ impl Session {
     }
 
     fn hear_host(&mut self, packet: HostPacket, events: &mut Vec<Event>) {
+        let number = packet.id();
         match packet {
             HostPacket::LoadMap { map, mode } => {
                 // For numbers that do not exist the original stops here, too, and plays on.
                 if net_map(map).is_none() || net_mode(mode).is_none() {
-                    return;
+                    return self.wonder(number, &format!("no map {map} or no mode {mode}"));
                 }
                 // A host that is asked twice answers twice (`ClientHandle.LoadMap` `0xD3E920`).
                 let on_the_way = matches!(self.stage, Stage::Loading | Stage::WaitingToEnter);
@@ -590,20 +621,26 @@ impl Session {
 
     /// Movement straight from another player. A host that passes movement on does so for the
     /// others; its own still comes straight from it.
-    fn hear_player(&self, message: &Incoming) -> Option<Event> {
+    fn hear_player(&mut self, message: &Incoming) -> Option<Event> {
         let player = message.from;
-        if (self.relay && player != self.host)
-            || !self.world_runs()
-            || player == self.me
-            || !self.members.contains_key(&player)
-        {
+        if (self.relay && player != self.host) || !self.world_runs() || player == self.me {
             return None;
         }
-        match PeerPacket::decode(&message.bytes).ok()? {
-            PeerPacket::HandShake => None,
-            PeerPacket::PlayerPosition { position } => Some(Event::Moved { player, position }),
-            PeerPacket::PlayerRotation { yaw, pitch } => Some(Event::Turned { player, yaw, pitch }),
+        let member = self.members.get_mut(&player)?;
+        let event = match PeerPacket::decode(&message.bytes).ok()? {
+            PeerPacket::HandShake => return None,
+            PeerPacket::PlayerPosition { position } => Event::Moved { player, position },
+            PeerPacket::PlayerRotation { yaw, pitch } => Event::Turned { player, yaw, pitch },
+        };
+        if !member.is_heard {
+            member.is_heard = true;
+            let me = short(self.me);
+            info!(
+                "Movement comes straight from player {} to {me}",
+                short(player)
+            );
         }
+        Some(event)
     }
 
     /// The host returned a stamp from [`ClientPacket::Ping`].

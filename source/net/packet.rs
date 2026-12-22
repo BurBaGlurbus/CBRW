@@ -25,6 +25,12 @@ pub const CHANNEL_TO_HOST: u32 = 1;
 /// A player's 64-bit Steam id as it appears in packets.
 pub type PlayerId = u64;
 
+/// How the log names a player: by the end of the number, because the whole one leads to a
+/// Steam account.
+pub fn short(player: PlayerId) -> String {
+    format!("..{:04}", player % 10_000)
+}
+
 /// Whether Steam repeats a lost message (`k_nSteamNetworkingSend_Reliable`) or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {

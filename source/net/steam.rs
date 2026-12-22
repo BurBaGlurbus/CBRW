@@ -5,8 +5,9 @@
 //! only put a [`Notice`] into a queue and [`Steam::poll`] acts on it afterwards.
 
 use super::lobby::{self, Lobbies, LobbyEvent, LobbyInfo, Search, Visibility, key};
-use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId};
+use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId, short};
 use super::transport::{Connection, Incoming, Link};
+use bevy::log::{info, warn};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -52,6 +53,7 @@ enum Notice {
     MembersChanged(MembersChanged),
     Invited(u64),
     SessionRequest(SessionRequest),
+    SessionFailed(SessionFailed),
 }
 
 /// `LobbyChatUpdate_t`. The crate's own type panics when Steam sets two reasons at once.
@@ -74,6 +76,37 @@ unsafe impl Callback for MembersChanged {
             lobby: update.m_ulSteamIDLobby,
             player: update.m_ulSteamIDUserChanged,
             has_left: update.m_rgfChatMemberStateChange & GONE != 0,
+        }
+    }
+}
+
+/// `SteamNetworkingMessagesSessionFailed_t`: no connection to a player, or no longer. The
+/// crate's own type panics at reasons that it does not know.
+struct SessionFailed {
+    player: PlayerId,
+    /// `ESteamNetConnectionEnd`.
+    reason: i32,
+    explanation: String,
+}
+
+unsafe impl Callback for SessionFailed {
+    const ID: i32 = sys::SteamNetworkingMessagesSessionFailed_t_k_iCallback as i32;
+
+    unsafe fn from_raw(raw: *mut c_void) -> Self {
+        let failed = raw.cast::<sys::SteamNetworkingMessagesSessionFailed_t>();
+        // SAFETY: Steam passes this structure for this callback number, and only fields that
+        // may hold any value are read here.
+        unsafe {
+            let explanation = (&raw const (*failed).m_info.m_szEndDebug).read_unaligned();
+            let letters = explanation.iter().map(|&letter| letter as u8);
+            let letters: Vec<u8> = letters.take_while(|&letter| letter != 0).collect();
+            Self {
+                player: sys::SteamAPI_SteamNetworkingIdentity_GetSteamID64(
+                    &raw mut (*failed).m_info.m_identityRemote,
+                ),
+                reason: (&raw const (*failed).m_info.m_eEndReason).read_unaligned(),
+                explanation: String::from_utf8_lossy(&letters).into_owned(),
+            }
         }
     }
 }
@@ -107,7 +140,7 @@ pub struct Steam {
     messages: NetworkingMessages,
     notices: Notices,
     /// Removes the callbacks when dropped.
-    _callbacks: [CallbackHandle; 4],
+    _callbacks: [CallbackHandle; 5],
     me: PlayerId,
     lobby: Option<Joined>,
     /// Counts what this player has tried: joining, creating or leaving a lobby.
@@ -155,13 +188,18 @@ impl Steam {
         let invited = client.register_callback(move |invite: GameLobbyJoinRequested| {
             notify(&queue, Notice::Invited(invite.lobby_steam_id.raw()));
         });
+        let queue = notices.clone();
+        let failed = client.register_callback(move |failed: SessionFailed| {
+            notify(&queue, Notice::SessionFailed(failed));
+        });
+        info!("Steam knows this program as Crab Game from now on");
 
         Ok(Self {
             me: client.user().steam_id().raw(),
             client,
             messages,
             notices,
-            _callbacks: [entered, members, data, invited],
+            _callbacks: [entered, members, data, invited, failed],
             lobby: None,
             attempt: 0,
             question: 0,
@@ -255,11 +293,13 @@ impl Steam {
     fn answer_requests(&mut self) {
         for (request, since) in std::mem::take(&mut self.strangers) {
             let from = request.remote().steam_id().map(|id| id.raw());
-            let member = from.is_some_and(|id| self.is_member(id));
-            if member {
+            if let Some(member) = from.filter(|id| self.is_member(*id)) {
+                info!("Player {} opens a connection", short(member));
                 request.accept();
             } else if since.elapsed() < STRANGER_PATIENCE {
                 self.strangers.push((request, since));
+            } else {
+                info!("Refused a connection from outside of the lobby");
             }
             // Dropping a request closes it.
         }
@@ -326,6 +366,13 @@ impl Lobbies for Steam {
                 Notice::SessionRequest(request) => {
                     self.strangers.push((request, Instant::now()));
                 }
+                // The session notices it by itself and tries again.
+                Notice::SessionFailed(failed) => warn!(
+                    "No connection to player {}: {} (reason {})",
+                    short(failed.player),
+                    failed.explanation,
+                    failed.reason
+                ),
             }
         }
         // `Entered` carries the reason, so the bare failure counts only without it.

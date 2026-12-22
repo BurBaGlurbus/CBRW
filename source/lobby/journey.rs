@@ -23,10 +23,10 @@ use fps_controller::{
         client::News,
         host::{BanList, HostSettings},
         lobby::{GAME_VERSION, LobbyEvent, LobbyInfo, MAX_PLAYERS, Refusal, Visibility},
-        packet::{LeaveReason, LoadingState},
+        packet::{LeaveReason, LoadingState, short},
         round::Effect,
         session::Leaving,
-        tables::{DORM, net_map},
+        tables::{DORM, net_map, net_mode},
         transport::MemoryLobby,
     },
     online::{
@@ -264,6 +264,7 @@ fn set_out(
                 continue;
             }
             Err(error) => {
+                warn!("No Steam: {}", error.replace('\n', " "));
                 notices.tell("Steam", error);
                 continue;
             }
@@ -271,6 +272,7 @@ fn set_out(
         journey.is_joining = true;
         journey.intent = Some(match wish {
             Travel::Join { lobby, agreed } => {
+                info!("Entering lobby {lobby}");
                 service.lock().join(*lobby);
                 Intent::Join { agreed: *agreed }
             }
@@ -279,6 +281,7 @@ fn set_out(
                 settings,
             } => {
                 // `Host` writes the lobby's settings.
+                info!("Opening a lobby for {} players", settings.max_players);
                 service
                     .lock()
                     .create(*visibility, settings.max_players, Vec::new());
@@ -298,7 +301,11 @@ fn set_out(
 /// Leaves the lobby, if there is one, and goes back to the main menu.
 fn leave(commands: &mut Commands, service: &Service, journey: &mut Journey) {
     if let Some(service) = service.get() {
-        service.lock().leave();
+        let mut service = service.lock();
+        if service.lobby_id().is_some() {
+            info!("Leaving the lobby");
+        }
+        service.leave();
     }
     commands.remove_resource::<Online>();
     journey.turn_to(None);
@@ -335,6 +342,7 @@ fn arrive(
                     Some(_) => "Failed to create lobby!",
                     None => continue,
                 };
+                warn!("{text} {reason}");
                 notices.tell("Error", format!("{text}\n{reason}"));
                 leave(&mut commands, &service, &mut journey);
             }
@@ -342,12 +350,22 @@ fn arrive(
                 let Some(service) = service.get() else {
                     continue;
                 };
+                info!(
+                    "In lobby {}: {} of {} players, version \"{}\", host {:?}, {:?}",
+                    info.id,
+                    info.players,
+                    info.max_players,
+                    info.shown_version(),
+                    info.host,
+                    info.state
+                );
                 let now = time.elapsed_secs_f64();
                 let link: Box<Shared> = Box::new(service.clone());
                 let streamer_mode = settings.streamer_mode;
                 let online = match journey.intent.take() {
                     Some(Intent::Join { agreed }) => {
                         if let Some(prompt) = objection(info, agreed) {
+                            info!("Not staying there: {}", prompt.title);
                             notices.show(prompt);
                             service.lock().leave();
                             journey.is_joining = false;
@@ -413,6 +431,7 @@ fn follow(
     (mut active, mut prepared): (ResMut<ActiveMap>, ResMut<PreparedMap>),
 ) {
     for OnlineNews(item) in news.read() {
+        report(item, journey.trip.as_ref());
         match item {
             News::LoadMap { map, mode } => {
                 journey.is_joining = false;
@@ -455,6 +474,27 @@ fn follow(
     }
 }
 
+/// Tells the log about the way through the lobby.
+fn report(news: &News, trip: Option<&Trip>) {
+    match news {
+        News::LoadMap { map, mode } => {
+            let map_name = net_map(*map).map_or("?", |map| map.name);
+            let mode_name = net_mode(*mode).map_or("?", |mode| mode.name);
+            info!("The host goes to map {map} ({map_name}) with mode {mode} ({mode_name})");
+        }
+        News::Waiting(state) if trip.is_some_and(|trip| trip.waiting != *state) => {
+            info!("The host lets this player wait: {state:?}");
+        }
+        News::EnterMap => info!("The host lets this player in"),
+        News::Left(why) => info!("The lobby is over: {why:?}"),
+        News::MemberJoined(player) => info!("Player {} is in the lobby", short(*player)),
+        News::MemberLeft(player) => info!("Player {} has left the lobby", short(*player)),
+        News::Round(Effect::Spawned { .. }) => info!("This player stands in the map"),
+        News::Round(Effect::Winner { .. }) => info!("The game is over"),
+        News::Waiting(_) | News::Round(_) => {}
+    }
+}
+
 /// What the original writes when somebody leaves a lobby against their will.
 fn farewell(why: Leaving) -> Prompt {
     let reason = match why {
@@ -486,12 +526,16 @@ fn unload(
     };
     if let Some(loader) = trip.loader.take_if(|loader| loader.is_finished()) {
         match loader.join() {
-            Ok(Ok(cargo)) => trip.cargo = Some(cargo),
+            Ok(Ok(cargo)) => {
+                info!("Map {} is loaded", trip.map);
+                trip.cargo = Some(cargo);
+            }
             failure => {
                 let reason = match failure {
                     Ok(Err(error)) => error.to_string(),
                     _ => "The loader has stopped".into(),
                 };
+                error!("Map {} cannot be loaded: {reason}", trip.map);
                 notices.tell("Error", format!("This map cannot be loaded.\n{reason}"));
                 return leave(&mut commands, &service, &mut journey);
             }

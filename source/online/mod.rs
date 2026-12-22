@@ -22,9 +22,9 @@ pub mod view;
 use crate::controller::{FpsController, FpsLook, MovementEvents, Stance};
 use crate::net::client::{Client, News, OwnBody};
 use crate::net::convert::{look_to_packet, rotation, vector};
-use crate::net::host::{BanList, Host, HostSettings};
+use crate::net::host::{BanList, Complaint, Host, HostSettings};
 use crate::net::movement::OwnMovement;
-use crate::net::packet::PlayerId;
+use crate::net::packet::{PlayerId, short};
 use crate::net::round::Round;
 use crate::net::transport::Link;
 use avian3d::prelude::LinearVelocity;
@@ -34,6 +34,7 @@ use bevy::input::InputSystems;
 use bevy::prelude::*;
 use map::MapWorld;
 use own::Absent;
+use std::collections::HashSet;
 use view::View;
 
 /// Physics steps after which a new map's colliders can be found by rays.
@@ -293,6 +294,9 @@ pub struct Online {
     client: Client,
     /// This player opened the lobby.
     host: Option<Host>,
+    /// What the host has complained about: the packet and the reason. The log names each
+    /// only once.
+    complaints: HashSet<(&'static str, &'static str)>,
     scene: Scene,
 }
 
@@ -316,6 +320,7 @@ impl Online {
             client: Client::new(now, &*link, streamer_mode),
             link,
             host: None,
+            complaints: HashSet::new(),
             scene: Scene::None,
         }
     }
@@ -476,7 +481,14 @@ fn exchange(
         let own = own.map(|own| own.movement);
         host.update(now, link, &incoming, own, &mut world);
         for complaint in host.take_complaints() {
-            debug!("{complaint:?}");
+            let Complaint {
+                from,
+                packet,
+                reason,
+            } = complaint;
+            if online.complaints.insert((packet, reason)) {
+                info!("Ignored {packet} of player {}: it {reason}", short(from));
+            }
         }
         for player in host.take_dismissed() {
             online.client.dismiss(link, player);
