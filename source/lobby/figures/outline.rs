@@ -125,12 +125,9 @@ pub struct Line([Handle<OutlineMaterial>; 3]);
 
 impl Line {
     /// What each of the three meshes of an outline needs besides its place.
-    pub fn looks(&self) -> impl Iterator<Item = (Step, impl Bundle + Clone)> {
-        let steps = [Step::Mark, Step::Draw, Step::Clean];
-        steps.into_iter().zip(&self.0).map(|(step, material)| {
-            let material = MeshMaterial3d(material.clone());
-            (step, (material, NotShadowCaster, NotShadowReceiver))
-        })
+    pub fn looks(&self) -> impl Iterator<Item = impl Bundle + Clone> {
+        let materials = self.0.iter().cloned().map(MeshMaterial3d);
+        materials.map(|material| (material, NotShadowCaster, NotShadowReceiver))
     }
 }
 

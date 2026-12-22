@@ -3,6 +3,7 @@
 //! this is sent, every client works it out from places, views and a few events.
 
 use super::{
+    Backstage,
     eyes::Eyes,
     held::Hold,
     models::{Joint, Models, Puppet, Workshop},
@@ -118,7 +119,7 @@ impl Doll {
         self.line = wanted.map(|line| {
             let mut meshes = Vec::new();
             for skin in OUTLINED.iter().filter_map(|name| models.player.skin(name)) {
-                for (_, look) in line.looks() {
+                for look in line.looks() {
                     let paint = |_: &Coat, mesh: &mut EntityCommands| {
                         mesh.insert(look.clone());
                     };
@@ -142,6 +143,22 @@ fn make_dolls(
     for entity in &bare {
         let doll = Doll::new(models, &mut commands, entity);
         commands.entity(entity).insert(doll);
+    }
+}
+
+/// Figures and their outlines get ready before the first player comes.
+fn rehearse(
+    mut commands: Commands,
+    workshop: Res<Workshop>,
+    lines: Res<Lines>,
+    stages: Query<Entity, Added<Backstage>>,
+) {
+    let Some(models) = workshop.models() else {
+        return;
+    };
+    for stage in &stages {
+        let mut doll = Doll::new(models, &mut commands, stage);
+        doll.outline(Some(&lines.role), models, &mut commands);
     }
 }
 
@@ -347,8 +364,10 @@ pub struct PoseDolls;
 pub fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (make_dolls, ApplyDeferred, (swing_arms, show_roles))
-            .chain()
+        (
+            rehearse,
+            (make_dolls, ApplyDeferred, (swing_arms, show_roles)).chain(),
+        )
             .run_if(is_online),
     )
     .add_systems(

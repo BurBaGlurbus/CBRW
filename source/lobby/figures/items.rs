@@ -3,12 +3,12 @@
 //! `0xBDD460`).
 
 use super::{
-    ItemModel,
+    Backstage, ItemModel,
     models::Workshop,
-    outline::{Lines, Step, closed},
+    outline::{Lines, closed},
 };
 use crate::lobby::is_online;
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, prelude::*};
 use fps_controller::online::{
     combat::Snowball,
     modes::crab_attacks::{FireBall, Mark, Ring},
@@ -99,15 +99,33 @@ fn highlight(
     for (entity, _, Mesh3d(mesh)) in usable.iter().filter(|(_, usable, _)| usable.0 == target) {
         let closed = meshes.get(mesh).and_then(closed);
         let closed = closed.map_or_else(|| mesh.clone(), |closed| meshes.add(closed));
-        for (step, look) in lines.thing.looks() {
-            let shape = if step == Step::Draw { &closed } else { mesh };
-            let drawn = commands.spawn((Mesh3d(shape.clone()), look, ChildOf(entity)));
+        for look in lines.thing.looks() {
+            let drawn = commands.spawn((Mesh3d(closed.clone()), look, ChildOf(entity)));
             highlight.meshes.push(drawn.id());
         }
     }
 }
 
+/// The three steps of the line get ready together. A thing would flash white if only the
+/// second one was.
+fn rehearse(
+    mut commands: Commands,
+    lines: Res<Lines>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    stages: Query<Entity, Added<Backstage>>,
+) {
+    for stage in &stages {
+        let Some(mesh) = closed(&Cuboid::default().mesh().build()) else {
+            continue;
+        };
+        let mesh = Mesh3d(meshes.add(mesh));
+        for look in lines.thing.looks() {
+            commands.spawn((mesh.clone(), look, NoFrustumCulling, ChildOf(stage)));
+        }
+    }
+}
+
 pub fn install(app: &mut App) {
-    let show = (show_items, show_attacks).run_if(is_online);
+    let show = (show_items, show_attacks, rehearse).run_if(is_online);
     app.add_systems(Update, (show, highlight));
 }

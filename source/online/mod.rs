@@ -70,6 +70,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<view::View>()
             .init_resource::<view::Paused>()
             .init_resource::<controls::Pointer>()
+            .init_resource::<combat::Muzzle>()
             .init_resource::<combat::Recoil>()
             .init_resource::<combat::Swing>()
             .init_resource::<things::Reach>()

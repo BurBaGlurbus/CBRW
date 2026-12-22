@@ -6,6 +6,7 @@ mod fights;
 mod maps;
 mod music;
 mod rounds;
+mod shots;
 mod sounds;
 mod sparks;
 
@@ -20,6 +21,8 @@ pub fn install(app: &mut App) {
     fights::install(app);
     maps::install(app);
     crab::install(app);
+    sparks::install(app);
+    shots::install(app);
     for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
         app.add_systems(OnExit(scene), sounds::fall_silent);
     }

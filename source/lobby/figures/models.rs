@@ -9,6 +9,7 @@ use crate::{
     effect::particles::{
         Stage,
         data::{Effect, EffectData, Tables, slice},
+        square,
     },
     map::{
         import::{has_format, python},
@@ -315,6 +316,8 @@ pub struct Models {
     effects: HashMap<Fx, Effect>,
     pub pieces: Vec<Piece>,
     pub decals: Decals,
+    /// A square of one metre for them.
+    pub decal: Handle<Mesh>,
     /// How the item in the own hand moves during a swing.
     pub swing: NodeMotion,
 }
@@ -737,14 +740,10 @@ impl Models {
         Some(numbers.map(|number| &self.surfaces[number].coat))
     }
 
-    /// All materials, in the order in which the effects number them, and that of the marks.
+    /// All materials, in the order in which effects and decals number them, and that of the
+    /// marks on the ground.
     pub fn surfaces(&self) -> &[Surface] {
         &self.surfaces
-    }
-
-    /// The material of a mark on a wall.
-    pub fn decal(&self, number: usize) -> &Coat {
-        &self.surfaces[number].coat
     }
 
     pub fn effect(&self, fx: Fx) -> Option<&Effect> {
@@ -760,6 +759,7 @@ impl Models {
             commands,
             meshes,
             surfaces: &self.surfaces,
+            coat: None,
         }
     }
 }
@@ -819,6 +819,7 @@ impl Stores<'_> {
             effects: read.effects,
             pieces: read.pieces,
             decals: read.decals,
+            decal: self.meshes.add(square()),
             swing: read.swing,
         }
     }

@@ -1,8 +1,15 @@
 //! The sounds of a round itself: its clock, its start and end, and what the modes do with the
 //! players.
 
-use super::sounds::{LIGHTS, Lasting, READY, REWARD, ROUND_END, ROUND_START, Speaker, TAG, TICK};
-use crate::lobby::{hud::ClockTurned, is_online};
+use super::{
+    sounds::{LIGHTS, Lasting, READY, REWARD, ROUND_END, ROUND_START, Speaker, TAG, TICK},
+    sparks::Sparks,
+};
+use crate::{
+    effect::particles::Cloud,
+    lobby::{figures::Fx, hud::ClockTurned, is_online},
+    sound::placed::Spot,
+};
 use bevy::prelude::*;
 use fps_controller::{
     net::{
@@ -75,6 +82,7 @@ fn hear(
     facts: Res<MapFacts>,
     mut news: MessageReader<OnlineNews>,
     mut speaker: Speaker,
+    mut sparks: Sparks,
 ) {
     let Some(round) = online.round() else {
         return news.clear();
@@ -94,6 +102,7 @@ fn hear(
                 let place = celebrated(packet).and_then(|player| place_of(round, player));
                 if let Some(place) = place {
                     speaker.play_at(TAG, place);
+                    sparks.play(Fx::Tag, Spot::At(place));
                 }
             }
             &Effect::Interacted { player, object } => {
@@ -115,15 +124,21 @@ fn hear(
     }
 }
 
+fn holds_hill(round: &Round) -> bool {
+    round.mode.kind == ModeKind::KingOfTheHill
+        && round.phase() == ModeState::Playing
+        && round.is_alive()
+        && round.safe().contains(&round.me())
+}
+
 /// What is heard as long as something is so.
 fn keep_on(online: Res<Online>, mut was_dark: Local<bool>, mut speaker: Speaker) {
     let Some(round) = online.round() else { return };
     let (facts, me) = (round.facts(), round.me());
     let is_playing = round.phase() == ModeState::Playing && round.is_alive();
     let has_hat = round.mode.kind == ModeKind::HatKing && facts.marked.contains(&me);
-    let is_on_hill = round.mode.kind == ModeKind::KingOfTheHill && round.safe().contains(&me);
     speaker.keep(Lasting::Hat, is_playing && has_hat);
-    speaker.keep(Lasting::Hill, is_playing && is_on_hill);
+    speaker.keep(Lasting::Hill, holds_hill(round));
     // `GameModeLights.ToggleLights` `0xD69280`.
     if *was_dark != facts.dark {
         *was_dark = facts.dark;
@@ -131,8 +146,38 @@ fn keep_on(online: Res<Online>, mut was_dark: Local<bool>, mut speaker: Speaker)
     }
 }
 
+/// The particles of the hill.
+#[derive(Component)]
+struct Fountain;
+
+/// They rise as long as this player holds it (`ScoreVisuals` `0x14F6730`).
+fn rise(
+    online: Res<Online>,
+    facts: Res<MapFacts>,
+    fountains: Query<&Children, With<Fountain>>,
+    mut clouds: Query<&mut Cloud>,
+    mut sparks: Sparks,
+) {
+    let holds_hill = online.round().is_some_and(holds_hill);
+    for systems in &fountains {
+        let mut systems = clouds.iter_many_mut(systems);
+        while let Some(Ok(mut cloud)) = systems.fetch_next() {
+            cloud.emits = holds_hill;
+        }
+    }
+    let place = facts.score_sparks;
+    if let Some(place) = place.filter(|_| holds_hill && fountains.is_empty())
+        && let Some(mut fountain) = sparks.play(Fx::KingZone, Spot::At(place))
+    {
+        fountain.insert(Fountain);
+    }
+}
+
 pub fn install(app: &mut App) {
-    app.add_systems(Update, (tick, hear, keep_on).chain().run_if(is_online));
+    app.add_systems(
+        Update,
+        (tick, hear, keep_on, rise).chain().run_if(is_online),
+    );
 }
 
 #[cfg(test)]

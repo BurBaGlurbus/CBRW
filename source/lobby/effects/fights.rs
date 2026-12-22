@@ -1,11 +1,17 @@
 //! The sounds of punches, weapons, snowballs and deaths.
 
-use super::sounds::{
-    self, EMPTY, EXPLOSION, FUSE, HIT_MARKER, HIT_PLAYER, PICKUP, PUNCH, SNOWBALL_BURSTS,
-    SNOWBALL_FLIES, SNOWBALL_MARKER, Speaker,
+use super::{
+    sounds::{
+        self, EMPTY, EXPLOSION, FUSE, HIT_MARKER, HIT_PLAYER, PICKUP, PUNCH, SNOWBALL_BURSTS,
+        SNOWBALL_FLIES, SNOWBALL_MARKER, Speaker,
+    },
+    sparks::Sparks,
 };
 use crate::{
-    lobby::{figures::ItemModel, is_online},
+    lobby::{
+        figures::{Fx, ItemModel, WICK},
+        is_online,
+    },
     sound::placed::Spot,
 };
 use bevy::prelude::*;
@@ -25,9 +31,6 @@ use fps_controller::{
         others::OtherPlayerModel,
     },
 };
-
-/// Where a bomb burns (its object "Fire").
-const WICK: Vec3 = Vec3::new(0.0, 0.996, 0.0);
 
 fn slot_of(number: i32) -> Option<Slot> {
     item(number).map(|item| item.slot)
@@ -143,10 +146,16 @@ fn take(online: Res<Online>, mut last: Local<Option<(i32, i32)>>, mut speaker: S
     }
 }
 
-/// A bomb hisses wherever it is.
-fn burn(items: Query<(Entity, &ItemModel), Added<ItemModel>>, mut speaker: Speaker) {
+/// A bomb burns wherever it is.
+fn burn(
+    items: Query<(Entity, &ItemModel), Added<ItemModel>>,
+    mut speaker: Speaker,
+    mut sparks: Sparks,
+) {
     for (entity, _) in items.iter().filter(|(_, item)| item.0 == BOMB) {
         speaker.play_from(FUSE, Spot::With(entity, WICK));
+        // Its systems know themselves where the wick is.
+        sparks.play(Fx::Fuse, Spot::With(entity, Vec3::ZERO));
     }
 }
 

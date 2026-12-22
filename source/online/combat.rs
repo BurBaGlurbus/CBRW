@@ -43,13 +43,24 @@ const SKIN: f32 = 0.005;
 const PUSH_OUT_SPEED: f32 = 10.0;
 /// Not from the original: whoever throws into the void gets rid of the ball.
 const SNOWBALL_LIFE: f32 = 10.0;
-/// Where a snowball leaves the hand: from the camera for this player, from the position that
-/// is sent for everybody else (the item's `gunTip` in the two prefabs).
+/// Where somebody holds an item: from the camera for this player, from the position that is
+/// sent for everybody else (the snowball's `gunTip` in the two prefabs).
 pub const OWN_HAND: Vec3 = Vec3::new(0.34, -0.44, -0.98);
 pub const OTHER_HAND: Vec3 = Vec3::new(0.337, 0.803, -0.478);
 /// `GunComponent.cameraShake`.
 const WEAPON_SHAKE: f32 = 1.0;
 const SNOWBALL_SHAKE: f32 = 1.4;
+
+/// Where the item in this player's hand ends, seen from the camera. Snowballs and bullets
+/// start there. Whoever draws the hand moves it.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct Muzzle(pub Vec3);
+
+impl Default for Muzzle {
+    fn default() -> Self {
+        Self(OWN_HAND)
+    }
+}
 
 /// What attacks look and sound like. Everything is in Bevy's axes.
 #[derive(Message, Debug, Clone, Copy, PartialEq)]
@@ -188,6 +199,7 @@ pub(super) fn attack(
     eyes: Eyes,
     sight: Sight,
     mut online: ResMut<Online>,
+    muzzle: Res<Muzzle>,
     (mut swing, mut recoil): (ResMut<Swing>, ResMut<Recoil>),
     mut cues: MessageWriter<CombatCue>,
 ) {
@@ -199,6 +211,7 @@ pub(super) fn attack(
     let mut attacker = Attacker {
         eyes,
         aim,
+        muzzle: aim.transform_point(muzzle.0),
         sight: &sight,
         online: &mut online,
         cues: &mut cues,
@@ -235,6 +248,8 @@ struct Attacker<'a, 'w, 's, 'c> {
     /// Fists go where the player looks, items where the recoil has turned the view.
     eyes: Transform,
     aim: Transform,
+    /// Where bullets start.
+    muzzle: Vec3,
     sight: &'a Sight<'w, 's>,
     online: &'a mut Online,
     cues: &'a mut MessageWriter<'c, CombatCue>,
@@ -308,8 +323,7 @@ impl Attacker<'_, '_, '_, '_> {
         }
         let is_shot = self.use_item(aim);
         if let Some(round) = self.online.round().filter(|_| is_shot) {
-            let hand = self.aim.transform_point(OWN_HAND);
-            let impact = impact(self.sight, round, hand, aim, round.me());
+            let impact = impact(self.sight, round, self.muzzle, aim, round.me());
             self.cues
                 .write_batch(impact.map(|strike| struck(round.me(), held.item, &strike)));
         }
@@ -494,6 +508,7 @@ pub(super) fn throw_snowballs(
     mut news: MessageReader<OnlineNews>,
     online: Res<Online>,
     eyes: Eyes,
+    muzzle: Res<Muzzle>,
     bodies: Query<(&super::others::OtherPlayer, &Transform)>,
     mut cues: MessageWriter<CombatCue>,
 ) {
@@ -508,7 +523,7 @@ pub(super) fn throw_snowballs(
             continue;
         };
         let place = if player == online.me() {
-            eyes.aim().map(|eyes| eyes.transform_point(OWN_HAND))
+            eyes.aim().map(|eyes| eyes.transform_point(muzzle.0))
         } else {
             let body = bodies.iter().find(|(other, _)| other.0 == player);
             online

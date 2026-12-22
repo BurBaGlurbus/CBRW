@@ -84,9 +84,10 @@ impl Sheet {
     }
 
     fn mesh(self, cover: Cover) -> Option<Mesh> {
-        if self.corners.is_empty() {
-            return None;
-        }
+        (!self.corners.is_empty()).then(|| self.build(cover))
+    }
+
+    fn build(self, cover: Cover) -> Mesh {
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
@@ -98,7 +99,7 @@ impl Sheet {
         if cover != Cover::Lit {
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.tints);
         }
-        Some(mesh)
+        mesh
     }
 }
 
@@ -180,13 +181,25 @@ pub fn line(
 }
 
 /// A picture without any area.
-pub fn nothing(cover: Cover) -> Option<Mesh> {
+pub fn nothing(cover: Cover) -> Mesh {
     let mut sheet = Sheet::default();
     for corner in 0..3 {
         sheet.add(Vec3::ZERO, Vec3::Y, Vec2::ZERO, [0.0; 4]);
         sheet.corners.push(corner);
     }
-    sheet.mesh(cover)
+    sheet.build(cover)
+}
+
+/// A picture of one metre that lies in the plane z = 0. The renderer knows such meshes from
+/// the rehearsal, because its corners have colours like those of all other pictures.
+pub fn square() -> Mesh {
+    let mut sheet = Sheet::default();
+    for &[x, y, z, nx, ny, nz, u, v] in &PICTURE.vertices {
+        let normal = Vec3::new(nx, ny, nz);
+        sheet.add(Vec3::new(x, y, z), normal, Vec2::new(u, v), [1.0; 4]);
+    }
+    sheet.corners.extend(&PICTURE.corners);
+    sheet.build(Cover::Blend)
 }
 
 #[cfg(test)]

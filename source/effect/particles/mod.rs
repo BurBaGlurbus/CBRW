@@ -9,8 +9,9 @@ mod draw;
 mod noise;
 
 pub use cloud::Cloud;
+pub use draw::square;
 
-use crate::map::paint::{Cover, Surface};
+use crate::map::paint::{Coat, Cover, Surface};
 use avian3d::prelude::{Gravity, SpatialQuery, SpatialQueryFilter};
 use bevy::{
     asset::AssetEventSystems,
@@ -50,11 +51,17 @@ enum Picture {
 #[derive(Component)]
 struct Flash;
 
-/// Something without any area that only shows the renderer a material.
+/// Something that nobody sees and that only shows the renderer a material. It goes away soon.
 #[derive(Component, Debug)]
 #[require(Transform, Visibility, NoFrustumCulling, NotShadowCaster)]
-struct Rehearsal {
+pub struct Rehearsal {
     left: f32,
+}
+
+impl Default for Rehearsal {
+    fn default() -> Self {
+        Self { left: REHEARSAL }
+    }
 }
 
 /// The line behind something that flies. It is no child of it, because it stays for a moment.
@@ -77,6 +84,8 @@ pub struct Stage<'a, 'w, 's> {
     pub meshes: &'a Assets<Mesh>,
     /// All materials, in the order in which the effects number them.
     pub surfaces: &'a [Surface],
+    /// What everything is made of instead of that.
+    pub coat: Option<&'a Coat>,
 }
 
 impl Stage<'_, '_, '_> {
@@ -129,7 +138,7 @@ impl Stage<'_, '_, '_> {
             NoFrustumCulling,
             ChildOf(cloud),
         ));
-        surface.coat.put_on(&mut mesh);
+        self.coat.unwrap_or(&surface.coat).put_on(&mut mesh);
         mesh
     }
 
@@ -156,13 +165,15 @@ impl Stage<'_, '_, '_> {
 
 /// The renderer builds a shader when something needs it for the first time, and leaves that out
 /// until it is done. A flash would be over by then, so all materials are shown before.
-pub fn rehearse(commands: &mut Commands, meshes: &mut Assets<Mesh>, surfaces: &[Surface]) {
+pub fn rehearse<'a>(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    surfaces: impl Iterator<Item = &'a Surface>,
+) {
     for surface in surfaces {
-        if let Some(mesh) = draw::nothing(surface.cover) {
-            let rehearsal = Rehearsal { left: REHEARSAL };
-            let mut mesh = commands.spawn((rehearsal, Mesh3d(meshes.add(mesh))));
-            surface.coat.put_on(&mut mesh);
-        }
+        let mesh = Mesh3d(meshes.add(draw::nothing(surface.cover)));
+        let mut mesh = commands.spawn((Rehearsal::default(), mesh));
+        surface.coat.put_on(&mut mesh);
     }
 }
 
@@ -174,7 +185,7 @@ fn end_rehearsals(
     for (entity, mut rehearsal) in &mut rehearsals {
         rehearsal.left -= time.delta_secs();
         if rehearsal.left <= 0.0 {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
 }

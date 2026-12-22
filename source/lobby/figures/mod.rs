@@ -16,16 +16,29 @@ mod players;
 mod skeleton;
 
 pub use crab::CrabHips;
-pub use models::{Fx, Workshop};
+pub use hand::{CarryItem, WICK};
+pub use models::{Fx, Models, Workshop};
+pub use players::PoseDolls;
 
 use super::{Panel, is_online};
-use crate::effect::particles::rehearse;
+use crate::{
+    effect::particles::{Rehearsal, rehearse},
+    map::scene::Walls,
+};
 use bevy::prelude::*;
 use fps_controller::{online::Online, settings::ManagedGraphicsCamera};
 
 /// The shape of an item with this number, wherever it is.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct ItemModel(pub i32);
+
+/// Whatever hangs on this is behind the camera for a moment. The modules put everything there
+/// that they draw in their own way, because the renderer would leave it out at first.
+#[derive(Component)]
+struct Backstage;
+
+/// Metres behind the camera, too far to throw a shadow.
+const BACKSTAGE: f32 = 1000.0;
 
 /// Reads the figures as soon as somebody thinks about playing with others.
 fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Option<Res<Online>>) {
@@ -34,17 +47,29 @@ fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Optio
     }
 }
 
-/// A scene begins with a new camera, for which all materials get ready.
+/// A scene begins with a new camera, for which all materials get ready: those of the figures
+/// and effects, and those of the walls for what weapons break out of them.
 fn prepare(
     mut commands: Commands,
     workshop: Res<Workshop>,
-    cameras: Query<(), Added<ManagedGraphicsCamera>>,
+    walls: Res<Walls>,
+    cameras: Query<(Entity, Ref<ManagedGraphicsCamera>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut is_due: Local<bool>,
 ) {
-    *is_due |= !cameras.is_empty();
+    let Some((camera, settings)) = cameras.iter().next() else {
+        return;
+    };
+    *is_due |= settings.is_added() || walls.is_changed();
     if let Some(models) = workshop.models().filter(|_| *is_due) {
-        rehearse(&mut commands, &mut meshes, models.surfaces());
+        let surfaces = models.surfaces().iter().chain(walls.surfaces());
+        rehearse(&mut commands, &mut meshes, surfaces);
+        commands.spawn((
+            Backstage,
+            Rehearsal::default(),
+            Transform::from_xyz(0.0, 0.0, BACKSTAGE),
+            ChildOf(camera),
+        ));
         *is_due = false;
     }
 }

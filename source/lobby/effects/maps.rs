@@ -1,13 +1,16 @@
-//! The sounds of the things in the maps.
+//! The sounds of the things in the maps, and what flies out of them when they break or land.
 
-use super::sounds::{
-    BLOCK_FALLS, BLOCK_GROWS, BLOCK_LANDS, BOULDER, BURN, BUTTON_CLICKS, BUTTON_MOVES,
-    GLASS_BREAKS, Lasting, PLATFORM_CRACKS, SLAB_FALLS, SLAB_LANDS, SLAB_LOWERS, STAGE_BAD,
-    STAGE_GOOD, STAGE_NEXT, STATUE_ALARM, STATUE_GREEN, STATUE_HUMS, STATUE_RED, STATUE_TURNS,
-    STONE_BREAKS, Sound, Speaker, TILE,
+use super::{
+    sounds::{
+        BLOCK_FALLS, BLOCK_GROWS, BLOCK_LANDS, BOULDER, BURN, BUTTON_CLICKS, BUTTON_MOVES,
+        GLASS_BREAKS, Lasting, PLATFORM_CRACKS, SLAB_FALLS, SLAB_LANDS, SLAB_LOWERS, STAGE_BAD,
+        STAGE_GOOD, STAGE_NEXT, STATUE_ALARM, STATUE_GREEN, STATUE_HUMS, STATUE_RED, STATUE_TURNS,
+        STONE_BREAKS, Sound, Speaker, TILE,
+    },
+    sparks::Sparks,
 };
 use crate::{
-    lobby::is_online,
+    lobby::{figures::Fx, is_online},
     map::explorer::ActiveMap,
     sound::placed::{Spot, Voice},
 };
@@ -27,12 +30,29 @@ use fps_controller::{
     },
 };
 
-/// Maps whose Stepping Stones are of glass. All others are of ice or rock.
-const GLASS_MAPS: [u32; 2] = [5, 45];
 /// The source of a falling block is high above it.
 const ABOVE_A_BLOCK: Vec3 = Vec3::new(0.0, 75.0, 0.0);
 /// Where the statue hums, seen from its feet.
 const HEAD: Vec3 = Vec3::new(0.19, 3.27, 0.6);
+
+/// How a stone of Stepping Stones breaks (`GlassBreak` `0x1087450`). It depends on the map.
+fn stones_of(map: u32) -> (Sound, Fx) {
+    match map {
+        5 | 45 => (GLASS_BREAKS, Fx::GlassBreaks),
+        6 | 35 => (STONE_BREAKS, Fx::IceBreaks),
+        _ => (STONE_BREAKS, Fx::RockBreaks),
+    }
+}
+
+/// How a platform of The Floor Is Lava cracks and breaks (`LavaPiece`: `Break` `0x17B7B80`
+/// and `FinalBreak` `0x17BA580`).
+fn platforms_of(map: u32) -> [Fx; 2] {
+    match map {
+        10 => [Fx::SandPlatformCracks, Fx::SandPlatformBreaks],
+        52 => [Fx::IcePlatformCracks, Fx::IcePlatformBreaks],
+        _ => [Fx::RockPlatformCracks, Fx::RockPlatformBreaks],
+    }
+}
 
 /// A block has one source for all of its sounds, and each sound cuts off the last one.
 #[derive(Component)]
@@ -87,23 +107,28 @@ fn hear(
     buttons: Query<&GlobalTransform, With<StageButton>>,
     blocks: Query<(Entity, &OfBlock)>,
     mut hums: Query<&mut Voice, With<Hum>>,
-    mut speaker: Speaker,
+    (mut speaker, mut sparks): (Speaker, Sparks),
 ) {
     for cue in cues.read() {
         match *cue {
             MapCue::Siren { on } => speaker.keep(Lasting::Siren, on),
             MapCue::StoneBroken { place } => {
-                let is_glass = GLASS_MAPS.contains(&map.id);
-                speaker.play_at(if is_glass { GLASS_BREAKS } else { STONE_BREAKS }, place);
+                let (sound, splinters) = stones_of(map.id);
+                speaker.play_at(sound, place);
+                sparks.play(splinters, Spot::At(place));
             }
             MapCue::TileTouched => {
                 speaker.play(TILE);
             }
             MapCue::PlatformCracks { place } => {
+                let [cracks, _] = platforms_of(map.id);
                 speaker.play_at(PLATFORM_CRACKS, place);
+                sparks.play_turned(cracks, Spot::At(place), Quat::IDENTITY);
             }
             MapCue::PlatformBroken { pose } => {
-                speaker.play_at(STONE_BREAKS, pose.translation);
+                let ([_, breaks], place) = (platforms_of(map.id), pose.translation);
+                speaker.play_at(STONE_BREAKS, place);
+                sparks.play_turned(breaks, Spot::At(place), pose.rotation);
             }
             MapCue::Burnt => {
                 speaker.play(BURN);
@@ -114,8 +139,9 @@ fn hear(
             MapCue::SlabMoves { slab } => {
                 speaker.play_with(SLAB_FALLS, slab);
             }
-            MapCue::SlabLands { slab, .. } => {
+            MapCue::SlabLands { slab, place } => {
                 speaker.play_with(SLAB_LANDS, slab);
+                sparks.play(Fx::SlabLands, Spot::At(place));
             }
             MapCue::BlockGrows { block } => {
                 say_as_block(&mut speaker, &blocks, block, BLOCK_GROWS);
@@ -123,8 +149,9 @@ fn hear(
             MapCue::BlockFalls { block } => {
                 say_as_block(&mut speaker, &blocks, block, BLOCK_FALLS);
             }
-            MapCue::BlockLands { block, .. } => {
+            MapCue::BlockLands { block, place } => {
                 say_as_block(&mut speaker, &blocks, block, BLOCK_LANDS);
+                sparks.play(Fx::BlockLands, Spot::At(place));
             }
             MapCue::ButtonPressed { place } => {
                 speaker.play_at(BUTTON_CLICKS, place);

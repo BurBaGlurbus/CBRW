@@ -3,10 +3,10 @@
 //! `ItemAnimations.PlayMeleeAnimation` `0x17B5270`).
 
 use super::{
-    ItemModel,
-    models::{Joint, Models, NodeMotion, Workshop},
+    Backstage, ItemModel,
+    models::{Item, Joint, Models, NodeMotion, Workshop},
 };
-use crate::lobby::is_online;
+use crate::{effect::particles::Show, lobby::is_online};
 use avian3d::prelude::LinearVelocity;
 use bevy::{
     asset::embedded_asset,
@@ -28,7 +28,11 @@ use fps_controller::{
         convert::{rotation, vector},
         items::{HeldItem, PISTOL, REVOLVER, Slot, item},
     },
-    online::{Online, combat::CombatCue, view::View},
+    online::{
+        Online,
+        combat::{CombatCue, Muzzle},
+        view::View,
+    },
 };
 
 /// "WeaponPos" below the camera and "WeaponOffset" below that, in Unity's axes like everything
@@ -60,6 +64,10 @@ const KICK_TURN_SECONDS: f32 = 0.07;
 /// `Gun.ShootGun` `0x11408E0`: metres back and degrees up for a kick of 1.
 const KICK_BACK: f32 = 0.5;
 const KICK_UP: f32 = 20.0;
+/// What the items' own camera sees: half of its angle, as in `hand.wesl`.
+const HALF_ANGLE: f32 = 30.0;
+/// Where a bomb burns (its object "Fire").
+pub const WICK: Vec3 = Vec3::new(0.0, 0.598, 0.0);
 /// The animator "LocalCamera" leaves the swing after this share of it, and takes so many
 /// seconds to rest.
 const SWING_SHARE: f32 = 0.75;
@@ -261,8 +269,15 @@ impl Shelf<'_, '_> {
             ChildOf(camera),
         );
         let shown = self.commands.spawn(hung).id();
+        self.hang(item, models, shown);
+        Some(shown)
+    }
+
+    fn hang(&mut self, item: &Item, models: &Models, on: Entity) {
         for (mesh, material) in models.looks(&item.parts) {
-            let base = self.usual.get(material)?.clone();
+            let Some(base) = self.usual.get(material).cloned() else {
+                continue;
+            };
             let material = self.own.add(ExtendedMaterial {
                 base,
                 extension: InHand {},
@@ -272,10 +287,21 @@ impl Shelf<'_, '_> {
                 MeshMaterial3d(material),
                 NotShadowCaster,
                 NoFrustumCulling,
-                ChildOf(shown),
+                ChildOf(on),
             ));
         }
-        Some(shown)
+    }
+}
+
+/// All items get ready before the first one is taken.
+fn rehearse(workshop: Res<Workshop>, stages: Query<Entity, Added<Backstage>>, mut shelf: Shelf) {
+    let Some(models) = workshop.models() else {
+        return;
+    };
+    for stage in &stages {
+        for item in &models.items {
+            shelf.hang(item, models, stage);
+        }
     }
 }
 
@@ -317,7 +343,7 @@ fn carry(
     (time, mouse): (Res<Time>, Res<AccumulatedMouseMotion>),
     (online, view, workshop): (Res<Online>, Res<View>, Res<Workshop>),
     mut shelf: Shelf,
-    mut hand: Local<Hand>,
+    (mut hand, mut muzzle): (Local<Hand>, ResMut<Muzzle>),
     mut cues: MessageReader<CombatCue>,
     cameras: Query<Entity, With<FpsCamera>>,
     bodies: Query<Body>,
@@ -381,6 +407,7 @@ fn carry(
         * Transform::from_translation(vector(OFFSET))
         * swing.unwrap_or_default()
         * Transform::from_translation(item.offset).with_rotation(item.turn);
+    muzzle.0 = place.transform_point(item.tip.unwrap_or_default());
     visibility.set_if_neq(if *view == View::Eyes {
         Visibility::Inherited
     } else {
@@ -388,12 +415,46 @@ fn carry(
     });
 }
 
+/// The camera of the items draws the fire of a bomb as well. Here the main camera draws all
+/// particles, so the fire goes to where that sees it at the same place in the same size.
+fn hold_fire(
+    cameras: Query<&Projection, With<FpsCamera>>,
+    items: Query<(&Transform, &ChildOf), With<ItemModel>>,
+    mut fires: Query<(&mut Transform, &ChildOf), (With<Show>, Without<ItemModel>)>,
+) {
+    for (mut fire, item) in &mut fires {
+        let Ok((item, camera)) = items.get(item.parent()) else {
+            continue;
+        };
+        if let Ok(Projection::Perspective(eye)) = cameras.get(camera.parent()) {
+            let zoom = (eye.fov / 2.0).tan() / HALF_ANGLE.to_radians().tan();
+            *fire = seen_as_item(item, WICK, zoom);
+        }
+    }
+}
+
+/// How an effect hangs on an item so that a camera with a `zoom` times wider view shows its
+/// point `middle` where the items' camera would.
+fn seen_as_item(item: &Transform, middle: Vec3, zoom: f32) -> Transform {
+    let seen = item.transform_point(middle) * Vec3::new(zoom, zoom, 1.0);
+    let back = item.compute_affine().inverse();
+    let place = back.transform_point3(seen) - middle * zoom;
+    Transform::from_translation(place).with_scale(Vec3::splat(zoom))
+}
+
+/// When the item in the own hand has its place for a frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CarryItem;
+
 pub fn install(app: &mut App) {
     embedded_asset!(app, "source", "hand.wesl");
     app.add_plugins(MaterialPlugin::<HandMaterial>::default())
+        .add_systems(Update, rehearse.run_if(is_online))
         .add_systems(
             PostUpdate,
-            carry
+            (carry, hold_fire)
+                .chain()
+                .in_set(CarryItem)
                 .run_if(is_online)
                 .after(MovementEvents)
                 .before(TransformSystems::Propagate),
@@ -444,6 +505,25 @@ mod tests {
         let away = after(&mut sway, 2.0, turning);
         assert!(away.distance(Vec3::NEG_X * 0.12) < 1e-3, "{away}");
         assert!(sway.turn.y > 0.0, "{:?}", sway.turn);
+    }
+
+    #[test]
+    fn a_fuse_burns_where_the_item_is_drawn() {
+        let item = Transform::from_xyz(0.3, -0.4, -1.1).with_rotation(Quat::from_euler(
+            EulerRot::YXZ,
+            0.4,
+            0.2,
+            -0.3,
+        ));
+        let zoom = 1.6;
+        let fire = seen_as_item(&item, WICK, zoom);
+        // On a picture everything goes towards the middle with the distance.
+        let on_picture = |point: Vec3| point.xy() / -point.z;
+        for (above, least) in [(Vec3::ZERO, 1e-5), (Vec3::new(0.02, 0.05, 0.01), 0.02)] {
+            let drawn = on_picture((item * fire).transform_point(WICK + above));
+            let wanted = on_picture(item.transform_point(WICK + above)) * zoom;
+            assert!(drawn.distance(wanted) < least, "{drawn} {wanted}");
+        }
     }
 
     #[test]
