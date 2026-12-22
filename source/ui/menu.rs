@@ -1647,7 +1647,8 @@ fn spawn_overlay(
                             for line in [
                                 "CBRW - Crab Game Rust Rewrite (Bevy 0.20 + Avian 0.8)",
                                 "Measured against Crab Game 1.362 via Il2CppDumper, Ghidra and UnityPy.",
-                                "Press Start Game to enter the Winter Dorm sandbox. Esc closes windows.",
+                                "Start Game opens your own lobby, Find Game lists the open ones.",
+                                "Without a lobby: --dorm or --map. Esc closes windows.",
                             ] {
                                 let (ti, tw, th) = render_sdf_text(
                                     line,
@@ -1681,7 +1682,8 @@ fn despawn_menu(
 ) {
     physics_time.unpause();
     for entity in &entities {
-        commands.entity(entity).despawn();
+        // It may have gone together with its parent.
+        commands.entity(entity).try_despawn();
     }
 }
 

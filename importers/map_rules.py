@@ -1,6 +1,6 @@
 """What online games need to know about a map: where players appear, which places count, what
 moves with the clock of the round and what can break. `import_map.py` writes it into
-`scene.json`; `source/online/map.rs` and `source/online/parts.rs` read it."""
+`scene.json`; `source/online/map.rs` and `source/online/level.rs` read it."""
 from functools import cache
 
 import numpy as np

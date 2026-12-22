@@ -18,7 +18,7 @@ cargo run --release
 
 On first launch, `CBRW.exe` invokes the Python importers under `importers/` via `uv` (UnityPy 1.25.4 + NumPy) to convert assets from your local Steam install into the git-ignored `target/` cache. Proprietary game files are never committed to the repository.
 
-Online play needs the running Steam client, and is part of the default build. `cargo build --release --no-default-features` builds a program that does not know Steam; only the made-up lobby of `--demo-lobby` works there.
+Online play needs the running Steam client, and is part of the default build. `cargo build --release --no-default-features` builds a program that does not know Steam; only practice and the made-up lobby of `--demo-lobby` work there.
 
 ## Project structure
 
@@ -101,7 +101,7 @@ CBRW/
 
 ### Main Menu (`level0`)
 - Plays Crab Game's `MainTheme` soundtrack (`sa0#597`) with `1.0 s` fade-in alongside `Lobby` wind ambience (`sa0#591`).
-- **Start Game**: open a lobby of your own, or practice alone on one map.
+- **Start Game**: open a lobby of your own, or practice on a map of your choice.
 - **Find Game**: the list of open lobbies.
 - **Settings**: open the 5-tab Settings window (**Gameplay**, **Controls**, **Graphics**, **Video**, **Audio**), saved to `target/settings.json`:
   - **Gameplay**: Camera Shake, FOV (`50..120`), Sensitivity (`0..500`), Input Delay, Invert Horizontal/Vertical, Chat, Streamer Mode, Reset Save File.
@@ -112,10 +112,13 @@ CBRW/
 - **Inventory**: smooth transition to the cosmetics camera; drag the character to spin it.
 
 ### Playing with others
-Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Start Game** or **Find Game**, and from then on shows your friends that you play Crab Game.
+Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Find Game**, or open a lobby or a practice under **Start Game**, and from then on shows your friends that you play Crab Game.
+
+The first time you open one of these windows, the program reads the pictures, sounds, players, and all maps of online play from your copy of the game. That takes a few minutes and happens in the background; until then, a round on a map that is still missing starts late.
 
 - **Join**: choose a lobby in the list, or enter its number. **Host**: choose a name, the number of players, who can see the lobby, and the maps and modes to draw from. The pause menu copies the lobby's number and invites friends.
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
+- **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone.
 - All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Voice chat, cosmetics, and money do not exist here.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
 - What was tested: the protocol against the decompiled original, and whole games between copies of this program. A lobby shared with the original has not been tested yet; start with a private one among friends.
@@ -175,7 +178,7 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 Pre-export all 67 maps at once with:
 
 ```powershell
-uv run --no-project --with UnityPy==1.25.4 --with numpy --with pillow python importers/import_map.py --all
+uv run --no-project --with UnityPy==1.25.4 --with numpy --with pillow python importers/import_map.py "C:\Program Files (x86)\Steam\steamapps\common\Crab Game\Crab Game_Data" --all target/maps
 ```
 
 ## Testing & verification
