@@ -5,6 +5,7 @@ mod crab;
 mod fights;
 mod maps;
 mod music;
+mod numbers;
 mod rounds;
 mod shots;
 mod sounds;
@@ -23,6 +24,7 @@ pub fn install(app: &mut App) {
     crab::install(app);
     sparks::install(app);
     shots::install(app);
+    numbers::install(app);
     for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
         app.add_systems(OnExit(scene), sounds::fall_silent);
     }
