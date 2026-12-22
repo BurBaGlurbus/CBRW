@@ -13,6 +13,8 @@ import UnityPy
 from PIL import Image
 from UnityPy.helpers.MeshHelper import MeshHandler
 
+from unity_fonts import read_font
+
 source, dest = map(Path, sys.argv[1:])
 dest.mkdir(exist_ok=True, parents=True)
 
@@ -416,87 +418,8 @@ for bank, key, expected, filename in [
 
 
 # 4. Parse TMP_FontAsset glyph tables (Roboto-Bold SDF sa0#1079 & Roboto-Italic SDF sa0#1081)
-def parse_tmp_font(pid):
-    raw = sa0[pid].get_raw_data()
-    idx = raw.find(b"Roboto", 60)
-    pos = idx - 4
-
-    def r_u32():
-        nonlocal pos
-        v = struct.unpack_from("<I", raw, pos)[0]
-        pos += 4
-        return v
-
-    def r_i32():
-        nonlocal pos
-        v = struct.unpack_from("<i", raw, pos)[0]
-        pos += 4
-        return v
-
-    def r_f32():
-        nonlocal pos
-        v = struct.unpack_from("<f", raw, pos)[0]
-        pos += 4
-        return v
-
-    def r_str():
-        nonlocal pos
-        n = r_u32()
-        s = raw[pos:pos + n].decode("utf-8", errors="replace")
-        pos += (n + 3) & ~3
-        return s
-
-    fam = r_str()
-    style = r_str()
-    point_size = r_i32()
-    scale = r_f32()
-    line_height = r_f32()
-    ascent = r_f32()
-    cap = r_f32()
-    mean = r_f32()
-    baseline = r_f32()
-    descent = r_f32()
-    pos += 9 * 4  # skip remaining FaceInfo fields (ends at +68)
-
-    gcount = r_u32()
-    glyphs = {}
-    for _ in range(gcount):
-        gidx = r_u32()
-        mw, mh, bx, by, adv = struct.unpack_from("<5f", raw, pos)
-        pos += 20
-        rx, ry, rw, rh = struct.unpack_from("<4i", raw, pos)
-        pos += 16
-        gscale = r_f32()
-        _aidx = r_i32()
-        glyphs[gidx] = dict(w=mw, h=mh, bx=bx, by=by, adv=adv, rx=rx, ry=ry, rw=rw, rh=rh, scale=gscale)
-
-    ccount = r_u32()
-    chars = {}
-    for _ in range(ccount):
-        _et = r_u32()
-        uni = r_u32()
-        gidx = r_u32()
-        cscale = r_f32()
-        if gidx in glyphs and 32 <= uni < 127:
-            g = dict(glyphs[gidx])
-            g["cscale"] = cscale
-            chars[str(uni)] = g
-
-    return dict(
-        family=fam,
-        style=style,
-        point_size=point_size,
-        line_height=line_height,
-        ascent=ascent,
-        descent=descent,
-        atlas_size=512,
-        padding=5,
-        chars=chars,
-    )
-
-
-scene["fonts"]["roboto_bold"] = parse_tmp_font(1079)
-scene["fonts"]["roboto_italic"] = parse_tmp_font(1081)
+scene["fonts"]["roboto_bold"] = read_font(sa0[1079].get_raw_data(), "Roboto")
+scene["fonts"]["roboto_italic"] = read_font(sa0[1081].get_raw_data(), "Roboto")
 print("Parsed fonts: bold", len(scene["fonts"]["roboto_bold"]["chars"]),
       "italic", len(scene["fonts"]["roboto_italic"]["chars"]))
 
