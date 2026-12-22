@@ -12,7 +12,7 @@ from import_fx import append_clip
 from unity_assets import BankLoader, Fields
 from unity_fonts import read_font
 
-FORMAT = 1
+FORMAT = 2
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -33,11 +33,13 @@ PICTURES = [
     (GAME, 59, "HollowCircle_thin", "thin_ring"),
     (GAME, 51, "Jeff_good", "good"),
     (GAME, 52, "Jeff_evil", "evil"),
+    (GAME, 63, "MoreButton", "more"),
 ]
 
 # Bank of the font, its path id and family, bank and path id of the atlas, and our name.
 FONTS = [
     (COMMON, 1085, "Roboto", COMMON, 407, "regular"),
+    (GAME, 844, "Roboto", GAME, 70, "light"),
     (GAME, 843, "Roboto", GAME, 71, "black"),
     (GAME, 842, "Atkinson Hyperlegible", GAME, 69, "atkinson"),
     (COMMON, 1082, "Share Tech Mono", COMMON, 126, "mono"),
@@ -51,6 +53,7 @@ SOUNDS = [
     (GAME, 97, "Score"),
     (GAME, 108, "RoundStart"),
     (GAME, 109, "RoundEnd"),
+    (GAME, 106, "Reward"),
     (GAME, 113, "Lights"),
     (COMMON, 598, "Tag"),
     (COMMON, 593, "GlassBreak"),
