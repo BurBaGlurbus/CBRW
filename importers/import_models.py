@@ -14,7 +14,7 @@ from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, rea
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 5
+FORMAT = 6
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -24,6 +24,8 @@ CRAB_LEVEL, CRAB_ASSETS = "level64", "sharedassets64.assets"
 PLAYER_MODEL = 177
 PLAYER_SKINS = [(712, "body"), (722, "sweater"), (726, "trousers"), (723, "hair"), (719, "shirt")]
 CROWN = 178
+# Materials: "HairMaterial" and "Shirt".
+HAIR, SHIRT = 61, 16
 # Nodes that carry no skin but have a use. The elbows point to the poles.
 PLAYER_NODES = [
     "NamePosition", "Crown2", "PoleLeft", "PoleRight", "Fingers.L_end", "Fingers.R_end",
@@ -329,9 +331,17 @@ def read_player(store):
 
 def read_clothes(store, player):
     """Sweater and trousers of every team, as numbers of materials (`TileManager.TeamToClothes`,
-    `DodgeballSpawnManager.TeamToClothes`). They only change the texture of the usual ones."""
+    `DodgeballSpawnManager.TeamToClothes`). They only change the texture of the usual ones.
+    Then the hair of whoever is dressed (`OnlinePlayerCosmetics.SetCosmetics`), and the shirt of
+    a body that falls over, which gets the colour number 0 (`PlayerRagdoll.MakeRagdoll`)."""
     usual = {skin["name"]: skin["parts"][0]["material"] for skin in player["skins"]}
     loader, clothes = store.assets.loader, {}
+    common = store.scene(COMMON)
+    clothes["hair"], shirt = (
+        store.material(common, dict(m_FileID=0, m_PathID=path_id))[0] for path_id in (HAIR, SHIRT)
+    )
+    store.materials.append(store.materials[shirt] | dict(color=[1.0, 0.0, 0.0, 1.0]))
+    clothes["fallen_shirt"] = len(store.materials) - 1
     for mode, (level, script) in CLOTHES.items():
         scene = store.scene(level)
         [(_, _, fields)] = Scripts(scene).of(script)

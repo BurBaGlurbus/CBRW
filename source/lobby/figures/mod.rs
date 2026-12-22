@@ -3,6 +3,7 @@
 
 mod arms;
 mod crab;
+mod deaths;
 mod eyes;
 mod hand;
 mod held;
@@ -82,5 +83,6 @@ pub fn install(app: &mut App) {
     items::install(app);
     hand::install(app);
     crab::install(app);
+    deaths::install(app);
     app.add_systems(Update, (order, prepare.run_if(is_online)));
 }

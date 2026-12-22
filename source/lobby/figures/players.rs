@@ -54,6 +54,8 @@ pub struct Doll {
     /// Sweater and trousers, which get the colour of a team.
     clothes: Vec<Entity>,
     team: Option<usize>,
+    hair: Vec<Entity>,
+    is_dressed: bool,
     /// The outline that is there now.
     line: Option<(Line, Vec<Entity>)>,
     /// Places in the world: the mouth, which others look at, and the point below the name.
@@ -65,14 +67,16 @@ impl Doll {
     fn new(models: &Models, commands: &mut Commands, on: Entity) -> Self {
         let player = &models.player;
         let puppet = models.build(player, commands, on);
-        let mut clothes = Vec::new();
+        let (mut clothes, mut hair) = (Vec::new(), Vec::new());
         for name in WORN {
             let Some(skin) = player.skin(name) else {
                 continue;
             };
             let meshes = models.dress(skin, &puppet, commands, Coat::put_on);
-            if matches!(name, "sweater" | "trousers") {
-                clothes.extend(meshes.first());
+            match name {
+                "sweater" | "trousers" => clothes.extend(meshes.first()),
+                "hair" => hair = meshes,
+                _ => {}
             }
         }
         for thing in &player.things {
@@ -85,6 +89,8 @@ impl Doll {
             eyes: Eyes::new(SIGHT, WIDEST_GLANCE),
             clothes,
             team: None,
+            hair,
+            is_dressed: false,
             line: None,
             face: Vec3::ZERO,
             crest: Vec3::ZERO,
@@ -229,6 +235,12 @@ fn show_roles(
         if doll.team.is_none() || mode == ModeKind::TileDrive {
             let team = team_of(model.0, player, round);
             doll.dress(team, mode, models, &mut commands);
+        }
+        if player.is_dressed && !doll.is_dressed {
+            doll.is_dressed = true;
+            for &mesh in &doll.hair {
+                models.hair().put_on(&mut commands.entity(mesh));
+            }
         }
         let is_marked = round.facts().marked.contains(&model.0);
         let line = match mode {

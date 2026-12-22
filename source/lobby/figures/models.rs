@@ -38,7 +38,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 /// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
 /// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
@@ -141,10 +141,13 @@ struct ItemData {
 /// The numbers of two materials for every team: sweater and trousers.
 type TeamClothes = Vec<[usize; 2]>;
 
+/// The numbers of the materials that players wear at times.
 #[derive(Deserialize)]
 struct Clothes {
     tile_drive: TeamClothes,
     dodgeball: TeamClothes,
+    hair: usize,
+    fallen_shirt: usize,
 }
 
 /// What flies, lies or grows in the world. A mark is one metre wide, and a ring has the size
@@ -740,6 +743,16 @@ impl Models {
         Some(numbers.map(|number| &self.surfaces[number].coat))
     }
 
+    /// The hair of a player whose clothes are known.
+    pub fn hair(&self) -> &Coat {
+        &self.surfaces[self.clothes.hair].coat
+    }
+
+    /// The shirt of a body that falls over. A little of it shows at the throat.
+    pub fn fallen_shirt(&self) -> &Coat {
+        &self.surfaces[self.clothes.fallen_shirt].coat
+    }
+
     /// All materials, in the order in which effects and decals number them, and that of the
     /// marks on the ground.
     pub fn surfaces(&self) -> &[Surface] {
@@ -847,6 +860,11 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 pub fn read_crab() -> Figure {
     read().unwrap().crab
+}
+
+#[cfg(test)]
+pub fn read_player() -> Figure {
+    read().unwrap().player
 }
 
 #[cfg(test)]

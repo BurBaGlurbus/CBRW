@@ -19,11 +19,9 @@ use fps_controller::{
     controller::FpsCamera,
     net::{
         client::News,
-        convert::vector,
         items::{BOMB, SNOWBALL, Slot, item},
         packet::PlayerId,
-        round::{Effect, NO_KILLER, Round},
-        tables::ModeKind,
+        round::{Effect, Remains},
     },
     online::{
         Online, OnlineNews,
@@ -31,6 +29,9 @@ use fps_controller::{
         others::OtherPlayerModel,
     },
 };
+
+/// The child "PlayerExplosion" of "ExplodedPlayer", seen from the player.
+const BLAST: Vec3 = Vec3::new(0.0, 0.515, 0.0);
 
 fn slot_of(number: i32) -> Option<Slot> {
     item(number).map(|item| item.slot)
@@ -109,13 +110,12 @@ fn hear(
     }
 }
 
-/// Whoever dies without a killer explodes, and in Practice everybody does
-/// (`PlayerManager.Die`).
-fn explodes(round: &Round, killer: PlayerId) -> bool {
-    killer == NO_KILLER || round.mode.kind == ModeKind::Practice
-}
-
-fn hear_news(online: Res<Online>, mut news: MessageReader<OnlineNews>, mut speaker: Speaker) {
+fn hear_news(
+    online: Res<Online>,
+    mut news: MessageReader<OnlineNews>,
+    mut speaker: Speaker,
+    mut sparks: Sparks,
+) {
     let Some(round) = online.round() else {
         return news.clear();
     };
@@ -124,9 +124,13 @@ fn hear_news(online: Res<Online>, mut news: MessageReader<OnlineNews>, mut speak
             News::Round(Effect::Punched) => {
                 speaker.play(PUNCH);
             }
-            News::Round(Effect::Died { player, killer, .. }) if explodes(round, killer) => {
-                if let Some(player) = round.player(player) {
-                    speaker.play_at(EXPLOSION, vector(player.body.position));
+            News::Round(Effect::Died { player, killer, .. })
+                if round.remains(killer) == Some(Remains::Parts) =>
+            {
+                if let Some(body) = online.body_of(player) {
+                    speaker.play_at(EXPLOSION, body.translation);
+                    let middle = Spot::At(body.translation + BLAST);
+                    sparks.play_turned(Fx::PlayerExplosion, middle, body.rotation);
                 }
             }
             _ => {}
