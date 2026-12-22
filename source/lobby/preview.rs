@@ -2,7 +2,8 @@
 //! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`. In a round of
 //! Crab Fight (`--demo-mode 18`) it shows every attack of the crab. Instead of a round it
 //! shows all particle effects with `--demo-effects`, what weapons do with `--demo-weapons`,
-//! how players die with `--demo-deaths`, and how a game ends with `--demo-winner`.
+//! how players die with `--demo-deaths`, and how a game ends with `--demo-winner`. With
+//! `--demo-sights` it visits every kind of sign and of moving part that the map has.
 
 use super::{
     Panel,
@@ -29,7 +30,7 @@ use fps_controller::{
     controller::{FpsCamera, FpsLook, MAP_BIT},
     net::{
         convert::{look_along, vector},
-        items::{BOMB, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
+        items::{BAT, BOMB, DOUBLE_BARREL, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
         packet::{HostPacket, ModeState, PlayerId},
         round::NO_KILLER,
         tables::{DORM, ModeKind},
@@ -38,6 +39,8 @@ use fps_controller::{
         Online,
         combat::CombatCue,
         controls::Pointer,
+        level::{PartKind, Parts},
+        map::MapFacts,
         modes::crab::{Boss, Motion},
         others::OtherPlayer,
         things::{Reach, Target, Usable},
@@ -80,13 +83,16 @@ enum Step {
     Clip(Motion, f32),
     /// Goes on when the crab has nothing to do.
     Rest,
+    /// Takes a picture of each kind of sign and of each kind of part that the map has.
+    Sights,
     /// An effect, the way that it is turned to if its caller chooses that, how many metres
     /// ahead it starts, and the seconds until the picture.
     Show(Fx, Option<Vec3>, f32, f32),
 }
 
 use Step::{
-    Clip, Do, FaceWall, Follow, LookBeside, Picture, Rest, Show, Sit, Stand, Until, Wait, Watch,
+    Clip, Do, FaceWall, Follow, LookBeside, Picture, Rest, Show, Sights, Sit, Stand, Until, Wait,
+    Watch,
 };
 
 /// The first three of a [`Show`].
@@ -151,7 +157,12 @@ const ARRIVAL: &[Step] = &[
     Wait(0.5),
     Picture("players"),
     Do(|world| hold(world, KeyCode::Tab, false)),
+    Do(|world| visit_usable(world, Some(demo::READY_BUTTON))),
+    Wait(0.5),
+    Picture("button"),
     Do(press_ready),
+    Wait(0.1),
+    Picture("button-pressed"),
     Until("the first round", |world| {
         in_scene(world) && mode(world).is_some_and(|mode| mode != ModeKind::Waiting)
     }),
@@ -166,13 +177,15 @@ const ARRIVAL: &[Step] = &[
     }),
 ];
 
+const SIGHTS: &[Step] = &[Wait(1.5), Sights, Stand];
+
 const ROUND: &[Step] = &[
     Wait(1.5),
     Picture("round"),
     Do(visit),
     Watch(1.0),
     Picture("round-guests"),
-    Do(visit_thing),
+    Do(|world| visit_usable(world, None)),
     Wait(0.7),
     Picture("round-thing"),
     Do(take),
@@ -184,6 +197,9 @@ const ROUND: &[Step] = &[
     // The lights of Lights Out go out after ten seconds.
     Wait(8.0),
     Picture("round-later"),
+];
+
+const ROUNDS_END: &[Step] = &[
     Until("the end of the round", |world| {
         let round = world.get_resource::<Online>().and_then(Online::round);
         round.is_some_and(|round| round.phase() == ModeState::Ended)
@@ -340,6 +356,9 @@ const ARMOURY: &[Step] = &[
     Do(click),
     Watch(0.3),
     Picture("arms-number"),
+    Do(|_| demo::order([PISTOL, KATANA, BAT, DOUBLE_BARREL].map(drop_weapon))),
+    Watch(1.5),
+    Picture("arms-dropped"),
     Do(|_| demo::order(GUESTS_WEAPONS.map(show_weapon))),
     Do(|world| visit_guest(world, 0)),
     Watch(1.0),
@@ -429,6 +448,9 @@ const HONOURS: &[Step] = &[
     Picture("winner-dorm"),
 ];
 
+/// No other things have numbers like these.
+const OWN_OBJECT: i32 = 90_000;
+const DROPPED_OBJECT: i32 = 91_000;
 /// What the guests of the demo hold in the [`ARMOURY`].
 const GUESTS_WEAPONS: [(PlayerId, i32); 4] = [(3, PISTOL), (4, REVOLVER), (5, BOMB), (6, KATANA)];
 
@@ -436,17 +458,29 @@ fn show_weapon((player, item): (PlayerId, i32)) -> HostPacket {
     HostPacket::PlayerActiveItem { player, item }
 }
 
+/// The first guest drops something.
+fn drop_weapon(item: i32) -> HostPacket {
+    HostPacket::DropItem {
+        player: GUESTS_WEAPONS[0].0,
+        item,
+        object: DROPPED_OBJECT + item,
+        ammo: 1,
+    }
+}
+
 fn steps() -> Vec<Step> {
     let is_given = |option: &str| std::env::args().any(|arg| arg == option);
-    let round = match demo::option("--demo-mode") {
-        _ if is_given("--demo-effects") => GALLERY,
-        _ if is_given("--demo-weapons") => ARMOURY,
-        _ if is_given("--demo-deaths") => DEATHS,
-        _ if is_given("--demo-winner") => HONOURS,
-        mode if mode.is_some() && mode == ModeKind::CrabFight.number() => CRAB,
-        _ => ROUND,
+    let round: &[&[Step]] = match demo::option("--demo-mode") {
+        _ if is_given("--demo-effects") => &[GALLERY],
+        _ if is_given("--demo-weapons") => &[ARMOURY],
+        _ if is_given("--demo-deaths") => &[DEATHS],
+        _ if is_given("--demo-winner") => &[HONOURS],
+        _ if is_given("--demo-sights") => &[SIGHTS, ROUND],
+        mode if mode.is_some() && mode == ModeKind::CrabFight.number() => &[CRAB],
+        _ => &[ROUND, ROUNDS_END],
     };
-    ARRIVAL.iter().chain(round).copied().collect()
+    let steps = [&[ARRIVAL], round].concat();
+    steps.concat()
 }
 
 /// Tells the crab which clip to play.
@@ -529,17 +563,20 @@ fn stand_near(world: &mut World, goal: Vec3) {
     }
 }
 
-/// Puts this player in front of the nearest thing that can be used, and looks at it.
-fn visit_thing(world: &mut World) {
+/// Puts this player in front of the nearest thing that can be used, or of the one with this
+/// number, and looks at it.
+fn visit_usable(world: &mut World, object: Option<i32>) {
     const DISTANCE: f32 = 2.2;
     const STANDING: f32 = 1.9;
     let mut own = world.query_filtered::<&Transform, With<FpsLook>>();
     let Some(here) = own.iter(world).next().map(|place| place.translation) else {
         return;
     };
-    let mut things = world.query_filtered::<&GlobalTransform, With<Usable>>();
-    let things = things.iter(world).map(GlobalTransform::translation);
-    let nearest = things.min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
+    let mut things = world.query::<(&GlobalTransform, &Usable)>();
+    let is_wanted = |usable: &Usable| object.is_none_or(|id| usable.0 == Target::Object(id));
+    let things = things.iter(world).filter(|(_, usable)| is_wanted(usable));
+    let places = things.map(|(place, _)| place.translation());
+    let nearest = places.min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)));
     let Some(goal) = nearest else {
         return;
     };
@@ -586,13 +623,11 @@ fn use_item(world: &mut World) {
 
 /// Lets the host take away the last weapon and give another one.
 fn arm(world: &mut World, item: i32) {
-    /// No other thing has numbers like these.
-    const OBJECT: i32 = 90_000;
     let held = world.resource::<Online>().client().hands().held();
     let gone = held.map(|held| HostPacket::ForceRemoveItem {
         object: held.object,
     });
-    let object = OBJECT + item;
+    let object = OWN_OBJECT + item;
     demo::order(gone);
     demo::order([HostPacket::ForceGiveItem { item, object }]);
 }
@@ -675,6 +710,54 @@ fn find_wall(space: SpatialQuery, own: Query<&Position, With<FpsLook>>) -> Optio
     nearest.map(|(_, place, sight)| (place, sight))
 }
 
+/// Something to look at: the name of its picture, a place before it, and its middle.
+type Sight = (String, Vec3, Vec3);
+
+/// The first sign and the first part of each kind that this mode has.
+fn find_sights(
+    facts: Res<MapFacts>,
+    parts: Res<Parts>,
+    zones: Query<&GlobalTransform>,
+) -> Vec<Sight> {
+    let mut sights: Vec<Sight> = Vec::new();
+    let mut add = |kind: String, place, middle| {
+        // Without the numbers behind its name.
+        let kind = kind.split([' ', '(', '{']).next().unwrap_or_default();
+        let name = format!("sight-{kind}");
+        if sights.iter().all(|(known, ..)| *known != name) {
+            sights.push((name, place, middle));
+        }
+    };
+    for sign in &facts.signs {
+        if sign.part.is_none_or(|part| parts.in_mode(part)) {
+            // Large boards are only seen where their text begins. From farther away a wall
+            // could be in between.
+            let seen = sign.size.min(Vec2::splat(8.0));
+            let aside = (sign.anchor * (sign.size - seen)).extend(0.0);
+            let middle = sign.center + sign.rotation * aside;
+            let away = sign.rotation * Vec3::Z * (1.5 + seen.max_element());
+            add(format!("{:?}", sign.kind), middle + away, middle);
+        }
+    }
+    for (index, part) in parts.iter().filter(|(index, _)| parts.in_mode(*index)) {
+        let entity = parts
+            .entity(index)
+            .and_then(|entity| zones.get(entity).ok());
+        let Some(middle) = entity.map(GlobalTransform::translation) else {
+            continue;
+        };
+        let distance = match part.kind {
+            PartKind::Object { .. } | PartKind::StageButton { .. } => 3.0,
+            PartKind::Pane { .. } | PartKind::Tile { .. } => 8.0,
+            _ => 25.0,
+        };
+        // From above, and from the side of the middle of the map.
+        let way = (-middle.with_y(0.0)).normalize_or(Vec3::Z) + Vec3::Y * 0.5;
+        add(format!("{:?}", part.kind), middle + way * distance, middle);
+    }
+    sights
+}
+
 fn turn_to(look: &mut FpsLook, way: Vec3) {
     look.yaw = (-way.x).atan2(-way.z).to_degrees();
     look.pitch = way.y.atan2(way.xz().length()).to_degrees();
@@ -726,6 +809,8 @@ struct Tour {
     /// Where the player is held, what they look at, and how many metres to the right of it.
     seat: Option<(Vec3, Vec3)>,
     aside: f32,
+    /// What there is still to see, the next one last.
+    sights: Option<Vec<Sight>>,
 }
 
 impl Default for Tour {
@@ -739,6 +824,7 @@ impl Default for Tour {
             is_taken: false,
             seat: None,
             aside: 0.0,
+            sights: None,
         }
     }
 }
@@ -755,6 +841,25 @@ impl Tour {
         world
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(file));
+        false
+    }
+
+    /// Returns whether everything has been seen.
+    fn see_the_sights(&mut self, world: &mut World) -> bool {
+        const LOOK: f32 = 1.2;
+        let Some(sights) = &self.sights else {
+            self.sights = world.run_system_cached(find_sights).ok();
+            return self.sights.is_none();
+        };
+        let Some((name, place, middle)) = sights.last().cloned() else {
+            return true;
+        };
+        self.seat = Some((place, middle));
+        if self.waited > LOOK && self.frames > SETTLING && self.take(world, &name) {
+            self.sights.as_mut().and_then(Vec::pop);
+            (self.waited, self.frames) = (0.0, 0);
+            self.is_taken = false;
+        }
         false
     }
 
@@ -876,6 +981,7 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             rests || tour.waited > LONGEST_CLIP
         }
         Show(fx, way, distance, seconds) => tour.show(world, (fx, way, distance), seconds),
+        Sights => tour.see_the_sights(world),
     };
     if let Some((place, sight)) = tour.seat {
         let right = (sight - place).cross(Vec3::Y).normalize_or_zero();
