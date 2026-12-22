@@ -4,7 +4,7 @@
 //! it in another thread while the loading screen shows.
 
 use super::{
-    glass,
+    glass::{self, GlassMaterial},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
@@ -393,13 +393,20 @@ fn target_of(part: PartKind) -> Option<Target> {
 /// `MaterialOffset`: rails, ground and water that run along.
 fn scroll_textures(
     time: Res<Time>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    surfaces: Query<(&Scroll, &MeshMaterial3d<StandardMaterial>)>,
+    mut plain: ResMut<Assets<StandardMaterial>>,
+    mut glass: ResMut<Assets<GlassMaterial>>,
+    plain_surfaces: Query<(&Scroll, &MeshMaterial3d<StandardMaterial>)>,
+    glass_surfaces: Query<(&Scroll, &MeshMaterial3d<GlassMaterial>)>,
 ) {
-    for (scroll, material) in &surfaces {
-        if let Some(mut material) = materials.get_mut(&material.0) {
-            let offset = scroll.0 * (time.elapsed_secs_f64() % 1000.0) as f32;
-            material.uv_transform.translation = offset.fract();
+    let seconds = (time.elapsed_secs_f64() % 1000.0) as f32;
+    for (scroll, material) in &plain_surfaces {
+        if let Some(mut material) = plain.get_mut(&material.0) {
+            material.uv_transform.translation = (scroll.0 * seconds).fract();
+        }
+    }
+    for (scroll, material) in &glass_surfaces {
+        if let Some(mut material) = glass.get_mut(&material.0) {
+            material.base.uv_transform.translation = (scroll.0 * seconds).fract();
         }
     }
 }
@@ -498,4 +505,41 @@ pub fn install(app: &mut App) {
         )
             .chain(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    #[test]
+    fn plain_and_glassy_surfaces_run_along() {
+        let step = TimeUpdateStrategy::ManualDuration(Duration::from_millis(200));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<GlassMaterial>()
+            .insert_resource(step)
+            .add_systems(Update, scroll_textures);
+        let mut plain = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let plain = plain.add(StandardMaterial::default());
+        let mut glass = app.world_mut().resource_mut::<Assets<GlassMaterial>>();
+        let glass = glass.add(GlassMaterial::default());
+        let speed = Vec2::new(0.0, 0.5);
+        app.world_mut()
+            .spawn((Scroll(speed), MeshMaterial3d(plain.clone())));
+        app.world_mut()
+            .spawn((Scroll(speed), MeshMaterial3d(glass.clone())));
+        for _ in 0..4 {
+            app.update();
+        }
+        let world = app.world();
+        let way = speed * world.resource::<Time>().elapsed_secs();
+        assert!(way.y > 0.2 && way.y < 1.0);
+        let plain = world.resource::<Assets<StandardMaterial>>().get(&plain);
+        assert_eq!(plain.unwrap().uv_transform.translation, way);
+        let glass = world.resource::<Assets<GlassMaterial>>().get(&glass);
+        assert_eq!(glass.unwrap().base.uv_transform.translation, way);
+    }
 }

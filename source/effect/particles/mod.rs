@@ -24,7 +24,7 @@ use data::{Effect, Trail};
 use draw::Eye;
 use fps_controller::{
     controller::{MAP_BIT, MovementEvents},
-    settings::ManagedGraphicsCamera,
+    settings::{ManagedGraphicsCamera, NoDynamicShadow},
 };
 use std::{collections::VecDeque, sync::Arc};
 
@@ -118,8 +118,8 @@ impl Stage<'_, '_, '_> {
                     intensity: light.intensity * LUMENS,
                     ..default()
                 };
-                self.commands
-                    .spawn((Flash, light, Visibility::Hidden, ChildOf(cloud)));
+                let hidden = (Visibility::Hidden, NoDynamicShadow);
+                self.commands.spawn((Flash, light, hidden, ChildOf(cloud)));
             }
         }
     }

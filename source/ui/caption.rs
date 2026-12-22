@@ -151,6 +151,15 @@ enum Room {
     Cut { width: f32 },
 }
 
+/// About how wide a text is, in font sizes. Most letters that the game's fonts lack are as wide
+/// as they are high.
+fn rough_width(text: &str) -> f32 {
+    let widths = text
+        .chars()
+        .map(|letter| if letter.is_ascii() { 0.6 } else { 1.0 });
+    widths.sum()
+}
+
 /// One or more lines of text of the interface. Its node takes the size of the text.
 #[derive(Component, Debug, Clone, PartialEq)]
 #[require(Node, Visibility, Opacity, Pickable = Pickable::IGNORE)]
@@ -259,6 +268,25 @@ impl Caption {
             Room::Block { box_size, .. } => Some(box_size.x),
             Room::Free | Room::Fit { .. } | Room::Cut { .. } => None,
         }
+    }
+
+    /// The width that its only line must not leave.
+    fn longest_line(&self) -> Option<f32> {
+        match self.room {
+            Room::Fit { width, .. } | Room::Cut { width } => Some(width),
+            Room::Free | Room::Lines { .. } | Room::Block { .. } => None,
+        }
+    }
+
+    /// The size of its letters in a font of the system, whose widths are only known later.
+    fn system_size(&self) -> f32 {
+        let size = self.size * SYSTEM_FONT_SHARE;
+        let Room::Fit { width, smallest } = self.room else {
+            return size;
+        };
+        let texts = self.spans.iter().map(|(text, _)| rough_width(text));
+        let share = width / (size * texts.sum::<f32>()).max(f32::EPSILON);
+        size * share.max(smallest / self.size).min(1.0)
     }
 
     /// The distance in the picture of a font at which a letter ends.
@@ -744,6 +772,12 @@ fn draw_captions(
         if let Some(drawn) = drawn.filter(|_| old.is_none()) {
             commands.entity(drawn.child).try_despawn();
         }
+        let cut_at = caption.longest_line().filter(|_| !is_picture);
+        node.max_width = cut_at.map_or(auto(), unit);
+        node.overflow = match cut_at {
+            Some(_) => Overflow::clip_x(),
+            None => Overflow::visible(),
+        };
         let child = match layout {
             Some(layout) => {
                 let units = |pixels: f32| unit(pixels / pixels_per_unit);
@@ -795,7 +829,7 @@ fn spawn_system_text(commands: &mut Commands, caption: &Caption, opacity: f32) -
             }
             Face::Bold | Face::Black | Face::Item => FontWeight::BOLD,
         },
-        font_size: FontSize::Vh(caption.size / 10.8 * SYSTEM_FONT_SHARE),
+        font_size: FontSize::Vh(caption.system_size() / 10.8),
         ..default()
     };
     let (width, line_break) = match caption.width() {
@@ -916,6 +950,23 @@ mod tests {
         );
         assert_eq!(lines("", Some(60.0)), [""]);
         assert_eq!(longest_word(&letters("one three\ntwo")), 50.0);
+    }
+
+    #[test]
+    fn names_in_other_alphabets_get_smaller_letters() {
+        let size = |text: &str, smallest| {
+            let caption = Caption::new(text, 20.0, Color::WHITE).fitting(100.0, smallest);
+            caption.system_size()
+        };
+        let full = 20.0 * SYSTEM_FONT_SHARE;
+        assert_eq!(size("", 5.0), full);
+        assert_eq!(size("\u{87f9}\u{87f9}", 5.0), full);
+        let ten = "\u{87f9}".repeat(10);
+        assert!((size(&ten, 5.0) - 10.0).abs() < 1e-4);
+        assert!((size(&ten, 16.0) - 16.0 * SYSTEM_FONT_SHARE).abs() < 1e-4);
+        // Nothing else is made smaller, but a line that is cut ends at its width.
+        let cut = Caption::new(ten, 20.0, Color::WHITE).cut(100.0);
+        assert_eq!((cut.system_size(), cut.longest_line()), (full, Some(100.0)));
     }
 
     /// A font whose letters are all half as wide as they are high. All of them share one piece
