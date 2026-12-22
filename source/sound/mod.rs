@@ -1,5 +1,7 @@
 //! Shared PCM audio decoding, UI hover/scroll/click sound effects, and menu music handles.
 
+pub mod placed;
+
 use bevy::{
     audio::{AddAudioSource, Volume},
     prelude::*,
@@ -44,6 +46,7 @@ impl UiSfxCooldown {
 pub fn install(app: &mut App) {
     app.add_audio_source::<PcmClip>()
         .init_resource::<UiSfxCooldown>();
+    placed::install(app);
 }
 
 /// Decode one `[channels: u16][rate: u32][byte_len: u32][i16 PCM...]` record from an importer cache.

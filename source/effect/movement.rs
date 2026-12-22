@@ -1,3 +1,4 @@
+use super::curve::{Key, value_at};
 use crate::sound::{PcmClip, decode_pcm_chunk};
 use avian3d::prelude::Position;
 use bevy::{asset::RenderAssetUsages, audio::Volume, mesh::PrimitiveTopology, prelude::*};
@@ -230,24 +231,16 @@ fn play(
     }
 }
 
-// Cubic Hermite keys from PlayerStep's size-over-lifetime module.
+// PlayerStep's size-over-lifetime module.
+pub const STEP_SIZES: [Key; 4] = [
+    (0., 0.012195587, 0.),
+    (0.08258593, 1., 1.6155894),
+    (0.21794909, 0.98170733, -2.903211),
+    (1., 0., 0.),
+];
+
 fn size_at(t: f32) -> f32 {
-    let keys = [
-        (0., 0.012195587, 0.),
-        (0.08258593, 1., 1.6155894),
-        (0.21794909, 0.98170733, -2.903211),
-        (1., 0., 0.),
-    ];
-    for pair in keys.windows(2) {
-        let [(a, v, m), (b, w, n)] = [pair[0], pair[1]];
-        if t <= b {
-            let x = (t - a) / (b - a);
-            return v
-                + (w - v) * x * x * (3. - 2. * x)
-                + (b - a) * x * (1. - x) * (m * (1. - x) - n * x);
-        }
-    }
-    0.
+    value_at(&STEP_SIZES, t)
 }
 
 fn update_smoke(
