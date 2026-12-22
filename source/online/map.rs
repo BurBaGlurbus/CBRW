@@ -97,6 +97,26 @@ pub struct MapWorld<'w, 's> {
     not_ground: Query<'w, 's, (), NotGround>,
 }
 
+/// The way of a bullet, or of a ball if it has a thickness.
+#[derive(Debug, Clone, Copy)]
+pub struct Path {
+    pub from: Vec3,
+    pub direction: Dir3,
+    pub length: f32,
+    /// Radius of the ball.
+    pub thickness: f32,
+}
+
+/// What a [`Path`] has met.
+#[derive(Debug, Clone, Copy)]
+pub struct Contact {
+    pub entity: Entity,
+    /// How far the middle of the ball came.
+    pub distance: f32,
+    /// Points out of what was hit.
+    pub normal: Vec3,
+}
+
 /// Players, water and ladders do not carry anybody.
 type NotGround = Or<(
     With<PlayerLayer>,
@@ -121,29 +141,51 @@ impl MapWorld<'_, '_> {
         Some(from - Vec3::Y * hit.distance)
     }
 
-    /// How far something of this thickness can move before a wall stops it.
-    pub fn free_way(
-        &self,
-        from: Vec3,
-        direction: Vec3,
-        distance: f32,
-        thickness: f32,
-    ) -> Option<f32> {
+    /// The first wall, floor or loose object that something of the path's thickness meets.
+    pub fn obstacle(&self, path: Path) -> Option<Contact> {
+        self.first(path, &|entity| !self.not_ground.contains(entity))
+    }
+
+    /// The first of the wanted bodies on the way. Like Unity's casts, a ball does not see
+    /// what it already touches at the start.
+    pub fn first(&self, path: Path, wanted: &dyn Fn(Entity) -> bool) -> Option<Contact> {
+        let filter = SpatialQueryFilter::default();
+        if path.thickness <= 0.0 {
+            return self
+                .spatial
+                .cast_ray_predicate(
+                    path.from,
+                    path.direction,
+                    path.length,
+                    true,
+                    &filter,
+                    wanted,
+                )
+                .map(|hit| Contact {
+                    entity: hit.entity,
+                    distance: hit.distance,
+                    normal: hit.normal,
+                });
+        }
         let config = ShapeCastConfig {
             ignore_origin_penetration: true,
-            ..ShapeCastConfig::from_max_distance(distance)
+            ..ShapeCastConfig::from_max_distance(path.length)
         };
         self.spatial
             .cast_shape_predicate(
-                &Collider::sphere(thickness),
-                from,
+                &Collider::sphere(path.thickness),
+                path.from,
                 Quat::IDENTITY,
-                Dir3::new(direction).ok()?,
+                path.direction,
                 &config,
-                &SpatialQueryFilter::default(),
-                &|entity| !self.not_ground.contains(entity),
+                &filter,
+                wanted,
             )
-            .map(|hit| hit.distance)
+            .map(|hit| Contact {
+                entity: hit.entity,
+                distance: hit.distance,
+                normal: hit.normal1,
+            })
     }
 
     fn somewhere_in(&self, zone: &SpawnZone, random: &mut Rng) -> Option<Vec3> {

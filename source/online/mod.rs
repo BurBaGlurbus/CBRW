@@ -5,9 +5,13 @@
 //! The game inserts [`Online`] when it is in a lobby, builds the maps that [`OnlineNews`]
 //! asks for and removes the resource again when the lobby is over.
 
+mod aim;
+pub mod combat;
+pub mod controls;
 pub mod map;
 pub mod others;
 pub mod own;
+pub mod things;
 pub mod view;
 
 use crate::controller::{FpsController, FpsLook, MovementEvents, Stance};
@@ -43,9 +47,12 @@ pub struct OnlinePlugin;
 impl Plugin for OnlinePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<OnlineNews>()
+            .add_message::<combat::CombatCue>()
             .init_resource::<map::MapFacts>()
             .init_resource::<view::View>()
-            .init_resource::<view::Pointer>()
+            .init_resource::<controls::Pointer>()
+            .init_resource::<combat::Swing>()
+            .init_resource::<things::Reach>()
             .configure_sets(
                 PreUpdate,
                 (OnlineSystems::Exchange, OnlineSystems::Follow)
@@ -55,28 +62,50 @@ impl Plugin for OnlinePlugin {
             .add_observer(own::park_new_player)
             .add_systems(
                 PreUpdate,
-                view::watch_pointer.before(OnlineSystems::Exchange),
+                controls::watch_pointer.before(OnlineSystems::Exchange),
             )
             .add_systems(
                 PreUpdate,
                 online((
                     exchange.in_set(OnlineSystems::Exchange),
-                    (own::follow, others::sync_bodies)
+                    (
+                        own::follow,
+                        others::sync_bodies,
+                        things::sync_items,
+                        combat::throw_snowballs,
+                    )
                         .chain()
                         .in_set(OnlineSystems::Follow),
                 )),
             )
             .add_systems(
                 PreUpdate,
-                others::remove_bodies.run_if(resource_removed::<Online>),
+                (
+                    things::forget_things,
+                    clear_scene.run_if(resource_removed::<Online>),
+                )
+                    .after(OnlineSystems::Follow),
             )
-            .add_systems(FixedUpdate, online(others::move_bodies))
+            .add_systems(
+                FixedUpdate,
+                online((others::move_bodies, combat::fly, things::drop_items).chain()),
+            )
             .add_systems(FixedPostUpdate, online(settle))
             .add_systems(Update, online((others::turn_models, own::report_falls)))
             .add_systems(
                 PostUpdate,
                 (
-                    online((view::steer, view::place_camera).chain()),
+                    online(
+                        (
+                            view::steer,
+                            view::place_camera,
+                            things::look_around,
+                            things::use_things,
+                            combat::attack,
+                            combat::shake,
+                        )
+                            .chain(),
+                    ),
                     view::release_camera.run_if(resource_removed::<Online>),
                 )
                     .before(MovementEvents),
@@ -89,6 +118,16 @@ fn online<M>(
     systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
 ) -> ScheduleConfigs<ScheduleSystem> {
     systems.run_if(resource_exists::<Online>)
+}
+
+/// Everything in the world that only exists because of the lobby. It goes away with it.
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct SceneThing;
+
+fn clear_scene(mut commands: Commands, things: Query<Entity, With<SceneThing>>) {
+    for entity in &things {
+        commands.entity(entity).despawn();
+    }
 }
 
 /// The lobby that this player is in.

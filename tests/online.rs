@@ -8,14 +8,17 @@ use fps_controller::controller::*;
 use fps_controller::net::client::{Client, News, OwnBody};
 use fps_controller::net::convert::vector;
 use fps_controller::net::host::HostSettings;
+use fps_controller::net::items::{BAT, SNOWBALL};
 use fps_controller::net::movement::OwnMovement;
 use fps_controller::net::packet::{ModeState, PlayerId};
 use fps_controller::net::round::{Effect, FULL_HEALTH, Round};
 use fps_controller::net::tables::{MODES, ModeKind};
 use fps_controller::net::transport::{Link, MemoryLink, MemoryLobby};
+use fps_controller::online::combat::{CombatCue, Snowball};
 use fps_controller::online::map::{MapFacts, SpawnZone, Thing, ThingKind, Viewpoint};
 use fps_controller::online::others::OtherPlayer;
 use fps_controller::online::own::Absent;
+use fps_controller::online::things::DroppedItem;
 use fps_controller::online::view::View;
 use fps_controller::online::{Online, OnlineNews, OnlinePlugin};
 use std::time::Duration;
@@ -27,6 +30,7 @@ const STRANGER: PlayerId = 3000;
 /// Distance from the ground to a standing player's position.
 const STANDING: f32 = 1.9;
 const READY_BUTTON: i32 = 4;
+const PILE: i32 = 0;
 const PLAIN_MAP: i32 = 0;
 
 /// A player without a world, on another computer.
@@ -84,6 +88,17 @@ impl Bot {
         }
     }
 
+    /// How this player was pushed until now, in Bevy's axes.
+    fn pushes(&self) -> Vec<Vec3> {
+        self.news
+            .iter()
+            .filter_map(|news| match news {
+                News::Round(Effect::Pushed { velocity }) => Some(vector(*velocity)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Falls to the flat ground at once.
     fn stand(&mut self, position: Vec3) {
         self.body = Some(OwnMovement {
@@ -109,6 +124,14 @@ struct Game {
     lobby: MemoryLobby,
     bots: Vec<Bot>,
     now: f64,
+}
+
+/// Everything that this player's attacks have shown.
+#[derive(Resource, Default)]
+struct Cues(Vec<CombatCue>);
+
+fn collect_cues(mut cues: MessageReader<CombatCue>, mut all: ResMut<Cues>) {
+    all.0.extend(cues.read().copied());
 }
 
 /// Builds the same flat map whenever the lobby asks for one.
@@ -147,11 +170,18 @@ fn facts() -> MapFacts {
             size: Vec2::splat(30.0),
         }],
         kill_height: Some(-20.0),
-        objects: vec![Thing {
-            id: READY_BUTTON,
-            kind: ThingKind::ReadyButton,
-            position: Vec3::new(5.0, 1.0, 5.0),
-        }],
+        objects: vec![
+            Thing {
+                id: READY_BUTTON,
+                kind: ThingKind::ReadyButton,
+                position: Vec3::new(5.0, 1.0, 5.0),
+            },
+            Thing {
+                id: PILE,
+                kind: ThingKind::SnowPile,
+                position: Vec3::new(0.0, 0.0, -30.0),
+            },
+        ],
         overview: Some(Viewpoint {
             position: Vec3::new(0.0, 90.0, 0.0),
             rotation: Quat::IDENTITY,
@@ -196,7 +226,9 @@ impl Game {
         )))
         .insert_resource(facts())
         .insert_resource(online)
-        .add_systems(Update, build_map.run_if(resource_exists::<Online>));
+        .init_resource::<Cues>()
+        .add_systems(Update, build_map.run_if(resource_exists::<Online>))
+        .add_systems(Last, collect_cues);
         app.world_mut().spawn((
             Transform::from_xyz(0.0, -0.5, 0.0),
             RigidBody::Static,
@@ -317,6 +349,52 @@ impl Game {
         world.resource_mut::<ButtonInput<KeyCode>>().release(key);
     }
 
+    /// Presses something for one frame.
+    fn click(&mut self, button: MouseButton) {
+        let world = self.app.world_mut();
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(button);
+        self.frame();
+        let world = self.app.world_mut();
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(button);
+    }
+
+    fn tap(&mut self, key: KeyCode) {
+        self.press(key);
+        self.frame();
+        self.release(key);
+    }
+
+    /// Stands on the ground and looks along Bevy's -z.
+    fn stand_at(&mut self, x: f32, z: f32) {
+        self.set(Position(Vec3::new(x, STANDING, z)));
+        self.set(LinearVelocity::ZERO);
+        self.set(FpsLook::default());
+        self.run(0.3);
+    }
+
+    fn cues(&self) -> &[CombatCue] {
+        &self.app.world().resource::<Cues>().0
+    }
+
+    fn count<C: Component>(&mut self) -> usize {
+        let world = self.app.world_mut();
+        world.query::<&C>().iter(world).count()
+    }
+
+    /// The first round of a mode has begun.
+    fn play(mode: ModeKind, bots: &[PlayerId]) -> Self {
+        let mut game = Self::new(mode, bots);
+        game.start_round();
+        game.run_until("the round", 15.0, |game| {
+            game.round().phase() == ModeState::Playing
+        });
+        game
+    }
+
     fn wait_for_everybody(&mut self) {
         self.run_until("everybody's arrival", 20.0, |game| {
             game.online().round().is_some()
@@ -435,11 +513,7 @@ fn a_punch_throws_this_player_away() {
 
 #[test]
 fn a_deep_fall_hurts() {
-    let mut game = Game::new(ModeKind::Tag, &[FRIEND, STRANGER]);
-    game.start_round();
-    game.run_until("the round", 15.0, |game| {
-        game.round().phase() == ModeState::Playing
-    });
+    let mut game = Game::play(ModeKind::Tag, &[FRIEND, STRANGER]);
     let ground = game.position();
     game.set(Position(ground + Vec3::Y * 20.0));
     let mut speed = 0.0_f32;
@@ -512,11 +586,7 @@ fn a_round_begins_with_a_picture_and_a_freeze() {
 
 #[test]
 fn the_dead_watch_the_living() {
-    let mut game = Game::new(ModeKind::Tag, &[FRIEND, STRANGER]);
-    game.start_round();
-    game.run_until("the round", 15.0, |game| {
-        game.round().phase() == ModeState::Playing
-    });
+    let mut game = Game::play(ModeKind::Tag, &[FRIEND, STRANGER]);
     game.set(Position(Vec3::new(300.0, -30.0, 0.0)));
     game.run_until("the death", 2.0, |game| !game.present());
     game.run(3.0);
@@ -538,18 +608,7 @@ fn the_dead_watch_the_living() {
     assert!(camera.forward().dot(towards) > 0.999);
 
     // A click goes on to the next player, and a movement key lets the camera fly.
-    let click = |game: &mut Game, button| {
-        let world = game.app.world_mut();
-        world
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(button);
-        game.frame();
-        let world = game.app.world_mut();
-        world
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .release(button);
-    };
-    click(&mut game, MouseButton::Right);
+    game.click(MouseButton::Right);
     let next = game.view().watched().expect("somebody lives");
     assert_ne!(next, watched);
     game.run(1.0);
@@ -559,7 +618,7 @@ fn the_dead_watch_the_living() {
     game.release(KeyCode::KeyW);
     let after = game.camera().translation;
     assert!((14.0..=16.0).contains(&before.distance(after)));
-    click(&mut game, MouseButton::Left);
+    game.click(MouseButton::Left);
     game.frame();
     assert!(game.view().watched().is_some());
 }
@@ -574,4 +633,152 @@ fn a_lobby_that_ends_leaves_nothing_behind() {
     game.app.update();
     assert!(game.other(FRIEND).is_none());
     assert_eq!(*game.view(), View::Eyes);
+}
+
+#[test]
+fn this_players_punch_pushes_whoever_is_in_front() {
+    let mut game = Game::practice(&[FRIEND, STRANGER]);
+    game.wait_for_everybody();
+    game.stand_at(0.0, 0.0);
+    // Packets have the opposite z.
+    game.bots[0].go_to(Vec3::new(0.3, STANDING, 2.5));
+    game.bots[1].go_to(Vec3::new(0.0, STANDING, -2.0));
+    game.run(1.0);
+    game.click(MouseButton::Left);
+    game.run(0.1);
+    assert_eq!(game.cues(), [CombatCue::Punched]);
+    let pushes = game.bots[0].pushes();
+    assert_eq!(pushes.len(), 1);
+    assert!(pushes[0].distance(Vec3::NEG_Z * 10.0) < 0.01, "{pushes:?}");
+    assert!(game.bots[1].pushes().is_empty(), "behind the back");
+
+    // The fist rests for 0.75 s, and a click in the meantime is lost.
+    game.click(MouseButton::Left);
+    game.run(1.0);
+    assert_eq!(game.bots[0].pushes().len(), 1);
+    // Nobody in reach.
+    game.bots[0].go_to(Vec3::new(0.3, STANDING, 9.0));
+    game.run(1.0);
+    game.click(MouseButton::Left);
+    game.run(0.2);
+    assert_eq!(game.cues().len(), 2);
+    assert_eq!(game.bots[0].pushes().len(), 1);
+}
+
+#[test]
+fn a_bat_hits_after_a_moment_and_not_through_walls() {
+    let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
+    game.stand_at(0.0, 0.0);
+    game.bots[0].go_to(Vec3::new(0.2, STANDING, 3.0));
+    game.run(1.0);
+    game.click(MouseButton::Left);
+    game.run(0.1);
+    assert_eq!(game.cues(), [CombatCue::Used { item: BAT }]);
+    assert!(game.bots[0].pushes().is_empty(), "the bat is on its way");
+    game.run(0.2);
+    let pushes = game.bots[0].pushes();
+    assert_eq!(pushes.len(), 1);
+    assert!((pushes[0].length() - 41.0).abs() < 0.01, "{pushes:?}");
+    assert!(pushes[0].z < -40.0, "{pushes:?}");
+    assert!(
+        matches!(game.cues()[1], CombatCue::Hurt { damage: 0, .. }),
+        "bats only push on the hill"
+    );
+
+    let wall = (
+        Transform::from_xyz(0.0, 2.0, -1.5),
+        RigidBody::Static,
+        Collider::cuboid(8.0, 8.0, 0.2),
+    );
+    game.app.world_mut().spawn(wall);
+    game.run(1.0);
+    game.click(MouseButton::Left);
+    game.run(0.5);
+    assert_eq!(game.bots[0].pushes().len(), 1);
+    assert!(matches!(
+        game.cues().last(),
+        Some(CombatCue::Struck { item: BAT, .. })
+    ));
+}
+
+#[test]
+fn dropped_items_fall_and_can_be_picked_up_again() {
+    let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
+    game.stand_at(0.0, 0.0);
+    game.run(0.6);
+    game.tap(KeyCode::KeyQ);
+    game.run(1.5);
+    assert_eq!(game.count::<DroppedItem>(), 1);
+    assert!(game.online().client().hands().held().is_none());
+    let world = game.app.world_mut();
+    let (item, place) = world
+        .query::<(&DroppedItem, &Transform)>()
+        .single(world)
+        .unwrap();
+    assert_eq!(item.item, BAT);
+    assert!(place.translation.y < 0.5, "{place:?}");
+
+    game.tap(KeyCode::KeyE);
+    game.run(0.2);
+    assert_eq!(game.count::<DroppedItem>(), 0);
+    let hands = game.online().client().hands();
+    assert!(hands.inventory().holds_kind(BAT));
+    // Its place in the inventory is still the chosen one.
+    assert!(hands.held().is_some());
+}
+
+#[test]
+fn a_snowball_comes_from_a_pile_and_flies_in_a_curve() {
+    let mut game = Game::practice(&[FRIEND]);
+    game.wait_for_everybody();
+    game.stand_at(0.0, -26.0);
+    game.tap(KeyCode::KeyE);
+    game.run(0.7);
+    let held = game.online().client().hands().held();
+    assert_eq!(held.map(|held| held.item), Some(SNOWBALL));
+
+    // 40 m away the ball is 4 m lower than its first direction.
+    game.stand_at(0.0, 0.0);
+    game.bots[0].go_to(Vec3::new(0.0, STANDING, 40.0));
+    game.run(1.0);
+    game.set(FpsLook {
+        yaw: 0.0,
+        pitch: 5.0,
+    });
+    game.click(MouseButton::Left);
+    game.frame();
+    game.frame();
+    assert_eq!(game.count::<Snowball>(), 1);
+    assert!(game.online().client().hands().held().is_none());
+    game.run(1.0);
+    assert_eq!(game.count::<Snowball>(), 0);
+    let pushes = game.bots[0].pushes();
+    assert_eq!(pushes.len(), 1, "{:?}", game.cues());
+    assert!((pushes[0].length() - 10.0).abs() < 0.01, "{pushes:?}");
+    assert!(pushes[0].z < -9.0, "{pushes:?}");
+}
+
+#[test]
+fn a_friends_snowball_hits_this_player() {
+    let mut game = Game::practice(&[FRIEND]);
+    game.wait_for_everybody();
+    game.stand_at(0.0, 0.0);
+    game.bots[0].go_to(Vec3::new(0.0, STANDING, 27.0));
+    game.run(1.0);
+    game.bots[0].act(|client, link| client.interact(link, PILE));
+    game.run(1.0);
+    // The ball falls 1.8 m on its way of 27 m.
+    let aim = vector(game.position() + Vec3::Y * 1.8);
+    game.bots[0].act(|client, link| client.use_item(link, aim).expect("a snowball"));
+    game.run(0.1);
+    assert_eq!(game.count::<Snowball>(), 1);
+    game.run(1.0);
+    assert_eq!(game.count::<Snowball>(), 0);
+    let burst = game.cues().iter().find_map(|cue| match cue {
+        CombatCue::Burst { place } => Some(*place),
+        _ => None,
+    });
+    let burst = burst.expect("a burst");
+    let gap = burst.xz().distance(game.position().xz());
+    assert!((0.85..=0.95).contains(&gap), "body and ball: {gap}");
 }

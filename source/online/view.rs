@@ -2,14 +2,13 @@
 //! before a round, looking back at the player's death, or with the others.
 
 use super::Online;
-use super::map::{MapFacts, MapWorld};
+use super::controls::Controls;
+use super::map::{MapFacts, MapWorld, Path};
 use super::others::OtherPlayer;
-use crate::controller::{FpsCamera, FpsLook, FpsSettings};
+use crate::controller::{FpsCamera, FpsLook};
 use crate::net::packet::{ModeState, PlayerId};
 use crate::net::round::Round;
-use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions};
 
 /// `MoveCamera.PlayerDied` `0x136C720`: seconds until the dead watch the others.
 const DEATH_SECONDS: f32 = 4.0;
@@ -128,78 +127,43 @@ impl View {
     }
 }
 
-/// Whether the mouse belonged to the game when this frame began. The click that catches the
-/// pointer is not an attack.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Pointer(pub bool);
-
-pub(super) fn watch_pointer(
-    cursors: Query<&CursorOptions>,
-    settings: Res<FpsSettings>,
-    mut pointer: ResMut<Pointer>,
-) {
-    let caught = cursors
-        .iter()
-        .all(|cursor| cursor.grab_mode != CursorGrabMode::None);
-    pointer.0 = caught && !settings.ui_open;
-}
-
-/// The devices as the spectator's camera reads them.
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct Controls<'w> {
-    keys: Res<'w, ButtonInput<KeyCode>>,
-    mouse: Res<'w, ButtonInput<MouseButton>>,
-    motion: Res<'w, AccumulatedMouseMotion>,
-    settings: Res<'w, FpsSettings>,
-    pointer: Res<'w, Pointer>,
-}
-
+/// What the keys mean to somebody who only watches.
 impl Controls<'_> {
     /// `SpectateToggleFreeCam` `0x1370450`: any key that would move a player.
     fn wants_to_fly(&self) -> bool {
-        let keys = &self.settings.keys;
-        self.pointer.0
-            && [
-                keys.forward,
-                keys.backward,
-                keys.left,
-                keys.right,
-                keys.jump,
-            ]
-            .iter()
-            .any(|key| key.pressed(&self.keys, &self.mouse))
+        let keys = self.keys();
+        [
+            keys.forward,
+            keys.backward,
+            keys.left,
+            keys.right,
+            keys.jump,
+        ]
+        .into_iter()
+        .any(|key| self.held(key))
     }
 
     /// Next (`true`) or last (`false`) player.
     fn wants_somebody_else(&self) -> Option<bool> {
-        let keys = &self.settings.keys;
-        if !self.pointer.0 {
-            None
-        } else if keys.right_click.just_pressed(&self.keys, &self.mouse) {
+        if self.hit(self.keys().right_click) {
             Some(true)
         } else {
-            keys.left_click
-                .just_pressed(&self.keys, &self.mouse)
-                .then_some(false)
+            self.hit(self.keys().left_click).then_some(false)
         }
     }
 
     /// Metres per second.
     fn flight(&self, rotation: Quat) -> Vec3 {
-        let keys = &self.settings.keys;
-        let held = |key: crate::settings::InputBind| key.pressed(&self.keys, &self.mouse);
-        if !self.pointer.0 {
-            return Vec3::ZERO;
-        }
+        let keys = self.keys();
         // The first key of a pair wins.
-        let either = |positive, negative| match (held(positive), held(negative)) {
+        let either = |positive, negative| match (self.held(positive), self.held(negative)) {
             (true, _) => 1.0,
             (false, true) => -1.0,
             (false, false) => 0.0,
         };
         let ahead = rotation * Vec3::NEG_Z * either(keys.forward, keys.backward);
         let aside = rotation * Vec3::X * either(keys.right, keys.left) * FLIGHT_SIDE;
-        let sprint = if held(keys.sprint) {
+        let sprint = if self.held(keys.sprint) {
             FLIGHT_SPRINT
         } else {
             1.0
@@ -252,10 +216,9 @@ pub(super) fn steer(
             if let Some((_, body)) = bodies.iter().find(|(id, _)| Some(id.0) == orbit.player) {
                 orbit.center = body.translation;
             }
-            if controls.pointer.0 {
-                orbit.yaw -= controls.motion.delta.x * ORBIT_SENSITIVITY;
-                orbit.pitch -= controls.motion.delta.y * ORBIT_SENSITIVITY;
-            }
+            let turn = controls.motion() * ORBIT_SENSITIVITY;
+            orbit.yaw -= turn.x;
+            orbit.pitch -= turn.y;
             orbit.advance(seconds, &world);
             None
         }
@@ -326,12 +289,15 @@ impl Orbit {
         let share = (seconds * ORBIT_TURN_SPEED).min(1.0);
         let desired = look_rotation(self.yaw, self.pitch);
         self.rotation = self.rotation.lerp(desired, share);
-        let back = self.rotation * Vec3::Z;
-        let room = world
-            .free_way(self.center, back, ORBIT_DISTANCE, ORBIT_THICKNESS)
-            .map_or(ORBIT_DISTANCE, |way| {
-                (way - ORBIT_MARGIN).clamp(0.0, ORBIT_DISTANCE)
-            });
+        let back = Path {
+            from: self.center,
+            direction: Dir3::new(self.rotation * Vec3::Z).unwrap_or(Dir3::Z),
+            length: ORBIT_DISTANCE,
+            thickness: ORBIT_THICKNESS,
+        };
+        let room = world.obstacle(back).map_or(ORBIT_DISTANCE, |wall| {
+            (wall.distance - ORBIT_MARGIN).clamp(0.0, ORBIT_DISTANCE)
+        });
         let share = (seconds * ORBIT_ZOOM_SPEED).min(1.0);
         self.distance += (room - self.distance) * share;
     }

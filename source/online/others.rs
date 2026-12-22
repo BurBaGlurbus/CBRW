@@ -1,8 +1,8 @@
 //! The bodies of the other players (`OnlinePlayerMovement`). They are moving walls for this
 //! player: they push, and nothing pushes them.
 
-use super::Online;
 use super::map::{BODY_HALF_HEIGHT, BODY_RADIUS};
+use super::{Online, SceneThing};
 use crate::controller::PlayerLayer;
 use crate::net::convert::{rotation, vector};
 use crate::net::packet::PlayerId;
@@ -78,6 +78,7 @@ fn spawn(commands: &mut Commands, id: PlayerId, player: &Player) {
     let mut body = commands.spawn((
         Name::new("Other player"),
         OtherPlayer(id),
+        SceneThing,
         PlayerLayer,
         Transform::from_translation(vector(player.body.position)),
         Visibility::default(),
@@ -96,13 +97,6 @@ fn spawn(commands: &mut Commands, id: PlayerId, player: &Player) {
     ));
     if shape == BodyShape::Nothing {
         body.insert(ColliderDisabled);
-    }
-}
-
-/// The lobby is over.
-pub(super) fn remove_bodies(mut commands: Commands, bodies: Query<Entity, With<OtherPlayer>>) {
-    for entity in &bodies {
-        commands.entity(entity).despawn();
     }
 }
 
