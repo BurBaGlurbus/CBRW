@@ -538,6 +538,7 @@ SCRIPTS = {
     1215: "DodgeballSpawnManager",
     1259: "StageController",
     1287: "StandoffScoreboard",
+    1310: "CrabFightCrabAnimator",
     1317: "DeathFromAboveBlockManager",
     1338: "OnlyShowForGamemode",
 }

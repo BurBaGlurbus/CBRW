@@ -13,7 +13,7 @@ from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 5
+FORMAT = 6
 
 
 def build_catalog(source: Path):

@@ -89,6 +89,7 @@ class MapRules:
         self._collect_usable()
         self._collect_modes()
         self._collect_statue()
+        self._collect_crab()
         self._collect_ground()
         self._collect_zones_of_movement()
         self._collect_touch(self.scene, self.scripts, self.scene.all("GameObject"))
@@ -97,11 +98,7 @@ class MapRules:
 
     def _add_part(self, kind, gpid, scene=None, **data):
         scene = scene or self.scene
-        matrix, _ = scene.world(gpid)
-        rigid = np.eye(4)
-        rigid[:3, :3] = scene.rotation(gpid)
-        rigid[:3, 3] = matrix[:3, 3]
-        bevy = MIRROR @ rigid @ MIRROR
+        bevy = self._pose(scene, gpid)
         number = len(self.parts)
         self._to_part.append(np.linalg.inv(bevy))
         self.parts.append(
@@ -115,6 +112,14 @@ class MapRules:
         if scene is self.scene:
             self._roots[gpid] = number
         return number
+
+    @staticmethod
+    def _pose(scene, gpid):
+        """Place and rotation of an object in Bevy's axes, without its scale."""
+        pose = np.eye(4)
+        pose[:3, :3] = scene.rotation(gpid)
+        pose[:3, 3] = scene.world(gpid)[0][:3, 3]
+        return MIRROR @ pose @ MIRROR
 
     def _add_template(self, kind, pointer, **data):
         """A prefab as a part that is not in the map yet."""
@@ -330,6 +335,44 @@ class MapRules:
             self._add_part("statue", gpid)
             self.statue = place(self.scene.world(head)[0][:3, 3])
 
+    def _collect_crab(self):
+        """`CrabFightCrabManager`: the boss of Crab Fight. It appears during the round, so its
+        body is neither drawn nor solid here. Everything is relative to its own place."""
+        self.crab = None
+        animators = [f for _, _, f in self.scripts.of("CrabFightCrabAnimator")]
+        for (_, _, f), animator in zip(self._shown_scripts("CrabFightCrabManager"), animators):
+            f.pointer()
+            crab = f.pointer()[1]
+            pose = self._pose(self.scene, crab)
+            # Five prefabs and the place where it lands come first.
+            animator.skip(5 * 3 + 3)
+            self.crab = {
+                "position": pose[:3, 3].tolist(),
+                "rotation": mat_quat(pose[:3, :3]),
+                "ring": self._transform_place(animator.pointer()[1]),
+                "bones": list(self._crab_bones(crab, np.linalg.inv(pose))),
+            }
+
+    def _crab_bones(self, crab, to_crab):
+        """The boxes that move with the bones of the crab."""
+        bounces = {gpid: f for _, gpid, f in self.scripts.of("BouncePlayer")}
+        for gpid in self.scene.family(crab):
+            for kind, pid in self.scene.parts_of(gpid):
+                if kind != "BoxCollider":
+                    continue
+                box = self.scene.tree(pid)
+                scale = np.linalg.norm(self.scene.world(gpid)[0][:3, :3], axis=0)
+                pose = to_crab @ self._pose(self.scene, gpid)
+                bounce = bounces.get(gpid)
+                yield {
+                    "name": self.scene.tree(gpid)["m_Name"],
+                    "position": pose[:3, 3].tolist(),
+                    "rotation": mat_quat(pose[:3, :3]),
+                    "middle": place(xyz(box["m_Center"]) * scale),
+                    "size": np.abs(xyz(box["m_Size"]) * scale).tolist(),
+                    "bounce": bounce and self._bounce(bounce, [0.0, 0.0, 0.0]),
+                }
+
     def _collect_ground(self):
         """`ScrollingGroundController`: ground and rails rush past the train, which shakes."""
         self.shakes = False
@@ -362,29 +405,35 @@ class MapRules:
                     yield gpid, fields, part if scene is not self.scene else self.part_of(gpid)
 
         for gpid, f, owner in found("BouncePlayer"):
-            rest, force, factor, lift, damage = f.float(), f.float(), f.float(), f.float(), f.int()
-            direction = f.vector()
-            from_middle, stops_fall, disabled = f.bool(), f.bool(), f.bool()
-            if disabled:
-                continue
             middle = self.to_part(owner) @ MIRROR @ scene.world(gpid)[0][:, 3]
-            bounce = {
-                "rest": rest,
-                "push": force * factor,
-                "lift": lift,
-                "damage": damage,
-                "direction": place(direction),
-                "middle": middle[:3].tolist() if from_middle else None,
-                "stops_fall": stops_fall,
-            }
-            self._traits[(id(scene), gpid)] = {"bounce": bounce}
-            self._add_zones(scene, gpid, owner, {"kind": "bounce", **bounce})
+            bounce = self._bounce(f, middle[:3].tolist())
+            if bounce is not None:
+                self._traits[(id(scene), gpid)] = {"bounce": bounce}
+                self._add_zones(scene, gpid, owner, {"kind": "bounce", **bounce})
         for gpid, f, owner in found("JumpPad"):
             self._add_zones(scene, gpid, owner, {"kind": "jump_pad", "push": f.float()})
         for gpid, _, _ in found("ScrollingGroundCollider"):
             self._traits[(id(scene), gpid)] = {"deadly": True}
         for gpid, _, owner in found("RedLightSafeZone"):
             self._add_zones(scene, gpid, owner, {"kind": "safe"})
+
+    @staticmethod
+    def _bounce(f, middle):
+        """What a `BouncePlayer` does to a player; `middle` is its own place."""
+        rest, force, factor, lift, damage = f.float(), f.float(), f.float(), f.float(), f.int()
+        direction = f.vector()
+        from_middle, stops_fall, disabled = f.bool(), f.bool(), f.bool()
+        if disabled:
+            return None
+        return {
+            "rest": rest,
+            "push": force * factor,
+            "lift": lift,
+            "damage": damage,
+            "direction": place(direction),
+            "middle": middle if from_middle else None,
+            "stops_fall": stops_fall,
+        }
 
     def traits_of(self, scene, gpid):
         """What a solid collider does to a player who touches it."""
@@ -461,6 +510,7 @@ class MapRules:
             "team_colors": getattr(self, "team_colors", []),
             "boulders": self.boulders,
             "statue": self.statue,
+            "crab": self.crab,
             "shakes": self.shakes,
             "overview": self._overview(),
             "signs": signs_of(self.scene, self.scripts, self.is_shown, self.part_of),
