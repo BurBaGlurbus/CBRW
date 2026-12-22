@@ -13,16 +13,24 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{RenderAssetUsages, embedded_asset},
+    camera::visibility::NoFrustumCulling,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     input::mouse::MouseWheel,
+    light::{NotShadowCaster, NotShadowReceiver},
     mesh::PrimitiveTopology,
+    pbr::{MaterialPipeline, MaterialPipelineKey},
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
     render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
+        render_resource::{
+            AsBindGroup, CompareFunction, Extent3d, Face, RenderPipelineDescriptor,
+            SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureViewDescriptor,
+            TextureViewDimension,
+        },
         view::screenshot::{Screenshot, save_to_disk},
     },
+    shader::ShaderRef,
     window::{CursorGrabMode, CursorOptions},
 };
 use fps_controller::{
@@ -95,6 +103,108 @@ pub struct PauseMenuState {
 struct MapEntity;
 
 #[derive(Component)]
+struct MapUnderwaterOverlay;
+
+#[derive(Component)]
+struct MapAmbientParticle {
+    kind: u8, // 0=wind, 1=snow, 2=dust, 3=smoke, 4=fire
+    origin: Vec3,
+    half_box: Vec3,
+    vel: Vec3,
+    phase: f32,
+}
+
+#[derive(Resource, Default)]
+struct SkyboxCubeCache {
+    handle: Option<Handle<Image>>,
+}
+
+#[derive(Resource, Default)]
+struct MapBaseFog {
+    fog: Option<DistanceFog>,
+    was_underwater: bool,
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+struct CrabSkyboxMaterial {
+    #[texture(0, dimension = "cube")]
+    #[sampler(1)]
+    cube_tex: Handle<Image>,
+    #[uniform(2)]
+    tint_exposure: Vec4,
+    #[uniform(3)]
+    fog_color_int: Vec4,
+    #[uniform(4)]
+    params: Vec4,
+    #[uniform(5)]
+    extra: Vec4,
+}
+
+impl Material for CrabSkyboxMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://CBRW/map/skybox.wesl".into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        "embedded://CBRW/map/skybox.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Opaque
+    }
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = Some(Face::Front);
+        if let Some(ds) = descriptor.depth_stencil.as_mut() {
+            ds.depth_write_enabled = Some(false);
+            ds.depth_compare = Some(CompareFunction::GreaterEqual);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+struct CrabLiquidMaterial {
+    #[uniform(0)]
+    deep_kind: Vec4,
+    #[uniform(1)]
+    shallow_mode: Vec4,
+    #[uniform(2)]
+    far_density: Vec4,
+    #[uniform(3)]
+    foam_start: Vec4,
+    #[uniform(4)]
+    fog_color_end: Vec4,
+    #[uniform(5)]
+    sun_dir: Vec4,
+    alpha_blend: bool,
+}
+
+impl Material for CrabLiquidMaterial {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://CBRW/map/liquid.wesl".into()
+    }
+    fn alpha_mode(&self) -> AlphaMode {
+        if self.alpha_blend {
+            AlphaMode::Blend
+        } else {
+            AlphaMode::Opaque
+        }
+    }
+    fn specialize(
+        _pipeline: &MaterialPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _key: MaterialPipelineKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+#[derive(Component)]
 struct MapPickerRoot;
 
 #[derive(Component)]
@@ -125,8 +235,20 @@ enum PauseAction {
 
 #[derive(Deserialize)]
 struct MapBatch {
+    #[serde(default)]
+    shader_kind: String,
     color: [f32; 4],
     glow: [f32; 3],
+    #[serde(default)]
+    deep_color: Option<[f32; 3]>,
+    #[serde(default)]
+    shallow_color: Option<[f32; 3]>,
+    #[serde(default)]
+    far_color: Option<[f32; 3]>,
+    #[serde(default)]
+    foam_color: Option<[f32; 3]>,
+    #[serde(default = "default_true")]
+    cast_shadows: bool,
     count: usize,
     gloss: f32,
     metallic: f32,
@@ -134,6 +256,10 @@ struct MapBatch {
     alpha_mode: String,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -190,6 +316,47 @@ struct MapFog {
     end: f32,
 }
 
+#[derive(Deserialize, Clone)]
+struct MapSkybox {
+    tint: [f32; 3],
+    exposure: f32,
+    rotation: f32,
+    rotation_speed: f32,
+    fog_intensity: f32,
+    fog_height: f32,
+    fog_smoothness: f32,
+    fog_fill: f32,
+}
+
+impl Default for MapSkybox {
+    fn default() -> Self {
+        Self {
+            tint: [0.378, 0.529, 0.594],
+            exposure: 1.0,
+            rotation: 0.0,
+            rotation_speed: 0.2,
+            fog_intensity: 0.0,
+            fog_height: 0.492,
+            fog_smoothness: 0.236,
+            fog_fill: 0.0,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone)]
+#[allow(dead_code)]
+struct MapParticleSpec {
+    kind: String,
+    pos: [f32; 3],
+    box_size: [f32; 3],
+    rate: f32,
+    lifetime: f32,
+    speed: f32,
+    size: f32,
+    gravity: f32,
+    color: [f32; 4],
+}
+
 #[derive(Deserialize)]
 #[allow(dead_code)]
 struct MapScene {
@@ -202,8 +369,12 @@ struct MapScene {
     ambient_intensity: f32,
     sky: [f32; 3],
     #[serde(default)]
+    skybox: MapSkybox,
+    #[serde(default)]
     fog: Option<MapFog>,
     lights: Vec<MapLight>,
+    #[serde(default)]
+    particles: Vec<MapParticleSpec>,
     batches: Vec<MapBatch>,
     colliders: Vec<MapCollider>,
 }
@@ -295,28 +466,38 @@ pub fn install(app: &mut App) -> io::Result<()> {
         }
     }
 
-    app.insert_resource(MapCatalog { entries })
-        .insert_resource(initial)
-        .init_resource::<MapPickerState>()
-        .init_resource::<PauseMenuState>()
-        .add_systems(OnEnter(AppMode::Map), spawn_active_map)
-        .add_systems(OnExit(AppMode::Map), despawn_map)
-        .add_systems(OnEnter(AppMode::Dorm), spawn_explorer_hud)
-        .add_systems(OnExit(AppMode::Dorm), despawn_hud)
-        .add_systems(
-            Update,
-            (
-                sync_ui_open_flag,
-                handle_ingame_hotkeys,
-                reload_map_if_requested.run_if(in_state(AppMode::Map)),
-                update_explorer_hud,
-                handle_picker_scroll,
-                handle_picker_clicks,
-                rebuild_picker_ui,
-                handle_pause_clicks,
-                rebuild_pause_ui,
-            ),
-        );
+    embedded_asset!(app, "source", "skybox.wesl");
+    embedded_asset!(app, "source", "liquid.wesl");
+    app.add_plugins((
+        MaterialPlugin::<CrabSkyboxMaterial>::default(),
+        MaterialPlugin::<CrabLiquidMaterial>::default(),
+    ))
+    .insert_resource(MapCatalog { entries })
+    .insert_resource(initial)
+    .init_resource::<MapPickerState>()
+    .init_resource::<PauseMenuState>()
+    .init_resource::<SkyboxCubeCache>()
+    .init_resource::<MapBaseFog>()
+    .add_systems(OnEnter(AppMode::Map), spawn_active_map)
+    .add_systems(OnExit(AppMode::Map), despawn_map)
+    .add_systems(OnEnter(AppMode::Dorm), spawn_explorer_hud)
+    .add_systems(OnExit(AppMode::Dorm), despawn_hud)
+    .add_systems(
+        Update,
+        (
+            sync_ui_open_flag,
+            handle_ingame_hotkeys,
+            reload_map_if_requested.run_if(in_state(AppMode::Map)),
+            tick_map_ambient_particles.run_if(in_state(AppMode::Map)),
+            tick_underwater_effect.run_if(in_state(AppMode::Map)),
+            update_explorer_hud,
+            handle_picker_scroll,
+            handle_picker_clicks,
+            rebuild_picker_ui,
+            handle_pause_clicks,
+            rebuild_pause_ui,
+        ),
+    );
 
     if std::env::args_os().any(|s| s == "--map-preview") {
         app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
@@ -457,6 +638,7 @@ fn handle_ingame_hotkeys(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reload_map_if_requested(
     mut commands: Commands,
     mut active_map: ResMut<ActiveMap>,
@@ -464,7 +646,11 @@ fn reload_map_if_requested(
     entities: Query<Entity, With<MapEntity>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut sky_mats: ResMut<Assets<CrabSkyboxMaterial>>,
+    mut liq_mats: ResMut<Assets<CrabLiquidMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut sky_cache: ResMut<SkyboxCubeCache>,
+    mut base_fog: ResMut<MapBaseFog>,
 ) {
     if !active_map.reload {
         return;
@@ -479,17 +665,26 @@ fn reload_map_if_requested(
         &settings,
         &mut meshes,
         &mut mats,
+        &mut sky_mats,
+        &mut liq_mats,
         &mut images,
+        &mut sky_cache,
+        &mut base_fog,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_active_map(
     mut commands: Commands,
     mut active_map: ResMut<ActiveMap>,
     settings: Res<FpsSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut sky_mats: ResMut<Assets<CrabSkyboxMaterial>>,
+    mut liq_mats: ResMut<Assets<CrabLiquidMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut sky_cache: ResMut<SkyboxCubeCache>,
+    mut base_fog: ResMut<MapBaseFog>,
 ) {
     active_map.reload = false;
     load_map_into_world(
@@ -498,7 +693,11 @@ fn spawn_active_map(
         &settings,
         &mut meshes,
         &mut mats,
+        &mut sky_mats,
+        &mut liq_mats,
         &mut images,
+        &mut sky_cache,
+        &mut base_fog,
     );
     spawn_explorer_hud(commands);
 }
@@ -622,13 +821,155 @@ fn load_map_texture(
     Some(handle)
 }
 
+fn load_skybox_cube(
+    cache: &mut SkyboxCubeCache,
+    images: &mut Assets<Image>,
+) -> Option<Handle<Image>> {
+    if let Some(h) = &cache.handle {
+        return Some(h.clone());
+    }
+    let root = maps_dir();
+    let meta: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(root.join("skybox_polyverse.json")).ok()?).ok()?;
+    let size = meta.get("size")?.as_u64()? as u32;
+    let bytes = fs::read(root.join("skybox_polyverse.rgba")).ok()?;
+    if bytes.len() < (size * size * 4 * 6) as usize {
+        return None;
+    }
+    let mut img = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    img.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        ..ImageSamplerDescriptor::linear()
+    });
+    let h = images.add(img);
+    cache.handle = Some(h.clone());
+    Some(h)
+}
+
+/// Draw crisp Crab Game digital scoreboard digits (`00:00` cyan top + `02:00` white main) for `RoundTimer` screens.
+fn build_round_timer_texture(images: &mut Assets<Image>) -> Handle<Image> {
+    let (w, h) = (512usize, 256usize);
+    let mut buf = vec![0u8; w * h * 4];
+    for p in buf.chunks_exact_mut(4) {
+        p[0] = 22;
+        p[1] = 26;
+        p[2] = 32;
+        p[3] = 255;
+    }
+    let mut fill_rect = |x0: usize, y0: usize, rw: usize, rh: usize, rgb: [u8; 3]| {
+        for y in y0..(y0 + rh).min(h) {
+            for x in x0..(x0 + rw).min(w) {
+                let i = (y * w + x) * 4;
+                buf[i] = rgb[0];
+                buf[i + 1] = rgb[1];
+                buf[i + 2] = rgb[2];
+            }
+        }
+    };
+    let mut draw_digit =
+        |ch: char, ox: usize, oy: usize, dw: usize, dh: usize, t: usize, rgb: [u8; 3]| {
+            if ch == ':' {
+                fill_rect(ox + dw / 3, oy + dh / 4, t, t, rgb);
+                fill_rect(ox + dw / 3, oy + (dh * 3) / 4 - t, t, t, rgb);
+                return;
+            }
+            // 7-segment bitmask: top, tr, br, bot, bl, tl, mid
+            let mask: u8 = match ch {
+                '0' => 0b0111111,
+                '1' => 0b0000110,
+                '2' => 0b1011011,
+                '5' => 0b1101101,
+                _ => 0b0111111,
+            };
+            let half = dh / 2;
+            if mask & 1 != 0 {
+                fill_rect(ox + t, oy, dw - 2 * t, t, rgb);
+            }
+            if mask & 2 != 0 {
+                fill_rect(ox + dw - t, oy + t, t, half - t, rgb);
+            }
+            if mask & 4 != 0 {
+                fill_rect(ox + dw - t, oy + half, t, half - t, rgb);
+            }
+            if mask & 8 != 0 {
+                fill_rect(ox + t, oy + dh - t, dw - 2 * t, t, rgb);
+            }
+            if mask & 16 != 0 {
+                fill_rect(ox, oy + half, t, half - t, rgb);
+            }
+            if mask & 32 != 0 {
+                fill_rect(ox, oy + t, t, half - t, rgb);
+            }
+            if mask & 64 != 0 {
+                fill_rect(ox + t, oy + half - t / 2, dw - 2 * t, t, rgb);
+            }
+        };
+    // Cyan sub-timer `00:00` centered near top
+    let cyan = [60, 200, 255];
+    for (idx, ch) in "00:00".chars().enumerate() {
+        draw_digit(ch, 176 + idx * 34, 42, 24, 38, 4, cyan);
+    }
+    // Bold white main timer `02:00` centered below
+    let white = [245, 250, 255];
+    for (idx, ch) in "02:00".chars().enumerate() {
+        draw_digit(ch, 86 + idx * 72, 104, 52, 96, 9, white);
+    }
+    let img = Image::new(
+        Extent3d {
+            width: w as u32,
+            height: h as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        buf,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    images.add(img)
+}
+
+fn cli_preview_cam() -> Option<(Vec3, f32, f32)> {
+    let mut args = std::env::args();
+    while let Some(a) = args.next() {
+        if a == "--cam" {
+            let s = args.next()?;
+            let nums: Vec<f32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            if nums.len() >= 5 {
+                return Some((Vec3::new(nums[0], nums[1], nums[2]), nums[3], nums[4]));
+            }
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
 fn load_map_into_world(
     commands: &mut Commands,
     active_map: &mut ActiveMap,
     settings: &FpsSettings,
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
+    sky_mats: &mut Assets<CrabSkyboxMaterial>,
+    liq_mats: &mut Assets<CrabLiquidMaterial>,
     images: &mut Assets<Image>,
+    sky_cache: &mut SkyboxCubeCache,
+    base_fog: &mut MapBaseFog,
 ) {
     let dest = ensure_map_imported(active_map.id).expect("Failed to import map");
     let scene: MapScene =
@@ -650,8 +991,35 @@ fn load_map_into_world(
 
     let tex_root = maps_dir().join("textures");
     let mut tex_cache = HashMap::new();
+    let mut screen_tex: Option<Handle<Image>> = None;
 
-    // 1. Render meshes
+    let sun_dir = scene
+        .lights
+        .iter()
+        .find(|l| l.kind == 1)
+        .map(|l| Vec3::from_array(l.dir).normalize_or(Vec3::new(-0.3, -0.8, -0.5)))
+        .unwrap_or(Vec3::new(-0.3, -0.8, -0.5));
+    let (fog_mode_f, fog_density, fog_start, fog_end, fog_lin) = if let Some(fog) = &scene.fog {
+        let lin = Color::srgb(fog.color[0], fog.color[1], fog.color[2]).to_linear();
+        (
+            fog.mode as f32,
+            fog.density.clamp(0.0002, 0.08),
+            fog.start.max(0.0),
+            fog.end.max(fog.start + 10.0),
+            Vec3::new(lin.red, lin.green, lin.blue),
+        )
+    } else {
+        let lin = Color::srgb(scene.sky[0], scene.sky[1], scene.sky[2]).to_linear();
+        (
+            0.0,
+            0.0,
+            0.0,
+            300.0,
+            Vec3::new(lin.red, lin.green, lin.blue),
+        )
+    };
+
+    // 1. Render meshes (Standard PBR + Stylized Liquid shader + Digital RoundTimer screens)
     for b in &scene.batches {
         if b.count == 0 {
             continue;
@@ -672,6 +1040,67 @@ fn load_map_into_world(
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+
+        if matches!(
+            b.shader_kind.as_str(),
+            "water" | "underwater" | "lava" | "milk"
+        ) {
+            let kind_f = match b.shader_kind.as_str() {
+                "water" => 0.0,
+                "underwater" => 1.0,
+                "lava" => 2.0,
+                _ => 3.0,
+            };
+            let to_lin = |c: [f32; 3]| {
+                let l = Color::srgb(
+                    c[0].clamp(0.0, 1.0),
+                    c[1].clamp(0.0, 1.0),
+                    c[2].clamp(0.0, 1.0),
+                )
+                .to_linear();
+                Vec3::new(l.red, l.green, l.blue)
+            };
+            let deep = to_lin(b.deep_color.unwrap_or([b.color[0], b.color[1], b.color[2]]));
+            let shallow = to_lin(
+                b.shallow_color
+                    .unwrap_or([b.color[0], b.color[1], b.color[2]]),
+            );
+            let far = to_lin(b.far_color.unwrap_or([b.color[0], b.color[1], b.color[2]]));
+            let foam = to_lin(b.foam_color.unwrap_or([1.0, 1.0, 1.0]));
+            let mat = liq_mats.add(CrabLiquidMaterial {
+                deep_kind: Vec4::new(deep.x, deep.y, deep.z, kind_f),
+                shallow_mode: Vec4::new(shallow.x, shallow.y, shallow.z, fog_mode_f),
+                far_density: Vec4::new(far.x, far.y, far.z, fog_density),
+                foam_start: Vec4::new(foam.x, foam.y, foam.z, fog_start),
+                fog_color_end: Vec4::new(fog_lin.x, fog_lin.y, fog_lin.z, fog_end),
+                sun_dir: Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, 0.0),
+                alpha_blend: matches!(b.shader_kind.as_str(), "water" | "underwater"),
+            });
+            commands.spawn((
+                MapEntity,
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(mat),
+                NotShadowCaster,
+                NotShadowReceiver,
+            ));
+            continue;
+        }
+
+        if b.shader_kind == "screen" {
+            let st = screen_tex
+                .get_or_insert_with(|| build_round_timer_texture(images))
+                .clone();
+            let mat = mats.add(StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(st.clone()),
+                emissive: LinearRgba::rgb(0.65, 0.72, 0.80),
+                emissive_texture: Some(st),
+                perceptual_roughness: 0.9,
+                ..default()
+            });
+            commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+            continue;
+        }
 
         let base_color_texture = b.texture.as_ref().and_then(|(id, w, h)| {
             load_map_texture(&tex_root, id, *w, *h, false, &mut tex_cache, images)
@@ -697,16 +1126,19 @@ fn load_map_into_world(
             metallic: b.metallic.clamp(0.0, 1.0),
             emissive: LinearRgba::new(er, eg, eb, 1.0),
             alpha_mode,
-            double_sided: alpha_mode != AlphaMode::Opaque,
-            cull_mode: if alpha_mode != AlphaMode::Opaque {
+            double_sided: alpha_mode != AlphaMode::Opaque || b.shader_kind == "grass",
+            cull_mode: if alpha_mode != AlphaMode::Opaque || b.shader_kind == "grass" {
                 None
             } else {
-                Some(bevy::render::render_resource::Face::Back)
+                Some(Face::Back)
             },
             ..default()
         });
         let _ = b.bump;
-        commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+        let mut ent = commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+        if !b.cast_shadows {
+            ent.insert(NotShadowCaster);
+        }
     }
 
     // 2. Physics colliders
@@ -784,11 +1216,12 @@ fn load_map_into_world(
         }
     }
 
-    // 3. Per-map Lighting, Sky & Atmospheric Fog (calibrated to Unity RenderSettings vs Bevy EV100)
+    // 3. Per-map Lighting calibrated to Unity Gamma Color Space (`m_ActiveColorSpace = 0`) vs Bevy EV100
+    // Unity Gamma (`ambient=0.8*0.94=0.75`, `sun=0.5`) yields a ~2.06x linear sun/ambient ratio so shadows stay bright and warm.
     let [ar, ag, ab] = scene.ambient;
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(ar, ag, ab),
-        brightness: (scene.ambient_intensity * 1080.0).clamp(220.0, 1500.0),
+        brightness: (scene.ambient_intensity * 1550.0).clamp(320.0, 2200.0),
         ..default()
     });
     let mut has_dir = false;
@@ -801,7 +1234,7 @@ fn load_map_into_world(
                 MapEntity,
                 DirectionalLight {
                     color: Color::srgb(cr, cg, cb),
-                    illuminance: (l.intensity * 8_200.0).clamp(800.0, 15_000.0),
+                    illuminance: (l.intensity * 7_400.0).clamp(700.0, 13_000.0),
                     shadow_maps_enabled: l.shadows,
                     ..default()
                 },
@@ -850,7 +1283,7 @@ fn load_map_into_world(
         commands.spawn((
             MapEntity,
             DirectionalLight {
-                illuminance: 4_100.0,
+                illuminance: 3_100.0,
                 shadow_maps_enabled: true,
                 ..default()
             },
@@ -858,7 +1291,172 @@ fn load_map_into_world(
         ));
     }
 
-    // 4. Player + FPS Camera with ManagedGraphicsCamera + per-map DistanceFog
+    // 3b. Official Crab Game 3D Skybox Dome (`Polyverse Skies - Blue Sky` cubemap + rotating clouds + BOXOPHOBIC horizon fog)
+    if let Some(cube_tex) = load_skybox_cube(sky_cache, images) {
+        let sb = &scene.skybox;
+        // Unity Gamma `2.0 * _TintColor` converted into linear multiplier for Bevy HDR skybox
+        let tint_lin = Vec3::new(
+            (2.0 * sb.tint[0]).max(0.0).powf(2.2),
+            (2.0 * sb.tint[1]).max(0.0).powf(2.2),
+            (2.0 * sb.tint[2]).max(0.0).powf(2.2),
+        );
+        let sky_mat = sky_mats.add(CrabSkyboxMaterial {
+            cube_tex,
+            tint_exposure: Vec4::new(tint_lin.x, tint_lin.y, tint_lin.z, sb.exposure),
+            fog_color_int: Vec4::new(fog_lin.x, fog_lin.y, fog_lin.z, sb.fog_intensity),
+            params: Vec4::new(
+                sb.rotation.to_radians(),
+                sb.rotation_speed,
+                sb.fog_height,
+                sb.fog_smoothness,
+            ),
+            extra: Vec4::new(sb.fog_fill, 0.0, 0.0, 0.0),
+        });
+        let dome = meshes.add(Sphere::new(1.0).mesh().ico(4).unwrap());
+        commands.spawn((
+            MapEntity,
+            Mesh3d(dome),
+            MeshMaterial3d(sky_mat),
+            Transform::IDENTITY,
+            NotShadowCaster,
+            NotShadowReceiver,
+            NoFrustumCulling,
+        ));
+    }
+
+    // 3c. Per-map Ambient & Environmental Particles (`WindParticles`, `Snow`, `Dust`, `SmokeParticles`, `Fire`)
+    if !scene.particles.is_empty() {
+        let circle_tex = fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/loading/ui/Circle.png"),
+        )
+        .ok()
+        .and_then(|bytes| {
+            Image::from_buffer(
+                &bytes,
+                bevy::image::ImageType::Extension("png"),
+                bevy::image::CompressedImageFormats::NONE,
+                true,
+                ImageSampler::Default,
+                RenderAssetUsages::RENDER_WORLD,
+            )
+            .ok()
+        })
+        .map(|img| images.add(img));
+        let streak_mesh = meshes.add(Rectangle::new(3.6, 0.14));
+        let quad_mesh = meshes.add(Rectangle::new(1.0, 1.0));
+        for spec in &scene.particles {
+            let kind: u8 = match spec.kind.as_str() {
+                "wind" => 0,
+                "snow" => 1,
+                "dust" => 2,
+                "smoke" => 3,
+                "fire" => 4,
+                _ => continue,
+            };
+            let count = match kind {
+                0 => 28,
+                1 => 90,
+                2 => 65,
+                3 => 36,
+                _ => 24,
+            };
+            let [pr, pg, pb, pa] = spec.color;
+            let mat = mats.add(StandardMaterial {
+                base_color: Color::srgba(
+                    pr,
+                    pg,
+                    pb,
+                    match kind {
+                        0 => 0.85,
+                        1 => 0.90,
+                        2 => 0.72,
+                        3 => 0.35,
+                        _ => (pa * 0.92).max(0.75),
+                    },
+                ),
+                base_color_texture: if kind == 0 { None } else { circle_tex.clone() },
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                cull_mode: None,
+                ..default()
+            });
+            let origin = Vec3::from_array(spec.pos);
+            let half_box = Vec3::new(
+                (spec.box_size[0] * 0.5).clamp(12.0, 95.0),
+                (spec.box_size[1] * 0.5).clamp(10.0, 55.0),
+                (spec.box_size[2] * 0.5).clamp(12.0, 95.0),
+            );
+            let mesh_h = if kind == 0 {
+                streak_mesh.clone()
+            } else {
+                quad_mesh.clone()
+            };
+            for _ in 0..count {
+                let off = Vec3::new(
+                    (fastrand::f32() * 2.0 - 1.0) * half_box.x,
+                    (fastrand::f32() * 2.0 - 1.0) * half_box.y,
+                    (fastrand::f32() * 2.0 - 1.0) * half_box.z,
+                );
+                let vel = match kind {
+                    0 => Vec3::new(
+                        26.0 + fastrand::f32() * 16.0,
+                        0.0,
+                        6.0 + fastrand::f32() * 6.0,
+                    ),
+                    1 => Vec3::new(
+                        (fastrand::f32() - 0.5) * 1.6,
+                        -(3.2 + fastrand::f32() * 2.4),
+                        (fastrand::f32() - 0.5) * 1.6,
+                    ),
+                    2 => Vec3::new(
+                        16.0 + fastrand::f32() * 12.0,
+                        (fastrand::f32() - 0.5) * 2.0,
+                        5.0 + fastrand::f32() * 5.0,
+                    ),
+                    3 => Vec3::new(
+                        (fastrand::f32() - 0.5) * 3.0,
+                        3.5 + fastrand::f32() * 3.5,
+                        (fastrand::f32() - 0.5) * 3.0,
+                    ),
+                    _ => Vec3::new(
+                        (fastrand::f32() - 0.5) * 0.9,
+                        2.5 + fastrand::f32() * 2.5,
+                        (fastrand::f32() - 0.5) * 0.9,
+                    ),
+                };
+                let scale = match kind {
+                    0 => Vec3::new(
+                        0.7 + fastrand::f32() * 1.1,
+                        0.7 + fastrand::f32() * 0.7,
+                        1.0,
+                    ),
+                    1 => Vec3::splat(
+                        (spec.size * 0.45).clamp(0.14, 0.38) * (0.7 + fastrand::f32() * 0.6),
+                    ),
+                    2 => Vec3::splat((spec.size * 0.32).clamp(0.12, 0.35)),
+                    3 => Vec3::splat((spec.size * 1.8).clamp(0.8, 2.6)),
+                    _ => Vec3::splat((spec.size * 1.6).clamp(0.14, 0.42)),
+                };
+                commands.spawn((
+                    MapEntity,
+                    MapAmbientParticle {
+                        kind,
+                        origin,
+                        half_box,
+                        vel,
+                        phase: fastrand::f32() * std::f32::consts::TAU,
+                    },
+                    Mesh3d(mesh_h.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    NotShadowCaster,
+                    NotShadowReceiver,
+                    Transform::from_translation(origin + off).with_scale(scale),
+                ));
+            }
+        }
+    }
+
+    // 4. Player + FPS Camera with ManagedGraphicsCamera + per-map DistanceFog + Underwater Overlay
     let [sr, sg, sb] = scene.sky;
     let player = commands
         .spawn((
@@ -866,6 +1464,14 @@ fn load_map_into_world(
             player_bundle(FpsTuning::default(), active_map.spawn),
         ))
         .id();
+    let preview_override = cli_preview_cam();
+    let cam_tf = if let Some((p, yaw, pitch)) = preview_override {
+        Transform::from_translation(p).with_rotation(
+            Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(pitch.to_radians()),
+        )
+    } else {
+        Transform::from_translation(active_map.spawn)
+    };
     let mut cam = commands.spawn((
         MapEntity,
         Camera3d::default(),
@@ -880,16 +1486,18 @@ fn load_map_into_world(
             far: 1500.0,
             ..default()
         }),
-        Transform::from_translation(active_map.spawn),
-        FpsCamera::new(player),
+        cam_tf,
         ManagedGraphicsCamera {
-            bloom_intensity: 0.14,
+            bloom_intensity: 0.16,
             apply_fov: true,
             allow_ao: true,
         },
         Msaa::Off,
     ));
-    if let Some(fog) = &scene.fog {
+    if preview_override.is_none() {
+        cam.insert(FpsCamera::new(player));
+    }
+    let map_fog = scene.fog.as_ref().map(|fog| {
         let [fr, fg, fb] = fog.color;
         let falloff = match fog.mode {
             1 => FogFalloff::Linear {
@@ -903,11 +1511,109 @@ fn load_map_into_world(
                 density: fog.density.clamp(0.0002, 0.08),
             },
         };
-        cam.insert(DistanceFog {
+        DistanceFog {
             color: Color::srgb(fr, fg, fb),
             falloff,
             ..default()
-        });
+        }
+    });
+    if let Some(df) = &map_fog {
+        cam.insert(df.clone());
+    }
+    base_fog.fog = map_fog;
+    base_fog.was_underwater = false;
+
+    // Subtle full-screen underwater turquoise tint (hidden until submerged)
+    commands.spawn((
+        MapEntity,
+        MapUnderwaterOverlay,
+        Pickable::IGNORE,
+        Visibility::Hidden,
+        GlobalZIndex(2),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.04, 0.42, 0.65, 0.34)),
+    ));
+}
+
+fn tick_map_ambient_particles(
+    time: Res<Time>,
+    cam_q: Query<&GlobalTransform, With<Camera3d>>,
+    mut particles: Query<(&MapAmbientParticle, &mut Transform)>,
+) {
+    let dt = time.delta_secs().clamp(0.0, 0.05);
+    let t = time.elapsed_secs();
+    let cam_rot = cam_q
+        .iter()
+        .next()
+        .map(|g| g.to_scale_rotation_translation().1)
+        .unwrap_or(Quat::IDENTITY);
+    for (p, mut tf) in &mut particles {
+        tf.translation += p.vel * dt;
+        if p.kind == 1 {
+            tf.translation.x += (t * 1.4 + p.phase).sin() * 0.45 * dt;
+        }
+        let d = tf.translation - p.origin;
+        if d.x > p.half_box.x {
+            tf.translation.x -= p.half_box.x * 2.0;
+        } else if d.x < -p.half_box.x {
+            tf.translation.x += p.half_box.x * 2.0;
+        }
+        if d.y > p.half_box.y {
+            tf.translation.y -= p.half_box.y * 2.0;
+        } else if d.y < -p.half_box.y {
+            tf.translation.y += p.half_box.y * 2.0;
+        }
+        if d.z > p.half_box.z {
+            tf.translation.z -= p.half_box.z * 2.0;
+        } else if d.z < -p.half_box.z {
+            tf.translation.z += p.half_box.z * 2.0;
+        }
+        if p.kind == 0 {
+            // Wind streak aligned horizontally along velocity and pitched to face camera softly
+            let dir = p.vel.normalize_or(Vec3::X);
+            tf.rotation = Quat::from_rotation_arc(Vec3::X, dir);
+        } else {
+            tf.rotation = cam_rot;
+        }
+    }
+}
+
+fn tick_underwater_effect(
+    mut commands: Commands,
+    mut base_fog: ResMut<MapBaseFog>,
+    player: Query<&FpsController>,
+    cams: Query<Entity, With<Camera3d>>,
+    mut overlay: Query<&mut Visibility, With<MapUnderwaterOverlay>>,
+) {
+    let underwater = player.iter().next().is_some_and(|c| c.underwater);
+    if underwater == base_fog.was_underwater {
+        return;
+    }
+    base_fog.was_underwater = underwater;
+    for mut v in &mut overlay {
+        *v = if underwater {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+    for cam_e in &cams {
+        if underwater {
+            commands.entity(cam_e).insert(DistanceFog {
+                color: Color::srgb(0.04, 0.45, 0.72),
+                falloff: FogFalloff::Exponential { density: 0.055 },
+                ..default()
+            });
+        } else if let Some(ref df) = base_fog.fog {
+            commands.entity(cam_e).insert(df.clone());
+        } else {
+            commands.entity(cam_e).remove::<DistanceFog>();
+        }
     }
 }
 
@@ -1466,6 +2172,18 @@ fn rebuild_pause_ui(
         });
 }
 
+fn cli_preview_out(id: u32) -> String {
+    let mut args = std::env::args();
+    while let Some(a) = args.next() {
+        if a == "--out" {
+            if let Some(p) = args.next() {
+                return p;
+            }
+        }
+    }
+    format!("target/map-{id}.png")
+}
+
 fn map_preview(
     mut stage: Local<u8>,
     mut timer: Local<f32>,
@@ -1475,7 +2193,7 @@ fn map_preview(
     mut exit: MessageWriter<AppExit>,
 ) {
     *timer += time.delta_secs();
-    let out = format!("target/map-{}.png", active_map.id);
+    let out = cli_preview_out(active_map.id);
     match *stage {
         0 if *timer >= 2.5 => {
             let _ = fs::remove_file(&out);

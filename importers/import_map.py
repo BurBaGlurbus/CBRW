@@ -133,7 +133,44 @@ class BankLoader:
         return ekey, self._objs[ekey].get(path_id)
 
 
+def ensure_polyverse_cubemap(source: Path, maps_root: Path):
+    """Export Crab Game's sharedassets0.assets#602 ('Polyverse Skies - Blue Sky') 6-face cubemap
+    once as 512x512x6 RGBA (`+X, -X, +Y, -Y, +Z, -Z`, raw top-down GPU layout)."""
+    out_rgba = maps_root / "skybox_polyverse.rgba"
+    out_meta = maps_root / "skybox_polyverse.json"
+    if out_rgba.exists() and out_meta.exists():
+        return
+    maps_root.mkdir(parents=True, exist_ok=True)
+    env = UnityPy.load(str(source / "sharedassets0.assets"))
+    cm = next((o for o in env.objects if o.path_id == 602), None)
+    if cm is None:
+        return
+    tt = cm.read_typetree()
+    w, h = int(tt["m_Width"]), int(tt["m_Height"])
+    sd = tt["m_StreamData"]
+    ress = source / sd["path"]
+    if not ress.exists():
+        return
+    with open(ress, "rb") as f:
+        f.seek(int(sd["offset"]))
+        raw = f.read(int(sd["size"]))
+    face_bytes = w * h * 3
+    if len(raw) < face_bytes * 6:
+        return
+    size = 512
+    chunks = []
+    for i in range(6):
+        arr = np.frombuffer(raw[i * face_bytes : (i + 1) * face_bytes], dtype=np.uint8).reshape((h, w, 3))
+        im = Image.fromarray(arr, mode="RGB").resize((size, size), Image.Resampling.BILINEAR).convert("RGBA")
+        chunks.append(im.tobytes())
+    tmp = out_rgba.with_suffix(".tmp")
+    tmp.write_bytes(b"".join(chunks))
+    tmp.replace(out_rgba)
+    out_meta.write_text(json.dumps({"size": size, "faces": 6}))
+
+
 def import_level(source: Path, level_id: int, maps_root: Path):
+    ensure_polyverse_cubemap(source, maps_root)
     dest = maps_root / f"level{level_id}"
     tex_root = maps_root / "textures"
     dest.mkdir(parents=True, exist_ok=True)
@@ -214,36 +251,65 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         if obj is None or obj.type.name != "Material":
             return dict(
                 name="Default",
+                shader_kind="standard",
                 color=[0.8, 0.8, 0.8, 1.0],
                 glow=[0.0, 0.0, 0.0],
+                deep_color=None,
+                shallow_color=None,
+                far_color=None,
+                foam_color=None,
                 gloss=0.0,
                 metallic=0.0,
                 bump=1.0,
                 alpha_mode="opaque",
                 texture=None,
                 normal=None,
-            ), [1.0, 1.0]
+            ), [1.0, 1.0], [0.0, 0.0]
         tt = obj.read_typetree()
         keywords = set(tt.get("m_ShaderKeywords", "").split())
         settings = tt["m_SavedProperties"]
         colors = dict(settings["m_Colors"])
         floats = dict(settings["m_Floats"])
         tex_envs = dict(settings["m_TexEnvs"])
+        mat_name_low = (obj.peek_name() or "").lower()
+        shader_kind = "standard"
+        deep_color = None
+        shallow_color = None
+        far_color = None
+        foam_color = None
+
         if "_Color" in colors:
             c = colors["_Color"]
             color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
+            if mat_name_low == "screenmaterial":
+                shader_kind = "screen"
         elif "_DeepColor" in colors:
-            # Stylized Water / Lava shader (`Lava`, `Stylized Watertest`, `Underwater`)
+            # Stylized Water / Lava / Milk / Underwater shader
             dc = colors["_DeepColor"]
-            sc = colors.get("_ShallowColor") or colors.get("_FarColor") or dc
+            sc = colors.get("_ShallowColor") or dc
+            fc = colors.get("_FarColor") or dc
+            ec = colors.get("_EdgeFoamColor") or {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}
+            deep_color = [float(dc["r"]), float(dc["g"]), float(dc["b"])]
+            shallow_color = [float(sc["r"]), float(sc["g"]), float(sc["b"])]
+            far_color = [float(fc["r"]), float(fc["g"]), float(fc["b"])]
+            foam_color = [float(ec["r"]), float(ec["g"]), float(ec["b"])]
+            if "lava" in mat_name_low or shallow_color[0] > 1.1:
+                shader_kind = "lava"
+            elif "milk" in mat_name_low:
+                shader_kind = "milk"
+            elif "underwater" in mat_name_low:
+                shader_kind = "underwater"
+            else:
+                shader_kind = "water"
             color = [
-                min(1.0, float(dc["r"]) * 0.65 + min(1.0, float(sc["r"])) * 0.35),
-                min(1.0, float(dc["g"]) * 0.65 + min(1.0, float(sc["g"])) * 0.35),
-                min(1.0, float(dc["b"]) * 0.65 + min(1.0, float(sc["b"])) * 0.35),
+                min(1.0, deep_color[0] * 0.65 + min(1.0, shallow_color[0]) * 0.35),
+                min(1.0, deep_color[1] * 0.65 + min(1.0, shallow_color[1]) * 0.35),
+                min(1.0, deep_color[2] * 0.65 + min(1.0, shallow_color[2]) * 0.35),
                 1.0,
             ]
         elif "_TopColor" in colors and "_BottomColor" in colors:
-            # Stylized Grass shader (`DesertGrass`, etc.)
+            # Stylized Grass shader (`DesertGrass`, `GreenGrass`)
+            shader_kind = "grass"
             tc, bc = colors["_TopColor"], colors["_BottomColor"]
             color = [
                 float(tc["r"]) * 0.5 + float(bc["r"]) * 0.5,
@@ -260,11 +326,10 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         else:
             color = [1.0, 1.0, 1.0, 1.0]
 
-        mat_name_low = (obj.peek_name() or "").lower()
         if "_EMISSION" in keywords and "_EmissionColor" in colors:
             ec = colors["_EmissionColor"]
             glow = [float(ec["r"]), float(ec["g"]), float(ec["b"])]
-        elif "_DeepColor" in colors and ("lava" in mat_name_low or float(colors.get("_ShallowColor", {}).get("r", 0.0)) > 1.1):
+        elif shader_kind == "lava":
             # Molten lava self-emission matching Unity HDR _ShallowColor glow
             glow = [1.85, 0.42, 0.03]
         else:
@@ -280,7 +345,9 @@ def import_level(source: Path, level_id: int, maps_root: Path):
 
         main_env = tex_envs.get("_MainTex", {})
         scale = main_env.get("m_Scale", {"x": 1.0, "y": 1.0})
+        offset = main_env.get("m_Offset", {"x": 0.0, "y": 0.0})
         uv_scale = [float(scale.get("x", 1.0)), float(scale.get("y", 1.0))]
+        uv_offset = [float(offset.get("x", 0.0)), float(offset.get("y", 0.0))]
 
         tex = None
         norm = None
@@ -297,15 +364,20 @@ def import_level(source: Path, level_id: int, maps_root: Path):
 
         return dict(
             name=obj.peek_name() or f"Mat_{path_id}",
+            shader_kind=shader_kind,
             color=color,
             glow=glow,
+            deep_color=deep_color,
+            shallow_color=shallow_color,
+            far_color=far_color,
+            foam_color=foam_color,
             gloss=float(floats.get("_Glossiness", 0.0)),
             metallic=float(floats.get("_Metallic", 0.0)),
             bump=float(floats.get("_BumpScale", 1.0)),
             alpha_mode=alpha_mode,
             texture=tex,
             normal=norm,
-        ), uv_scale
+        ), uv_scale, uv_offset
 
     @cache
     def geometry(bank_key, file_id, path_id):
@@ -352,6 +424,9 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         go = gos[gpid]
         if go["m_Layer"] == 5:  # UI layer
             continue
+        # HatScore monitors are disabled by GameModeHat outside Hat King mode
+        if go["m_Name"].startswith("HatScore"):
+            continue
         ref = filters_by_go.get(gpid)
         if not ref or not ref["m_PathID"]:
             continue
@@ -365,6 +440,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         if abs(det) < 1e-10:
             continue
         inv_mat3 = np.linalg.inv(mat[:3, :3])
+        cast_shadows = int(r.get("m_CastShadows", 1)) != 0
         for idx, ptr in enumerate(r["m_Materials"]):
             sub_idx = batch["firstSubMesh"] + idx
             if sub_idx >= len(parts):
@@ -378,10 +454,13 @@ def import_level(source: Path, level_id: int, maps_root: Path):
             pos = verts[inds] @ mat[:3, :3].T + mat[:3, 3]
             nrm = norms[inds] @ inv_mat3
             nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
-            minfo, uv_scale = read_material(level_key, ptr["m_FileID"], ptr["m_PathID"])
-            uv = uvs[inds] * np.array(uv_scale)
-            key = (ptr["m_FileID"], ptr["m_PathID"])
-            mat_meta[key] = minfo
+            minfo, uv_scale, uv_offset = read_material(level_key, ptr["m_FileID"], ptr["m_PathID"])
+            uv = uvs[inds] * np.array(uv_scale) + np.array(uv_offset)
+            cs = cast_shadows and minfo["shader_kind"] not in ("water", "underwater", "lava", "milk", "grass")
+            key = (ptr["m_FileID"], ptr["m_PathID"], cs)
+            entry_info = dict(minfo)
+            entry_info["cast_shadows"] = cs
+            mat_meta[key] = entry_info
             groups[key].append(np.hstack([pos, nrm, uv]).astype(np.float32))
             world_mins.append(pos.min(axis=0))
             world_maxs.append(pos.max(axis=0))
@@ -566,6 +645,9 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         fwd = mat[:3, :3] @ np.array([0.0, 0.0, 1.0])
         n = np.linalg.norm(fwd)
         fwd = (fwd / n) if n > 1e-6 else np.array([0.0, -1.0, 0.0])
+        sh = l.get("m_Shadows", {})
+        sh_type = int(sh.get("m_Type", 0))
+        sh_strength = float(sh.get("m_Strength", 1.0))
         lights.append(
             {
                 "type": ltype,
@@ -575,7 +657,8 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 "intensity": float(l["m_Intensity"]),
                 "range": float(l["m_Range"]),
                 "spot_angle": float(l.get("m_SpotAngle", 30.0)),
-                "shadows": int(l.get("m_Shadows", {}).get("m_Type", 0)) > 0,
+                "shadows": sh_type > 0 and sh_strength > 0.05,
+                "shadow_strength": sh_strength,
             }
         )
 
@@ -583,13 +666,23 @@ def import_level(source: Path, level_id: int, maps_root: Path):
     ambient_intensity = 1.0
     sky_color = [0.24, 0.67, 0.98]
     fog = None
+    skybox = {
+        "tint": [0.378, 0.529, 0.594],
+        "exposure": 1.0,
+        "rotation": 0.0,
+        "rotation_speed": 0.2,
+        "fog_intensity": 0.0,
+        "fog_height": 0.492,
+        "fog_smoothness": 0.236,
+        "fog_fill": 0.0,
+    }
     for rs in components("RenderSettings"):
         ac = rs.get("m_AmbientSkyColor") or rs.get("m_AmbientLight")
         if ac:
             ambient = [float(ac["r"]), float(ac["g"]), float(ac["b"])]
         ambient_intensity = float(rs.get("m_AmbientIntensity", 1.0))
 
-        # Resolve skybox material tint when fog is disabled (avoids Unity's unused gray 0.5 default m_FogColor!)
+        # Resolve exact BOXOPHOBIC/Skybox Cubemap Extended material properties
         sm = rs.get("m_SkyboxMaterial", {})
         sm_fid = int(sm.get("m_FileID", 0))
         sm_pid = int(sm.get("m_PathID", 0))
@@ -597,7 +690,22 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         if sm_pid:
             _, sm_obj = loader.get_obj(level_key, sm_fid, sm_pid)
             if sm_obj is not None and sm_obj.type.name == "Material":
-                sky_name = sm_obj.read_typetree().get("m_Name", "")
+                stt = sm_obj.read_typetree()
+                sky_name = stt.get("m_Name", "")
+                sp = stt.get("m_SavedProperties", {})
+                scols = dict(sp.get("m_Colors", []))
+                sflts = dict(sp.get("m_Floats", []))
+                tc = scols.get("_TintColor", {"r": 0.5, "g": 0.5, "b": 0.5})
+                skybox = {
+                    "tint": [float(tc["r"]), float(tc["g"]), float(tc["b"])],
+                    "exposure": float(sflts.get("_Exposure", 1.0)),
+                    "rotation": float(sflts.get("_Rotation", 0.0)),
+                    "rotation_speed": float(sflts.get("_RotationSpeed", 0.2)),
+                    "fog_intensity": float(sflts.get("_FogIntensity", 0.0)),
+                    "fog_height": float(sflts.get("_FogHeight", 0.492)),
+                    "fog_smoothness": float(sflts.get("_FogSmoothness", 0.236)),
+                    "fog_fill": float(sflts.get("_FogFill", 0.0)),
+                }
         if "lava" in sky_name.lower():
             sky_color = [0.78, 0.25, 0.06]
         else:
@@ -614,6 +722,60 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 "start": float(rs.get("m_LinearFogStart", 0.0)),
                 "end": float(rs.get("m_LinearFogEnd", 300.0)),
             }
+        else:
+            skybox["fog_intensity"] = 0.0
+
+    # 3b. Scene ambient ParticleSystems (WindParticles, Snow, Dust, SmokeParticles, Fire)
+    particles = []
+    for ps in components("ParticleSystem"):
+        gpid = ps["m_GameObject"]["m_PathID"]
+        matrix, active = world_go(gpid)
+        if not active:
+            continue
+        gname = gos[gpid]["m_Name"]
+        nl = gname.lower()
+        if "wind" in nl:
+            pkind = "wind"
+        elif "snow" in nl:
+            pkind = "snow"
+        elif "dust" in nl:
+            pkind = "dust"
+        elif "smoke" in nl:
+            pkind = "smoke"
+        elif "fire" in nl:
+            pkind = "fire"
+        else:
+            continue
+        init = ps.get("InitialModule", {})
+        em = ps.get("EmissionModule", {})
+        sh = ps.get("ShapeModule", {})
+        rate = float(em.get("rateOverTime", {}).get("scalar", 15.0))
+        if pkind == "smoke" and rate <= 0.1:
+            rate = 12.0
+        col_d = init.get("startColor", {}).get("maxColor", {})
+        pcol = [float(col_d.get(c, 1.0)) for c in ("r", "g", "b", "a")]
+        pmat = MIRROR @ matrix
+        scale_xyz = [float(np.linalg.norm(pmat[:3, i])) for i in range(3)]
+        bscale = sh.get("m_Scale", {"x": 1.0, "y": 1.0, "z": 1.0})
+        box_size = [
+            max(4.0, abs(float(bscale.get("x", 1.0))) * scale_xyz[0]),
+            max(4.0, abs(float(bscale.get("y", 1.0))) * scale_xyz[1]),
+            max(4.0, abs(float(bscale.get("z", 1.0))) * scale_xyz[2]),
+        ]
+        particles.append(
+            {
+                "kind": pkind,
+                "name": gname,
+                "pos": pmat[:3, 3].tolist(),
+                "box_size": box_size,
+                "rate": rate,
+                "lifetime": float(init.get("startLifetime", {}).get("scalar", 5.0)),
+                "speed": float(init.get("startSpeed", {}).get("scalar", 10.0)),
+                "size": float(init.get("startSize", {}).get("scalar", 0.3)),
+                "gravity": float(init.get("gravityModifier", {}).get("scalar", 0.0)),
+                "color": pcol,
+            }
+        )
 
     # 4. Player spawn detection (SpawnZone(Clone) / SpawnZone / fallback over geometry)
     spawn_candidates = []
@@ -654,8 +816,10 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "ambient": ambient,
         "ambient_intensity": ambient_intensity,
         "sky": sky_color,
+        "skybox": skybox,
         "fog": fog,
         "lights": lights,
+        "particles": particles,
         "batches": batches,
         "colliders": colliders,
     }
