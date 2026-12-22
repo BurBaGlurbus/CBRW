@@ -1,0 +1,306 @@
+//! What a Crab Game host publishes about its lobby and the rules for joining one
+//! (`ServerList`, `SerevrUIPrefab.SetUI` `0x147BB70`, `SteamManager.LobbyEnter` `0x1154970`).
+
+/// Crab Game on Steam.
+pub const APP_ID: u32 = 1_782_210;
+
+/// `Application.version` of the game this protocol was read from. Packets have no version of
+/// their own, so players on different versions must not meet.
+pub const GAME_VERSION: &str = "1.362";
+
+/// Most players a Steam lobby may hold in the original's settings.
+pub const MAX_PLAYERS: u32 = 40;
+
+/// Names of the Steam lobby settings.
+pub mod key {
+    pub const NAME: &str = "LobbyName";
+    pub const VERSION: &str = "Version";
+    /// `Lobby` before a game, `Playing` during one.
+    pub const STATE: &str = "LobbyState";
+    pub const PLAYERS: &str = "PlayersIn";
+    /// `True` or `False`.
+    pub const VOICE_CHAT: &str = "Voice Chat";
+    /// One `0` or `1` for each map number.
+    pub const MAPS: &str = "Maps";
+    /// One `0` or `1` for each mode number.
+    pub const MODES: &str = "Modes";
+    /// Always [`MARK_VALUE`](super::MARK_VALUE); the list can ask for it to skip fakes.
+    pub const MARK: &str = "LobbyKeyId";
+    /// Despite its name: `True` when the host runs a modified game, `False` when it does not.
+    pub const MODIFIED_HOST: &str = "AllMaps";
+    /// Set by the community's FloatingPlayerPatch: the host passes everybody's movement on.
+    pub const MOVEMENT_RELAY: &str = "lammas123.FloatingPlayerPatch";
+}
+
+pub const MARK_VALUE: &str = "LobbyValId";
+pub const STATE_LOBBY: &str = "Lobby";
+pub const STATE_PLAYING: &str = "Playing";
+
+/// One row of the server browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LobbyInfo {
+    pub id: u64,
+    pub name: String,
+    pub version: String,
+    pub players: u32,
+    pub max_players: u32,
+    /// A game is running; new players watch until the next round.
+    pub playing: bool,
+    pub voice_chat: bool,
+    pub host: HostKind,
+}
+
+/// Which game the host says it runs.
+///
+/// The original keeps modified and unmodified games apart: a modified one lists only
+/// lobbies of modified hosts and leaves the others with "Bad Host". This client is not the
+/// original game, so it follows the rule for modified games.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKind {
+    Modified,
+    Unmodified,
+    /// The setting is missing.
+    Unknown,
+}
+
+/// Why a lobby should not be joined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The host runs another version of the game.
+    WrongVersion { host: String },
+    /// The host runs the unmodified game and has not said that other clients are welcome.
+    UnmodifiedHost,
+}
+
+impl LobbyInfo {
+    /// Reads a lobby through `setting`, which returns a lobby setting or `None`.
+    pub fn read(
+        id: u64,
+        players: u32,
+        max_players: u32,
+        setting: impl Fn(&str) -> Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            name: display_name(&setting(key::NAME).unwrap_or_default()),
+            version: setting(key::VERSION).unwrap_or_default(),
+            players,
+            max_players,
+            playing: setting(key::STATE).is_some_and(|state| state != STATE_LOBBY),
+            voice_chat: setting(key::VOICE_CHAT).is_some_and(|on| on.eq_ignore_ascii_case("true")),
+            host: match setting(key::MODIFIED_HOST).as_deref() {
+                Some("True") => HostKind::Modified,
+                Some("False") => HostKind::Unmodified,
+                _ => HostKind::Unknown,
+            },
+        }
+    }
+
+    /// The checks of `SteamManager.LobbyEnter`, in the same order. A missing version is
+    /// accepted because Steam may deliver the settings later than the lobby.
+    pub fn refusal(&self) -> Option<Refusal> {
+        if !self.version.is_empty() && self.version != GAME_VERSION {
+            return Some(Refusal::WrongVersion {
+                host: self.version.clone(),
+            });
+        }
+        (self.host == HostKind::Unmodified).then_some(Refusal::UnmodifiedHost)
+    }
+}
+
+/// The switches above the server list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Search {
+    /// Only lobbies near this player; otherwise the whole world.
+    pub nearby: bool,
+    /// Only lobbies with at least four players.
+    pub busy: bool,
+    /// Only lobbies that have not started a game.
+    pub not_started: bool,
+    /// Also lobbies of hosts with the unmodified game.
+    pub unmodified_hosts: bool,
+}
+
+/// Players a lobby needs to pass [`Search::busy`].
+pub const BUSY_PLAYERS: u32 = 4;
+
+/// Free places a lobby needs to be listed.
+pub const FREE_PLACES: u8 = 2;
+
+impl Search {
+    /// The settings a listed lobby must have, word for word.
+    pub fn required_settings(&self) -> Vec<(&'static str, &'static str)> {
+        let mut settings = vec![(key::VERSION, GAME_VERSION)];
+        if self.busy {
+            settings.push((key::MARK, MARK_VALUE));
+        }
+        if !self.unmodified_hosts {
+            settings.push((key::MODIFIED_HOST, "True"));
+        }
+        if self.not_started {
+            settings.push((key::STATE, STATE_LOBBY));
+        }
+        settings
+    }
+
+    /// Orders the answers like the original, fullest first, and drops what the settings
+    /// alone cannot exclude.
+    pub fn arrange(&self, mut lobbies: Vec<LobbyInfo>) -> Vec<LobbyInfo> {
+        lobbies.retain(|lobby| {
+            (!self.busy || lobby.players >= BUSY_PLAYERS)
+                && (self.unmodified_hosts || lobby.host == HostKind::Modified)
+        });
+        lobbies.sort_by_key(|lobby| std::cmp::Reverse(lobby.players));
+        lobbies
+    }
+}
+
+/// The settings a host writes when it opens a lobby (`LobbyManager` `0xD14460`,
+/// `StartLobby` `0xD123D0`). This client always says that it is not the original game.
+pub fn host_settings(
+    name: &str,
+    voice_chat: bool,
+    maps: &[bool],
+    modes: &[bool],
+) -> Vec<(&'static str, String)> {
+    let digits = |on: &[bool]| on.iter().map(|&on| if on { '1' } else { '0' }).collect();
+    vec![
+        (key::VERSION, GAME_VERSION.to_owned()),
+        (key::NAME, name.to_owned()),
+        (key::STATE, STATE_LOBBY.to_owned()),
+        (key::PLAYERS, "1".to_owned()),
+        (
+            key::VOICE_CHAT,
+            if voice_chat { "True" } else { "False" }.to_owned(),
+        ),
+        (key::MARK, MARK_VALUE.to_owned()),
+        (key::MAPS, digits(maps)),
+        (key::MODES, digits(modes)),
+        (key::MODIFIED_HOST, "True".to_owned()),
+    ]
+}
+
+/// Lobby names are written by strangers: no links, no rich text, one line. The original also
+/// removes links and the word "discord".
+fn display_name(name: &str) -> String {
+    let words: Vec<String> = plain_text(name)
+        .split_whitespace()
+        .filter(|word| !is_link(word))
+        .map(str::to_owned)
+        .collect();
+    let name = words.join(" ");
+    if name.is_empty() {
+        "Crab Game".to_owned()
+    } else {
+        name.chars().take(48).collect()
+    }
+}
+
+fn is_link(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    word.contains("://") || word.contains("discord")
+}
+
+/// Removes `TextMeshPro` tags such as `<color=red>` from text that another player wrote and
+/// turns line breaks and other control characters into spaces.
+pub fn plain_text(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        plain.push_str(&rest[..start]);
+        let tag = &rest[start + 1..];
+        let is_tag = tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '#');
+        match tag.find('>') {
+            Some(end) if is_tag => rest = &tag[end + 1..],
+            _ => {
+                plain.push('<');
+                rest = tag;
+            }
+        }
+    }
+    plain.push_str(rest);
+    plain.replace(char::is_control, " ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn lobby(settings: &[(&str, &str)]) -> LobbyInfo {
+        let settings: HashMap<&str, &str> = settings.iter().copied().collect();
+        LobbyInfo::read(1, 5, 40, |key| {
+            settings.get(key).map(|value| (*value).to_owned())
+        })
+    }
+
+    #[test]
+    fn a_lobby_of_a_modified_host_can_be_joined() {
+        let info = lobby(&[
+            ("LobbyName", "Ann's lobby"),
+            ("Version", "1.362"),
+            ("LobbyState", "Playing"),
+            ("Voice Chat", "True"),
+            ("AllMaps", "True"),
+        ]);
+        assert_eq!(info.name, "Ann's lobby");
+        assert!(info.playing && info.voice_chat);
+        assert_eq!(info.refusal(), None);
+    }
+
+    #[test]
+    fn the_version_is_checked_before_the_kind_of_host() {
+        let old = lobby(&[("Version", "1.361"), ("AllMaps", "False")]);
+        assert_eq!(
+            old.refusal(),
+            Some(Refusal::WrongVersion {
+                host: "1.361".into()
+            })
+        );
+        let unmodified = lobby(&[("Version", "1.362"), ("AllMaps", "False")]);
+        assert_eq!(unmodified.refusal(), Some(Refusal::UnmodifiedHost));
+        assert_eq!(lobby(&[]).refusal(), None);
+    }
+
+    #[test]
+    fn unmodified_hosts_are_listed_only_on_request() {
+        let modified = lobby(&[("AllMaps", "True")]);
+        let unmodified = LobbyInfo {
+            players: 9,
+            ..lobby(&[("AllMaps", "False")])
+        };
+        let found = vec![modified.clone(), unmodified.clone()];
+        let default = Search::default();
+        assert!(default.required_settings().contains(&("AllMaps", "True")));
+        assert_eq!(default.arrange(found.clone()), vec![modified.clone()]);
+        let all = Search {
+            unmodified_hosts: true,
+            ..default
+        };
+        assert!(!all.required_settings().iter().any(|(k, _)| *k == "AllMaps"));
+        assert_eq!(all.arrange(found), vec![unmodified, modified]);
+    }
+
+    #[test]
+    fn names_lose_tags_links_and_line_breaks() {
+        let name = |text| lobby(&[("LobbyName", text)]).name;
+        assert_eq!(name("<color=red>Fun</color> lobby"), "Fun lobby");
+        assert_eq!(name("join https://example.com now"), "join now");
+        assert_eq!(name("a\nb <3"), "a b <3");
+        assert_eq!(name(""), "Crab Game");
+        assert_eq!(plain_text("1 < 2 > 1"), "1 < 2 > 1");
+    }
+
+    #[test]
+    fn a_host_says_that_it_is_not_the_original_game() {
+        let settings = host_settings("Test", false, &[true, false, true], &[false, true]);
+        let value = |key| {
+            let found = settings.iter().find(|(name, _)| *name == key);
+            found.map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value("AllMaps"), Some("True"));
+        assert_eq!(value("Maps"), Some("101"));
+        assert_eq!(value("Modes"), Some("01"));
+        assert_eq!(value("Voice Chat"), Some("False"));
+    }
+}

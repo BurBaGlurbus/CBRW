@@ -5,6 +5,9 @@
 //! decides who spawns, what is picked up and who is hit, but every player sends their own
 //! position and view direction straight to every other player.
 
+pub mod convert;
+pub mod lobby;
 pub mod packet;
 pub mod tables;
+pub mod transport;
 pub mod wire;
