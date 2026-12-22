@@ -25,6 +25,10 @@ const SWING_SHARE: f32 = 0.17;
 const SWING_RADIUS: f32 = 1.5;
 /// How far the game looks for the place that somebody aims at.
 const AIM_REACH: f32 = 5000.0;
+/// `BulletPrefab.SetBullet` `0x100D6F0`: a bullet looks for the surface so far before the
+/// place that was aimed at, and on this way.
+const IMPACT_START: f32 = 0.1;
+const IMPACT_REACH: f32 = 1.0;
 /// `ThrownSnowball.SetProjectile` `0x172FF00`.
 const SNOWBALL_SPEED: f32 = 100.0;
 const SNOWBALL_FALL: f32 = 50.0;
@@ -41,8 +45,8 @@ const PUSH_OUT_SPEED: f32 = 10.0;
 const SNOWBALL_LIFE: f32 = 10.0;
 /// Where a snowball leaves the hand: from the camera for this player, from the position that
 /// is sent for everybody else (the item's `gunTip` in the two prefabs).
-const OWN_HAND: Vec3 = Vec3::new(0.34, -0.44, -0.98);
-const OTHER_HAND: Vec3 = Vec3::new(0.337, 0.803, -0.478);
+pub const OWN_HAND: Vec3 = Vec3::new(0.34, -0.44, -0.98);
+pub const OTHER_HAND: Vec3 = Vec3::new(0.337, 0.803, -0.478);
 /// `GunComponent.cameraShake`.
 const WEAPON_SHAKE: f32 = 1.0;
 const SNOWBALL_SHAKE: f32 = 1.4;
@@ -52,21 +56,36 @@ const SNOWBALL_SHAKE: f32 = 1.4;
 pub enum CombatCue {
     /// This player punches, whether somebody is there or not.
     Punched,
-    /// This player swings or shoots, in the direction or at the place `aim`. A snowball only
+    /// Somebody swings or shoots, in the direction or at the place `aim`. A snowball only
     /// leaves the hand with [`CombatCue::Thrown`].
-    Used { item: i32, aim: Vec3 },
-    /// This player's weapon has met a wall or a body.
+    Used {
+        player: PlayerId,
+        item: i32,
+        aim: Vec3,
+    },
+    /// The weapon in this player's hand clicks because it has no ammunition.
+    Empty,
+    /// Somebody's weapon has met something: a part of the map, or a body if there is no
+    /// `wall`.
     Struck {
+        player: PlayerId,
         item: i32,
         place: Vec3,
         normal: Vec3,
+        wall: Option<Entity>,
     },
     /// This player has hurt somebody, and the number floats up from there.
-    Hurt { place: Vec3, damage: i32 },
+    Hurt { item: i32, place: Vec3, damage: i32 },
     /// Somebody's snowball flies.
-    Thrown { player: PlayerId, place: Vec3 },
+    Thrown {
+        player: PlayerId,
+        ball: Entity,
+        place: Vec3,
+    },
     /// Somebody's snowball has burst.
     Burst { place: Vec3 },
+    /// Somebody has picked up an item that lay here.
+    PickedUp { place: Vec3 },
 }
 
 /// `ItemGun.Update` `0x118E000`: the share of the recoil's curve that a second without the
@@ -193,6 +212,8 @@ pub(super) fn attack(
     let client = attacker.online.client();
     if client.hands().held().is_none() {
         attacker.punch();
+    } else if client.is_out_of_ammo() {
+        attacker.cues.write(CombatCue::Empty);
     } else if let Some((held, kind)) = client.ready_item() {
         match kind.slot {
             Slot::Melee if attacker.swing() => {
@@ -221,9 +242,9 @@ struct Attacker<'a, 'w, 's, 'c> {
 
 impl Attacker<'_, '_, '_, '_> {
     fn first(&self, length: f32, thickness: f32) -> Option<Strike> {
-        let round = self.online.round()?;
+        let path = path(&self.aim, length, thickness);
         self.sight
-            .first(round, path(&self.aim, length, thickness), None)
+            .first(self.online.round()?, path, self.online.me())
     }
 
     fn punch(&mut self) {
@@ -248,8 +269,11 @@ impl Attacker<'_, '_, '_, '_> {
             .online
             .act(|client, link| client.use_item(link, vector(aim)));
         if let Some(held) = used {
-            let item = held.item;
-            self.cues.write(CombatCue::Used { item, aim });
+            self.cues.write(CombatCue::Used {
+                player: self.online.me(),
+                item: held.item,
+                aim,
+            });
         }
         used.is_some()
     }
@@ -269,15 +293,27 @@ impl Attacker<'_, '_, '_, '_> {
         } else {
             back
         };
-        self.hit(strike, held, kind, |_| direction);
+        if let Some(strike) = strike {
+            self.hit(&strike, held, kind, direction);
+            self.cues
+                .write(struck(self.online.me(), held.item, &strike));
+        }
     }
 
     /// `ItemGun.TryUse` `0x118C560`: the hit is reported before the shot.
     fn shoot(&mut self, held: HeldItem, kind: Item) -> bool {
-        let strike = self.first(kind.reach(), 0.0);
         let aim = self.aimed_at();
-        self.hit(strike, held, kind, |strike| strike.normal);
-        self.use_item(aim)
+        if let Some(strike) = self.first(kind.reach(), 0.0) {
+            self.hit(&strike, held, kind, strike.normal);
+        }
+        let is_shot = self.use_item(aim);
+        if let Some(round) = self.online.round().filter(|_| is_shot) {
+            let hand = self.aim.transform_point(OWN_HAND);
+            let impact = impact(self.sight, round, hand, aim, round.me());
+            self.cues
+                .write_batch(impact.map(|strike| struck(round.me(), held.item, &strike)));
+        }
+        is_shot
     }
 
     /// The ball flies when the host has given it a number.
@@ -293,37 +329,114 @@ impl Attacker<'_, '_, '_, '_> {
             .map_or(ahead, |strike| strike.place)
     }
 
-    fn hit(
-        &mut self,
-        strike: Option<Strike>,
-        held: HeldItem,
-        kind: Item,
-        direction: impl Fn(&Strike) -> Vec3,
-    ) {
-        let Some(strike) = strike else {
+    /// Reports a hit if somebody can be hurt there. `direction` points to the attacker.
+    fn hit(&mut self, strike: &Strike, held: HeldItem, kind: Item, direction: Vec3) {
+        let Target::Player(target, factor) = strike.target else {
             return;
         };
-        if let Target::Player(target, factor) = strike.target {
-            let distance = strike.distance;
-            let round = self.online.round();
-            let damage = round.and_then(|round| round.hit_damage(target, &kind, distance, factor));
-            let Some(damage) = damage else {
-                return;
-            };
-            let direction = vector(direction(&strike));
-            self.online
-                .act(|client, link| client.hit(link, target, held, direction, damage));
-            self.cues.write(CombatCue::Hurt {
-                place: strike.place,
-                damage,
-            });
-        }
-        self.cues.write(CombatCue::Struck {
+        let round = self.online.round();
+        let damage =
+            round.and_then(|round| round.hit_damage(target, &kind, strike.distance, factor));
+        let Some(damage) = damage else {
+            return;
+        };
+        let direction = vector(direction);
+        self.online
+            .act(|client, link| client.hit(link, target, held, direction, damage));
+        self.cues.write(CombatCue::Hurt {
             item: held.item,
             place: strike.place,
-            normal: strike.normal,
+            damage,
         });
     }
+}
+
+fn struck(player: PlayerId, item: i32, strike: &Strike) -> CombatCue {
+    CombatCue::Struck {
+        player,
+        item,
+        place: strike.place,
+        normal: strike.normal,
+        wall: match strike.target {
+            Target::Wall(wall) => Some(wall),
+            Target::Player(..) => None,
+        },
+    }
+}
+
+/// What a bullet from the hand of `attacker` meets at the place `aim`.
+fn impact(
+    sight: &Sight,
+    round: &Round,
+    hand: Vec3,
+    aim: Vec3,
+    attacker: PlayerId,
+) -> Option<Strike> {
+    let direction = Dir3::new(aim - hand).ok()?;
+    let path = Path {
+        from: aim - direction * IMPACT_START,
+        direction,
+        length: IMPACT_REACH,
+        thickness: 0.0,
+        is_body: false,
+    };
+    sight.first(round, path, attacker)
+}
+
+/// What the attacks of the others look and sound like. Whether they hurt anybody is for the
+/// attackers to say, and what they meet is only for the eyes and ears (`ItemMelee`
+/// `0x141EB50`, `ItemGun.AllUse` `0x118B170`).
+pub(super) fn watch_attacks(
+    mut news: MessageReader<OnlineNews>,
+    online: Res<Online>,
+    sight: Sight,
+    bodies: Query<(&super::others::OtherPlayer, &Transform)>,
+    mut cues: MessageWriter<CombatCue>,
+) {
+    let Some(round) = online.round() else {
+        news.clear();
+        return;
+    };
+    for OnlineNews(news) in news.read() {
+        let &News::Round(Effect::ItemUsed {
+            player, item, aim, ..
+        }) = news
+        else {
+            continue;
+        };
+        let kind = crate::net::items::item(item).filter(|_| player != round.me());
+        let body = bodies.iter().find(|(other, _)| other.0 == player);
+        let (Some(kind), Some((_, body))) = (kind, body) else {
+            continue;
+        };
+        let aim = vector(aim);
+        let strike = match kind.slot {
+            Slot::Melee => Dir3::new(aim).ok().and_then(|direction| {
+                let first = |thickness| {
+                    let path = Path {
+                        from: body.translation,
+                        direction,
+                        length: kind.reach(),
+                        thickness,
+                        is_body: false,
+                    };
+                    sight.first(round, path, player)
+                };
+                first(0.0).or_else(|| first(SWING_RADIUS))
+            }),
+            Slot::Primary | Slot::Secondary => hand_of(round, player, body)
+                .and_then(|hand| impact(&sight, round, hand, aim, player)),
+            Slot::Throwable | Slot::Other => continue,
+        };
+        cues.write(CombatCue::Used { player, item, aim });
+        cues.write_batch(strike.map(|strike| struck(player, item, &strike)));
+    }
+}
+
+/// Where somebody else holds an item.
+fn hand_of(round: &Round, player: PlayerId, body: &Transform) -> Option<Vec3> {
+    let turn = rotation(round.player(player)?.body.rotation);
+    Some(body.translation + turn * OTHER_HAND)
 }
 
 fn path(from: &Transform, length: f32, thickness: f32) -> Path {
@@ -342,12 +455,15 @@ pub(super) fn shake(
     mut cues: MessageReader<CombatCue>,
     mut players: Query<&mut FpsController, Without<Absent>>,
 ) {
+    let me = online.me();
     for cue in cues.read() {
         for mut controller in &mut players {
             match *cue {
                 CombatCue::Punched => push_shake(&mut controller),
-                CombatCue::Used { .. } => gun_shake(&mut controller, WEAPON_SHAKE),
-                CombatCue::Thrown { player, .. } if player == online.me() => {
+                CombatCue::Used { player, .. } if player == me => {
+                    gun_shake(&mut controller, WEAPON_SHAKE);
+                }
+                CombatCue::Thrown { player, .. } if player == me => {
                     gun_shake(&mut controller, SNOWBALL_SHAKE);
                 }
                 _ => {}
@@ -394,21 +510,17 @@ pub(super) fn throw_snowballs(
         let place = if player == online.me() {
             eyes.aim().map(|eyes| eyes.transform_point(OWN_HAND))
         } else {
-            let turn = online
+            let body = bodies.iter().find(|(other, _)| other.0 == player);
+            online
                 .round()
-                .and_then(|round| round.player(player))
-                .map(|other| rotation(other.body.rotation));
-            bodies
-                .iter()
-                .find(|(other, _)| other.0 == player)
-                .zip(turn)
-                .map(|((_, body), turn)| body.translation + turn * OTHER_HAND)
+                .zip(body)
+                .and_then(|(round, (_, body))| hand_of(round, player, body))
         };
         let Some(place) = place else {
             continue;
         };
         let direction = (vector(aim) - place).normalize_or(Vec3::NEG_Z);
-        commands.spawn((
+        let ball = commands.spawn((
             Name::new("Snowball"),
             Snowball {
                 thrower: player,
@@ -422,27 +534,23 @@ pub(super) fn throw_snowballs(
             Visibility::default(),
             TransformInterpolation,
         ));
-        cues.write(CombatCue::Thrown { player, place });
+        cues.write(CombatCue::Thrown {
+            player,
+            ball: ball.id(),
+            place,
+        });
     }
 }
 
-/// How a step of a snowball ends.
-enum Flight {
-    /// It flies on.
-    Goes,
-    /// It bursts on something, or on somebody whose fate another computer decides.
-    Bursts(Option<Strike>),
-}
-
 impl Snowball {
-    /// Moves the ball on by some seconds. `first` finds what it meets on a way, and how far
-    /// it comes.
+    /// Moves the ball on by some seconds. `first` finds what it meets on a way. Returns what
+    /// it bursts on.
     fn fly(
         &mut self,
         place: &mut Vec3,
         seconds: f32,
-        first: impl Fn(Path) -> Option<(Option<Strike>, f32)>,
-    ) -> Flight {
+        first: impl Fn(Path) -> Option<Strike>,
+    ) -> Option<Strike> {
         let mut left = seconds;
         // Along the ground and up to the next thing.
         for _ in 0..3 {
@@ -456,23 +564,24 @@ impl Snowball {
                 thickness: SNOWBALL_RADIUS,
                 is_body: true,
             };
-            let Some((strike, way)) = first(path) else {
+            let Some(strike) = first(path) else {
                 *place += self.velocity * left;
                 break;
             };
-            let Some(ground) = strike.filter(|strike| self.slides_on(strike)) else {
+            let way = strike.distance;
+            if !self.slides_on(&strike) {
                 *place += direction * way;
-                return Flight::Bursts(strike);
-            };
+                return Some(strike);
+            }
             if way > 0.0 {
                 *place += direction * (way - SKIN).max(0.0);
                 left *= 1.0 - way / length;
             } else {
-                *place += ground.normal * PUSH_OUT_SPEED * left;
+                *place += strike.normal * PUSH_OUT_SPEED * left;
             }
-            self.velocity -= ground.normal * self.velocity.dot(ground.normal).min(0.0);
+            self.velocity -= strike.normal * self.velocity.dot(strike.normal).min(0.0);
         }
-        Flight::Goes
+        None
     }
 
     /// `ThrownSnowball.OnCollisionEnter` `0x172F680` overlooks level ground at first, and
@@ -489,13 +598,11 @@ impl Snowball {
 }
 
 /// One physics step of all snowballs (`ThrownSnowball.FixedUpdate` `0x172F5B0`).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn fly(
     mut commands: Commands,
     time: Res<Time>,
     sight: Sight,
     mut online: ResMut<Online>,
-    own: Query<Entity, (With<FpsController>, Without<Absent>)>,
     crabs: Query<(), With<Crab>>,
     mut balls: Query<(Entity, &mut Snowball, &mut Transform), Without<super::others::OtherPlayer>>,
     mut cues: MessageWriter<CombatCue>,
@@ -509,26 +616,16 @@ pub(super) fn fly(
             continue;
         };
         let thrower = ball.thrower;
-        // Somebody else's ball also bursts on this player, whose fate the thrower decides.
-        let own_body = own.iter().next().filter(|_| thrower != online.me());
-        let first = |path| {
-            let strike = sight.first(round, path, Some(thrower));
-            let on_me = own_body.and_then(|own| sight.world.first(path, &|entity| entity == own));
-            match (on_me, strike) {
-                (Some(me), Some(other)) if me.distance < other.distance => {
-                    Some((None, me.distance))
-                }
-                (Some(me), None) => Some((None, me.distance)),
-                (_, strike) => strike.map(|strike| (Some(strike), strike.distance)),
-            }
-        };
         let mut place = transform.translation;
-        let flight = ball.fly(&mut place, seconds, first);
+        let strike = ball.fly(&mut place, seconds, |path| {
+            sight.first(round, path, thrower)
+        });
         transform.translation = place;
-        let Flight::Bursts(strike) = flight else {
+        let Some(strike) = strike else {
             continue;
         };
-        if let Some(strike) = strike.filter(|_| thrower == online.me()) {
+        // The thrower decides about everybody else's fate.
+        if thrower == online.me() {
             report(&mut online, &ball, &strike, &crabs, &mut cues);
         }
         cues.write(CombatCue::Burst { place });
@@ -568,6 +665,7 @@ fn report(
         Target::Wall(_) => return,
     };
     cues.write(CombatCue::Hurt {
+        item: SNOWBALL,
         place: strike.place,
         damage,
     });
@@ -593,7 +691,7 @@ mod tests {
     }
 
     /// Level ground at height 0 and a wall at x = 6.
-    fn meets(path: Path) -> Option<(Option<Strike>, f32)> {
+    fn meets(path: Path) -> Option<Strike> {
         let plane = |entity, normal: Vec3, gap: f32| {
             let speed = -path.direction.dot(normal);
             let distance = (gap - path.thickness).max(0.0) / speed;
@@ -608,11 +706,10 @@ mod tests {
             plane(ground(), Vec3::Y, path.from.y),
             plane(wall(), Vec3::NEG_X, 6.0 - path.from.x),
         ];
-        let first = strikes
+        strikes
             .into_iter()
             .flatten()
-            .min_by(|a, b| a.distance.total_cmp(&b.distance));
-        first.map(|strike| (Some(strike), strike.distance))
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 
     /// Where a ball bursts, in which step, and on what.
@@ -628,11 +725,11 @@ mod tests {
         for step in 1..500 {
             ball.age += STEP;
             ball.velocity.y -= SNOWBALL_FALL * STEP;
-            if let Flight::Bursts(strike) = ball.fly(&mut place, STEP, meets) {
-                let on = strike.map(|strike| match strike.target {
-                    Target::Wall(wall) => wall,
-                    Target::Player(..) => unreachable!("nobody is there"),
-                });
+            if let Some(strike) = ball.fly(&mut place, STEP, meets) {
+                let on = match strike.target {
+                    Target::Wall(wall) => Some(wall),
+                    Target::Player(..) => None,
+                };
                 return (place, step, on);
             }
         }

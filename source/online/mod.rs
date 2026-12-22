@@ -91,6 +91,7 @@ impl Plugin for OnlinePlugin {
                         own::follow,
                         others::sync_bodies,
                         things::sync_items,
+                        combat::watch_attacks,
                         combat::throw_snowballs,
                     )
                         .chain()
@@ -213,22 +214,31 @@ pub enum MapCue {
         place: Vec3,
     },
     PlatformBroken {
-        place: Vec3,
+        pose: Transform,
     },
+    /// Lava has burnt this player.
+    Burnt,
     /// The slab of Death From Above.
-    SlabLowers,
-    SlabFalls,
+    SlabLowers {
+        slab: Entity,
+    },
+    /// It falls or goes up again.
+    SlabMoves {
+        slab: Entity,
+    },
     SlabLands {
+        slab: Entity,
         place: Vec3,
     },
     /// The blocks of Block Drop.
     BlockGrows {
-        place: Vec3,
+        block: Entity,
     },
     BlockFalls {
-        place: Vec3,
+        block: Entity,
     },
     BlockLands {
+        block: Entity,
         place: Vec3,
     },
     /// The buttons of the stage.

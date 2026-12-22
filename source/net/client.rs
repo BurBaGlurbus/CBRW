@@ -266,6 +266,11 @@ impl Client {
             .filter(|(held, _)| self.can_act() && !(snowball_flies && held.item == SNOWBALL))
     }
 
+    /// Whether the item in the hand could attack now if it had ammunition.
+    pub fn is_out_of_ammo(&self) -> bool {
+        self.can_act() && self.hands.is_out_of_ammo(self.now)
+    }
+
     /// Uses the item in the hand. `aim` is the view direction for melee weapons, and the
     /// place in the world that the player aims at for everything else. A bullet hits at
     /// once, so [`Client::hit`] comes first then.

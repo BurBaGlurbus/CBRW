@@ -2,14 +2,16 @@
 //! has dropped (`DetectItems`, `ItemPrefab`).
 
 use super::aim::Eyes;
+use super::combat::CombatCue;
 use super::controls::Controls;
 use super::loose;
 use super::map::{MapFacts, Path, Thing, ThingKind, Volume, ZoneKind};
 use super::modes::stage::StageButton;
-use super::{Online, SceneThing};
+use super::{Online, OnlineNews, SceneThing};
+use crate::net::client::News;
 use crate::net::convert::vector;
 use crate::net::items::{Slot, item};
-use crate::net::round::Round;
+use crate::net::round::{Effect, Round};
 use crate::net::tables::ModeKind;
 use avian3d::prelude::TransformInterpolation;
 use bevy::prelude::*;
@@ -303,13 +305,22 @@ pub(super) fn forget_things(online: Option<Res<Online>>, mut reach: ResMut<Reach
 pub(super) fn sync_items(
     mut commands: Commands,
     online: Res<Online>,
-    items: Query<(Entity, &DroppedItem)>,
+    mut news: MessageReader<OnlineNews>,
+    items: Query<(Entity, &DroppedItem, &Transform)>,
     mut reach: ResMut<Reach>,
+    mut cues: MessageWriter<CombatCue>,
 ) {
     let round = online.round();
     let ground = round.map(|round| round.ground());
+    let taken: BTreeSet<i32> = news
+        .read()
+        .filter_map(|OnlineNews(news)| match news {
+            News::Round(Effect::ItemPickedUp { held, .. }) => Some(held.object),
+            _ => None,
+        })
+        .collect();
     let mut present = BTreeSet::new();
-    for (entity, thing) in &items {
+    for (entity, thing, pose) in &items {
         let entry = ground.and_then(|ground| ground.get(&thing.object));
         let is_same = entry.map(|new| (new.held.item, vector(new.position)))
             == Some((thing.item, thing.start));
@@ -318,6 +329,10 @@ pub(super) fn sync_items(
             continue;
         }
         commands.entity(entity).despawn();
+        if taken.contains(&thing.object) {
+            let place = pose.translation;
+            cues.write(CombatCue::PickedUp { place });
+        }
         reach.rests.remove(&thing.object);
         if reach.target == Some(Target::Object(thing.object)) {
             reach.target = None;

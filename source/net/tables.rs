@@ -71,6 +71,11 @@ impl NetMode {
 }
 
 impl ModeKind {
+    /// The number of the mode in packets.
+    pub fn number(self) -> Option<usize> {
+        MODES.iter().position(|mode| mode.kind == self)
+    }
+
     /// The lobby and free play: no freeze, no timer and nobody is eliminated.
     pub fn is_free_play(self) -> bool {
         matches!(self, Self::Waiting | Self::Practice)

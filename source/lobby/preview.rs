@@ -325,6 +325,11 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
     }
 }
 
+/// Nobody listens to an automatic run.
+fn be_quiet(mut settings: ResMut<GameSettings>) {
+    settings.volume = 0;
+}
+
 pub fn install(app: &mut App) {
-    app.add_systems(Update, tour);
+    app.add_systems(Startup, be_quiet).add_systems(Update, tour);
 }

@@ -269,6 +269,7 @@ fn a_bat_hits_after_a_moment_and_not_through_walls() {
     game.click(MouseButton::Left);
     game.run(0.1);
     let swing = CombatCue::Used {
+        player: ME,
         item: BAT,
         aim: Vec3::NEG_Z,
     };
@@ -301,6 +302,54 @@ fn a_bat_hits_after_a_moment_and_not_through_walls() {
 }
 
 #[test]
+fn a_friends_bat_is_heard_at_whatever_it_meets() {
+    let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
+    game.bots[0].go_to(Vec3::new(0.0, STANDING, 3.0));
+    game.bots[1].go_to(Vec3::new(20.0, STANDING, 20.0));
+    game.run(1.0);
+    game.stand_at(0.0, 0.0);
+    let swing = |game: &mut Game, aim: Vec3| {
+        game.forget_cues();
+        game.bots[0].act(|client, link| client.use_item(link, aim).expect("a bat"));
+        game.run(0.1);
+        game.cues().to_vec()
+    };
+    // Packets have the opposite z.
+    let cues = swing(&mut game, Vec3::NEG_Z);
+    let used = CombatCue::Used {
+        player: FRIEND,
+        item: BAT,
+        aim: Vec3::Z,
+    };
+    assert_eq!(cues[0], used);
+    let &[
+        _,
+        CombatCue::Struck {
+            player: FRIEND,
+            item: BAT,
+            place,
+            normal,
+            wall: None,
+        },
+    ] = &cues[..]
+    else {
+        panic!("this player is in the way: {cues:?}");
+    };
+    assert!((place.z + 0.6).abs() < 0.05 && normal.z < -0.99, "{place}");
+    // What the friend's own computer says is another matter.
+    assert_eq!(game.round().health(), FULL_HEALTH);
+
+    game.run(1.0);
+    let down = swing(&mut game, Vec3::NEG_Y);
+    assert!(
+        matches!(down[1], CombatCue::Struck { wall: Some(_), .. }),
+        "{down:?}"
+    );
+    game.run(1.0);
+    assert_eq!(swing(&mut game, Vec3::Z).len(), 1, "there is nothing");
+}
+
+#[test]
 fn dropped_items_fall_and_can_be_picked_up_again() {
     let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
     game.stand_at(0.0, 0.0);
@@ -315,11 +364,18 @@ fn dropped_items_fall_and_can_be_picked_up_again() {
         .single(world)
         .unwrap();
     assert_eq!(item.item, BAT);
-    assert!(place.translation.y < 0.5, "{place:?}");
+    let rest = place.translation;
+    assert!(rest.y < 0.5, "{rest}");
 
+    game.forget_cues();
     game.tap(KeyCode::KeyE);
     game.run(0.2);
     assert_eq!(game.count::<DroppedItem>(), 0);
+    let is_heard = |cue: &CombatCue| match cue {
+        CombatCue::PickedUp { place } => place.distance(rest) < 0.1,
+        _ => false,
+    };
+    assert!(game.cues().iter().any(is_heard), "{:?}", game.cues());
     let hands = game.online().client().hands();
     assert!(hands.inventory().holds_kind(BAT));
     // Its place in the inventory is still the chosen one.

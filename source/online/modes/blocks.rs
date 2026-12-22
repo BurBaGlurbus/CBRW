@@ -284,8 +284,9 @@ pub(in super::super) fn follow(
                     floor: FLOOR + (height + 0.5) * BLOCK_HEIGHT,
                     state: BlockState::Growing { size: 0.0 },
                 };
-                cues.write(MapCue::BlockGrows { place: block.place });
-                spawn_block(&mut commands, &parts, block);
+                if let Some(block) = spawn_block(&mut commands, &parts, block) {
+                    cues.write(MapCue::BlockGrows { block });
+                }
             }
             _ => {}
         }
@@ -294,8 +295,8 @@ pub(in super::super) fn follow(
         for old in &slabs {
             commands.entity(old).try_despawn();
         }
-        spawn_slab(&mut commands, &parts, cells_with_holes(holes, seed), speed);
-        cues.write(MapCue::SlabLowers);
+        let slab = spawn_slab(&mut commands, &parts, cells_with_holes(holes, seed), speed);
+        cues.write(MapCue::SlabLowers { slab });
     }
 }
 
@@ -305,7 +306,7 @@ fn block_place(index: usize) -> Vec3 {
     Vec3::new(along(index / PLACES), BLOCK_SKY, -along(index % PLACES))
 }
 
-fn spawn_slab(commands: &mut Commands, parts: &Parts, cells: Cells, speed: f32) {
+fn spawn_slab(commands: &mut Commands, parts: &Parts, cells: Cells, speed: f32) -> Entity {
     let mut slab = commands.spawn((
         Name::new("Slab"),
         OfMap,
@@ -332,12 +333,11 @@ fn spawn_slab(commands: &mut Commands, parts: &Parts, cells: Cells, speed: f32) 
         shadow: 0.0,
         state: SlabState::Lowering,
     });
+    slab.id()
 }
 
-fn spawn_block(commands: &mut Commands, parts: &Parts, block: Block) {
-    let Some(part) = parts.find(|kind| kind == PartKind::FallingBlock) else {
-        return;
-    };
+fn spawn_block(commands: &mut Commands, parts: &Parts, block: Block) -> Option<Entity> {
+    let part = parts.find(|kind| kind == PartKind::FallingBlock)?;
     let rotation = parts
         .pose(part)
         .map_or(Quat::IDENTITY, |pose| pose.rotation);
@@ -346,6 +346,7 @@ fn spawn_block(commands: &mut Commands, parts: &Parts, block: Block) {
         .with_scale(Vec3::splat(SMALLEST));
     let entity = parts.spawn(commands, part, pose);
     commands.entity(entity).insert(block);
+    Some(entity)
 }
 
 /// The round is over: nothing falls any more (`OnRoundOver` `0x182EB20`, `0x14765C0`).
@@ -373,12 +374,12 @@ fn approach(height: &mut f32, goal: f32, way: f32) -> bool {
 /// `DeathFromAboveBlockManager`'s coroutine `0xF8BBD0`.
 pub(in super::super) fn move_slab(
     time: Res<Time>,
-    mut slabs: Query<(&mut Slab, MovingBody)>,
+    mut slabs: Query<(Entity, &mut Slab, MovingBody)>,
     mut players: Query<&mut FpsController>,
     mut cues: MessageWriter<MapCue>,
 ) {
     let step = time.delta_secs();
-    for (mut slab, mut body) in &mut slabs {
+    for (entity, mut slab, mut body) in &mut slabs {
         let speed = slab.speed;
         let state = slab.state;
         let next = match state {
@@ -387,13 +388,14 @@ pub(in super::super) fn move_slab(
                     left: SLAB_AIM / speed,
                 }),
             SlabState::Aiming { left } if left <= 0.0 => {
-                cues.write(MapCue::SlabFalls);
+                cues.write(MapCue::SlabMoves { slab: entity });
                 Some(SlabState::Falling)
             }
             SlabState::Aiming { left } => Some(SlabState::Aiming { left: left - step }),
             SlabState::Falling => approach(&mut slab.height, SLAB_GROUND, FAST * speed * step)
                 .then(|| {
                     cues.write(MapCue::SlabLands {
+                        slab: entity,
                         place: Vec3::Y * FLOOR,
                     });
                     for mut player in &mut players {
@@ -404,7 +406,7 @@ pub(in super::super) fn move_slab(
                     }
                 }),
             SlabState::Lying { left } if left <= 0.0 => {
-                cues.write(MapCue::SlabFalls);
+                cues.write(MapCue::SlabMoves { slab: entity });
                 Some(SlabState::Rising)
             }
             SlabState::Lying { left } => Some(SlabState::Lying { left: left - step }),
@@ -429,12 +431,12 @@ fn drive_to(body: &mut MovingBodyItem, place: Vec3, step: f32) {
 /// `BlockDropBlockManager`'s coroutine `0xF80360`.
 pub(in super::super) fn move_blocks(
     time: Res<Time>,
-    mut blocks: Query<(&mut Block, MovingBody, &mut Transform)>,
+    mut blocks: Query<(Entity, &mut Block, MovingBody, &mut Transform)>,
     mut players: Query<(&Position, &mut FpsController), Without<Block>>,
     mut cues: MessageWriter<MapCue>,
 ) {
     let step = time.delta_secs();
-    for (mut block, mut body, mut transform) in &mut blocks {
+    for (entity, mut block, mut body, mut transform) in &mut blocks {
         let speed = block.speed;
         let state = block.state;
         let floor = block.floor;
@@ -448,13 +450,16 @@ pub(in super::super) fn move_blocks(
                 Some(BlockState::Growing { size })
             }
             BlockState::Aiming { left } if left <= 0.0 => {
-                cues.write(MapCue::BlockFalls { place: block.place });
+                cues.write(MapCue::BlockFalls { block: entity });
                 Some(BlockState::Falling)
             }
             BlockState::Aiming { left } => Some(BlockState::Aiming { left: left - step }),
             BlockState::Falling => {
                 approach(&mut block.place.y, floor, FAST * speed * step).then(|| {
-                    cues.write(MapCue::BlockLands { place: block.place });
+                    cues.write(MapCue::BlockLands {
+                        block: entity,
+                        place: block.place,
+                    });
                     for (position, mut player) in &mut players {
                         let distance = position.distance(block.place);
                         shake_from_afar(&mut player, ShakePreset::MEDIUM, distance, SHAKE_REACH);

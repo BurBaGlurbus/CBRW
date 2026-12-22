@@ -66,17 +66,17 @@ pub(in super::super) fn follow(
         *gaze = Gaze::default();
     }
     for OnlineNews(item) in news.read() {
-        let next = match item {
-            News::Round(Effect::Phase(ModeState::Playing)) => Gaze::towards(false, FIRST_TURN),
+        let (red, seconds) = match *item {
+            News::Round(Effect::Phase(ModeState::Playing)) => (false, FIRST_TURN),
             News::Round(Effect::Mode(HostPacket::RedLight { red, seconds })) => {
-                if has_statue {
-                    cues.write(MapCue::StatueTurns { red: *red });
-                }
-                Gaze::towards(*red, seconds.max(0.0))
+                (red, seconds.max(0.0))
             }
             _ => continue,
         };
-        *gaze = next;
+        *gaze = Gaze::towards(red, seconds);
+        if has_statue {
+            cues.write(MapCue::StatueTurns { red });
+        }
     }
 }
 

@@ -212,7 +212,7 @@ pub(super) fn burn(
     clock: Res<LevelClock>,
     mut rest: Local<f32>,
     players: Query<&Position, (With<FpsController>, Without<Absent>)>,
-    mut news: MessageWriter<OnlineNews>,
+    (mut news, mut cues): (MessageWriter<OnlineNews>, MessageWriter<MapCue>),
 ) {
     *rest -= time.delta_secs();
     if *rest > 0.0 {
@@ -228,6 +228,9 @@ pub(super) fn burn(
         .any(|position| surface > position.y - BODY_HALF_HEIGHT)
     {
         let burnt = online.act(|client, link| client.burn(link, LAVA_DAMAGE));
+        if !burnt.is_empty() {
+            cues.write(MapCue::Burnt);
+        }
         news.write_batch(burnt.into_iter().map(OnlineNews));
     }
 }

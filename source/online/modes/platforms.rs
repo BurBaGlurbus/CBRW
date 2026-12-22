@@ -124,7 +124,7 @@ pub(in super::super) fn sink(
         if platform.left <= 0.0 {
             commands.entity(entity).try_despawn();
             cues.write(MapCue::PlatformBroken {
-                place: platform.pose.translation,
+                pose: platform.pose,
             });
         }
     }

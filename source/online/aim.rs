@@ -89,11 +89,13 @@ pub(super) enum Target {
 pub(super) struct Sight<'w, 's> {
     pub world: MapWorld<'w, 's>,
     bodies: Query<'w, 's, (Entity, &'static OtherPlayer, &'static Transform)>,
+    own: Query<'w, 's, Entity, (With<FpsController>, Without<Absent>)>,
 }
 
 impl Sight<'_, '_> {
-    /// The first wall or living player on the way. `thrower` cannot be hit.
-    pub fn first(&self, round: &Round, path: Path, thrower: Option<PlayerId>) -> Option<Strike> {
+    /// The first wall or living player on the way, except the attacker. This player's own
+    /// body is only hit as a whole, because the attacker decides what that means.
+    pub fn first(&self, round: &Round, path: Path, attacker: PlayerId) -> Option<Strike> {
         let wall = self.world.obstacle(path).map(|wall| Strike {
             distance: wall.distance,
             place: touching(path, wall.distance, wall.normal),
@@ -103,14 +105,24 @@ impl Sight<'_, '_> {
         let body = self
             .bodies
             .iter()
-            .filter(|(_, other, _)| Some(other.0) != thrower)
+            .filter(|(_, other, _)| other.0 != attacker)
             .filter_map(|(_, other, body)| hit_body(round, other.0, body.translation, path))
             .min_by(|a, b| a.distance.total_cmp(&b.distance));
-        match (body, wall) {
-            (Some(body), Some(wall)) if wall.distance < body.distance => Some(wall),
-            (Some(body), _) => Some(body),
-            (None, wall) => wall,
-        }
+        let me = round.me();
+        let own_body = self.own.iter().next().filter(|_| attacker != me);
+        let own = own_body.and_then(|own| {
+            let hit = self.world.first(path, &|entity| entity == own)?;
+            Some(Strike {
+                distance: hit.distance,
+                place: touching(path, hit.distance, hit.normal),
+                normal: hit.normal,
+                target: Target::Player(me, 1.0),
+            })
+        });
+        [body, own, wall]
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 
     /// The first body on the way, through walls and wherever it is touched

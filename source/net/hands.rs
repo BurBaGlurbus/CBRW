@@ -33,6 +33,13 @@ impl Default for Hands {
     }
 }
 
+/// Blades need no ammunition, but nothing can be thrown without (`ItemThrowable.TryUse`
+/// `0xEE3820`).
+fn is_loaded(held: &HeldItem, kind: &Item) -> bool {
+    let endless = kind.ammo == 0 && kind.slot != Slot::Throwable;
+    endless || held.ammo > 0
+}
+
 impl Hands {
     pub fn inventory(&self) -> &Inventory {
         &self.inventory
@@ -56,12 +63,20 @@ impl Hands {
 
     /// The item in the hand, if it can be used now.
     pub fn ready(&self, now: f64) -> Option<(HeldItem, Item)> {
+        self.rested(now)
+            .filter(|(held, kind)| is_loaded(held, kind))
+    }
+
+    /// Whether the item in the hand only lacks ammunition.
+    pub fn is_out_of_ammo(&self, now: f64) -> bool {
+        self.rested(now)
+            .is_some_and(|(held, kind)| !is_loaded(&held, &kind))
+    }
+
+    /// The item in the hand, if its last use is over.
+    fn rested(&self, now: f64) -> Option<(HeldItem, Item)> {
         let held = self.held().filter(|_| now >= self.ready_at)?;
-        let kind = item(held.item)?;
-        // Blades need no ammunition, but nothing can be thrown without (`ItemThrowable.TryUse`
-        // `0xEE3820`).
-        let endless = kind.ammo == 0 && kind.slot != Slot::Throwable;
-        (endless || held.ammo > 0).then_some((held, kind))
+        Some((held, item(held.item)?))
     }
 
     /// Chooses a slot, which may be empty (`EquipItem` `0x1019530`). Returns what the host
@@ -203,6 +218,10 @@ mod tests {
         let mut hands = Hands::default();
         hands.receive(held(GRENADE, 1, 0), 0.0);
         assert!(hands.held().is_some() && hands.ready(9.0).is_none());
+        assert!(hands.is_out_of_ammo(9.0));
+        let mut hands = Hands::default();
+        hands.receive(held(BAT, 2, 0), 0.0);
+        assert!(!hands.is_out_of_ammo(9.0), "a bat needs none");
     }
 
     #[test]
@@ -216,7 +235,8 @@ mod tests {
         assert!(hands.ready(10.6).is_none(), "400 shots in a minute");
         assert!(hands.ready(10.66).is_some());
         hands.used(10.66);
-        assert!(hands.ready(20.0).is_none(), "the magazine is empty");
+        assert!(!hands.is_out_of_ammo(10.7), "it does not even click yet");
+        assert!(hands.is_out_of_ammo(20.0) && hands.ready(20.0).is_none());
         assert_eq!(hands.held(), Some(held(PISTOL, 1, 0)));
     }
 }

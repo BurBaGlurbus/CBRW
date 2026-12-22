@@ -10,7 +10,7 @@ use common::*;
 use fps_controller::net::convert::vector;
 use fps_controller::net::host::World as _;
 use fps_controller::net::packet::{HostPacket, ModeState, PlayerId};
-use fps_controller::net::round::Effect;
+use fps_controller::net::round::{Effect, FULL_HEALTH};
 use fps_controller::net::tables::ModeKind;
 use fps_controller::online::level::{Away, Parts, Piece};
 use fps_controller::online::map::MapWorld;
@@ -618,10 +618,32 @@ fn lava_burns_quietly() {
         })
         .collect();
     assert_eq!(sirens.first(), Some(&true));
+    let burns = game.map_cues().iter().filter(|cue| **cue == MapCue::Burnt);
+    assert_eq!(burns.count() as i32, (FULL_HEALTH - health) / 12);
     assert_eq!(
         game.bots[0].round().player(ME).map(|me| me.alive),
         Some(true)
     );
+}
+
+#[test]
+fn the_statue_turns_away_when_the_round_begins() {
+    let statue = json!({
+        "kind": "statue",
+        "position": [0.0, 0.0, -40.0],
+        "rotation": UPRIGHT,
+    });
+    let map = with_part(flat_map(), statue, json!([]), json!([]));
+    let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    let turns = |game: &Game| -> Vec<MapCue> { game.map_cues().to_vec() };
+    assert_eq!(turns(&game), [MapCue::StatueTurns { red: false }]);
+    let look = HostPacket::RedLight {
+        red: true,
+        seconds: 0.5,
+    };
+    hear(&mut game, look);
+    game.run(0.1);
+    assert_eq!(turns(&game)[1..], [MapCue::StatueTurns { red: true }]);
 }
 
 #[test]
