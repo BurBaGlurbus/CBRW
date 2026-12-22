@@ -1,0 +1,608 @@
+//! What the maps and the modes do to a player: parts that move, break, burn and fall, in an
+//! online game without a window.
+
+mod common;
+
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use common::*;
+use fps_controller::net::convert::vector;
+use fps_controller::net::packet::{HostPacket, ModeState, PlayerId};
+use fps_controller::net::round::Effect;
+use fps_controller::net::tables::ModeKind;
+use fps_controller::online::level::{Away, Parts, Piece};
+use fps_controller::online::modes::tiles::Tile;
+use fps_controller::online::view::View;
+use fps_controller::online::{MapCue, OnlineNews};
+use serde_json::{Value, json};
+
+const UPRIGHT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// A map with one part more.
+fn with_part(map: Value, part: Value, colliders: Value, zones: Value) -> Value {
+    with(
+        map,
+        json!({
+            "parts": [part],
+            "colliders": colliders,
+            "network": { "zones": zones },
+        }),
+    )
+}
+
+/// The same as `block`, but it belongs to a part.
+fn block_of(part: usize, middle: [f32; 3], size: [f32; 3]) -> Value {
+    with(block(middle, size), json!({ "part": part }))
+}
+
+/// The entity that shows a part of the map.
+fn piece(game: &Game, part: usize) -> Entity {
+    let parts = game.app.world().resource::<Parts>();
+    parts.entity(part).expect("a part of the map")
+}
+
+fn is_away(game: &Game, part: usize) -> bool {
+    game.app.world().get::<Away>(piece(game, part)).is_some()
+}
+
+fn place(game: &Game, entity: Entity) -> Vec3 {
+    let world = game.app.world();
+    world.get::<Transform>(entity).expect("a place").translation
+}
+
+/// Puts this player somewhere without waiting. Whoever stands still less than a metre above
+/// a floor stays there, so the player arrives with a little speed.
+fn put(game: &mut Game, place: Vec3) {
+    game.set(Position(place));
+    game.set(LinearVelocity(Vec3::NEG_Y * 2.0));
+}
+
+/// The host tells this player's computer something about the mode.
+fn hear(game: &mut Game, packet: HostPacket) {
+    let news = OnlineNews(fps_controller::net::client::News::Round(Effect::Mode(
+        packet,
+    )));
+    game.app.world_mut().write_message(news);
+}
+
+#[test]
+fn a_block_carries_and_pushes_players() {
+    let slide = json!({
+        "kind": "slide",
+        "position": [0.0, 2.0, 0.0],
+        "rotation": UPRIGHT,
+        "offset": [20.0, 0.0, 0.0],
+        "speed": 0.1,
+        "phase": 0.0,
+    });
+    let map = with_part(
+        flat_map(),
+        slide,
+        json!([block_of(0, [0.0, 0.0, 0.0], [4.0, 4.0, 4.0])]),
+        json!([]),
+    );
+    let mut game = Game::practice_on(map, &[FRIEND]);
+    game.wait_for_everybody();
+    let block = piece(&game, 0);
+    let before = place(&game, block);
+    game.run(1.0);
+    let after = place(&game, block);
+    assert!((after.x - before.x - 2.0).abs() < 0.05, "{before} {after}");
+    // In its way.
+    put(&mut game, Vec3::new(after.x + 3.5, STANDING, 0.0));
+    game.run(2.0);
+    let gap = game.position().x - place(&game, block).x;
+    assert!((2.5..=2.8).contains(&gap), "it pushes: {gap}");
+}
+
+#[test]
+fn a_hammer_throws_players_away() {
+    let turn = json!({
+        "kind": "turn",
+        "position": [0.0, 1.5, 0.0],
+        "rotation": UPRIGHT,
+        "axis": [0.0, 1.0, 0.0],
+        "speed": 90.0,
+        "phase": 0.0,
+    });
+    let boom = with(
+        block_of(0, [0.0, 0.0, 0.0], [12.0, 1.0, 1.0]),
+        json!({ "bounce": {
+            "rest": 0.5,
+            "push": 20.0,
+            "lift": 10.0,
+            "damage": 5,
+            "direction": [0.0, 0.0, 1.0],
+            "middle": null,
+            "stops_fall": false,
+        }}),
+    );
+    let map = with_part(flat_map(), turn, json!([boom]), json!([]));
+    let mut game = Game::practice_on(map, &[FRIEND]);
+    game.wait_for_everybody();
+    put(&mut game, Vec3::new(20.0, STANDING, 0.0));
+    // Unity's rotation around y is clockwise from above, so the arm at +x moves to -z in
+    // Unity, which is +z here.
+    game.run(0.1);
+    let arm = |game: &Game| {
+        let turned = game.app.world().get::<Transform>(piece(game, 0)).unwrap();
+        turned.rotation * Vec3::X
+    };
+    let first = arm(&game);
+    game.run(0.1);
+    let second = arm(&game);
+    let turned = first.angle_between(second).to_degrees();
+    assert!((turned - 9.0).abs() < 0.5, "{turned}");
+    assert!(first.cross(second).y < 0.0, "{first} {second}");
+
+    let ahead = Quat::from_rotation_y(-0.5) * second * 4.0;
+    put(&mut game, ahead.with_y(STANDING));
+    game.forget_cues();
+    game.run_until("a hit", 2.0, |game| !game.map_cues().is_empty());
+    game.frame();
+    let velocity = game.get::<LinearVelocity>().0;
+    assert!(
+        velocity.y > 8.0 && velocity.xz().length() > 15.0,
+        "{velocity}"
+    );
+}
+
+#[test]
+fn jump_pads_and_trigger_bounces_work() {
+    let map = with(
+        flat_map(),
+        json!({ "network": { "zones": [
+            {
+                "kind": "jump_pad",
+                "push": 30.0,
+                "part": null,
+                "shape": volume([10.0, 0.5, 0.0], [4.0, 1.0, 4.0]),
+            },
+        ]}}),
+    );
+    let mut game = Game::practice_on(map, &[FRIEND]);
+    game.wait_for_everybody();
+    game.stand_at(0.0, 0.0);
+    game.forget_cues();
+    game.set(Position(Vec3::new(10.0, STANDING + 2.0, 0.0)));
+    game.run_until("the jump", 1.0, |game| {
+        game.get::<LinearVelocity>().0.y > 20.0
+    });
+    assert!(matches!(game.map_cues(), [MapCue::Bounced { .. }]));
+}
+
+fn stone(index: i32, x: f32) -> Value {
+    json!({
+        "kind": "pane",
+        "position": [x, 10.0, 0.0],
+        "rotation": UPRIGHT,
+        "id": 20 + index,
+        "index": index,
+    })
+}
+
+fn stones() -> Value {
+    let size = [6.0, 0.5, 6.0];
+    let zone = |part| {
+        json!({
+            "kind": "pane",
+            "part": part,
+            "shape": volume([0.0, 0.0, 0.0], size),
+        })
+    };
+    let map = with_part(
+        flat_map(),
+        stone(0, -4.0),
+        json!([block_of(0, [0.0; 3], size)]),
+        json!([zone(0)]),
+    );
+    let map = with_part(
+        map,
+        stone(1, 4.0),
+        json!([block_of(1, [0.0; 3], size)]),
+        json!([zone(1)]),
+    );
+    let object = |index: i32| json!({ "id": 20 + index, "kind": "stone", "position": [0, 10, 0] });
+    with(
+        map,
+        json!({ "network": { "objects": [object(0), object(1)] } }),
+    )
+}
+
+#[test]
+fn one_of_two_stones_breaks() {
+    let mut game = Game::play_on(stones(), ModeKind::SteppingStones, &[FRIEND, STRANGER]);
+    let solid = game.round().facts().solid_stones.clone();
+    assert_eq!(solid.len(), 1);
+    let solid = usize::try_from(solid[0]).unwrap();
+    let x = |stone: usize| if stone == 0 { -4.0 } else { 4.0 };
+    put(&mut game, Vec3::new(x(solid), 13.0, 0.0));
+    game.run(1.5);
+    let height = game.position().y;
+    assert!((height - 12.15).abs() < 0.05, "the solid stone: {height}");
+    assert!(!is_away(&game, solid));
+
+    put(&mut game, Vec3::new(x(1 - solid), 13.0, 0.0));
+    game.run(1.5);
+    let height = game.position().y;
+    assert!((height - STANDING).abs() < 0.05, "the other one: {height}");
+    assert!(is_away(&game, 1 - solid));
+    assert!(matches!(game.map_cues(), [MapCue::StoneBroken { .. }]));
+    let object = 20 + i32::try_from(1 - solid).unwrap();
+    let heard = |news: &fps_controller::net::client::News| matches!(news, fps_controller::net::client::News::Round(Effect::Interacted { player: ME, object: broken }) if *broken == object);
+    assert_eq!(
+        game.bots[0].news.iter().filter(|news| heard(news)).count(),
+        1,
+        "everybody hears of it once"
+    );
+}
+
+#[test]
+fn a_friend_breaks_a_stone_as_well() {
+    let mut game = Game::play_on(stones(), ModeKind::SteppingStones, &[FRIEND, STRANGER]);
+    let solid = usize::try_from(game.round().facts().solid_stones[0]).unwrap();
+    let broken = 1 - solid;
+    let object = 20 + i32::try_from(broken).unwrap();
+    game.bots[0].act(|client, link| client.interact(link, object));
+    game.run(0.1);
+    assert!(is_away(&game, broken));
+    assert!(!is_away(&game, solid));
+}
+
+fn tile(index: i32) -> (Value, Value) {
+    let x = 6.0 + 8.0 * index as f32;
+    (
+        json!({
+            "kind": "tile",
+            "position": [x, 0.25, 0.0],
+            "rotation": UPRIGHT,
+            "index": index,
+            "inward": [0.0, -1.0, 0.0],
+        }),
+        json!({
+            "kind": "tile",
+            "index": index,
+            "part": null,
+            "shape": volume([x, 0.5, 0.0], [6.0, 1.0, 6.0]),
+        }),
+    )
+}
+
+#[test]
+fn tiles_take_the_colour_of_whoever_steps_on_them() {
+    let map = (0..3).fold(flat_map(), |map, index| {
+        let (part, zone) = tile(index);
+        with_part(map, part, json!([]), json!([zone]))
+    });
+    let mut game = Game::play_on(map, ModeKind::TileDrive, &[FRIEND, STRANGER]);
+    let team = |game: &Game, player: PlayerId| {
+        let team = game.round().facts().teams[&player];
+        Some(usize::try_from(team).unwrap())
+    };
+    let color = |game: &Game, part| {
+        game.app
+            .world()
+            .get::<Tile>(piece(game, part))
+            .unwrap()
+            .team
+    };
+    // Whoever has stood on a tile since before the round does not paint it.
+    game.bots[0].go_to(Vec3::new(-10.0, STANDING, 8.0));
+    game.bots[1].go_to(Vec3::new(-10.0, STANDING, -8.0));
+    game.stand_at(-10.0, 0.0);
+    assert_eq!(color(&game, 0), None);
+    game.stand_at(6.0, 0.0);
+    assert_eq!(color(&game, 0), team(&game, ME));
+    assert_eq!(color(&game, 1), None);
+    let depth = place(&game, piece(&game, 0)).y;
+    assert!((depth - 0.1).abs() < 0.001, "it gives way: {depth}");
+    game.bots[0].go_to(Vec3::new(22.0, STANDING, 0.0));
+    game.run(0.6);
+    assert_eq!(color(&game, 2), team(&game, FRIEND));
+    game.stand_at(0.0, 0.0);
+    let depth = place(&game, piece(&game, 0)).y;
+    assert!((depth - 0.25).abs() < 0.001, "it comes back: {depth}");
+}
+
+fn lava_map() -> Value {
+    let platform = json!({
+        "kind": "platform",
+        "position": [0.0, 10.0, 0.0],
+        "rotation": UPRIGHT,
+        "distance": 12.0,
+    });
+    let start = json!({
+        "kind": "start_platform",
+        "position": [0.0, 10.0, 0.0],
+        "rotation": UPRIGHT,
+    });
+    let size = [8.0, 1.0, 8.0];
+    let map = with_part(
+        flat_map(),
+        start,
+        json!([block_of(0, [0.0; 3], size)]),
+        json!([]),
+    );
+    with_part(
+        map,
+        platform,
+        json!([block_of(1, [0.0; 3], size)]),
+        json!([]),
+    )
+}
+
+#[test]
+fn platforms_stand_in_rings_and_sink() {
+    let mut game = Game::on(lava_map(), ModeKind::FallingPlatforms, &[FRIEND, STRANGER]);
+    game.start_round();
+    let count = |game: &mut Game| {
+        let world = game.app.world_mut();
+        world.query::<&Piece>().iter(world).count()
+    };
+    // Four for each of the three players, and the one in the middle.
+    assert_eq!(count(&mut game), 13);
+    let mut places: Vec<Vec3> = {
+        let world = game.app.world_mut();
+        world
+            .query_filtered::<&Transform, With<Piece>>()
+            .iter(world)
+            .map(|place| place.translation)
+            .collect()
+    };
+    places.sort_by(|a, b| a.length().total_cmp(&b.length()));
+    let rings: Vec<i32> = places
+        .iter()
+        .map(|place| (place.xz().length() / 12.0).round() as i32)
+        .collect();
+    assert_eq!(rings, [0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]);
+    let own = game.position();
+    assert!(own.y > 11.0, "everybody starts on a platform: {own}");
+    game.run_until("the round", 15.0, |game| {
+        game.round().phase() == ModeState::Playing
+    });
+    game.run(4.8);
+    assert_eq!(count(&mut game), 11, "two have sunk");
+    let broken = |cue: &&MapCue| matches!(cue, MapCue::PlatformBroken { .. });
+    assert_eq!(game.map_cues().iter().filter(broken).count(), 2);
+}
+
+#[test]
+fn a_block_kills_whoever_stands_below() {
+    let part = json!({
+        "kind": "falling_block",
+        "position": [0.0, 0.0, 0.0],
+        "rotation": UPRIGHT,
+    });
+    let map = with_part(
+        flat_map(),
+        part,
+        json!([block_of(0, [0.0, -0.5, 0.0], [16.0, 3.0, 16.0])]),
+        json!([]),
+    );
+    let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    // The blocks fall to a floor at -21, below the one of this map. Seed 0 is the place at
+    // x 8 and Unity's z 24.
+    put(&mut game, Vec3::new(8.0, STANDING, -24.0));
+    let seed = HostPacket::BlockCrush {
+        speed: 1.0,
+        seed: 0,
+    };
+    hear(&mut game, seed);
+    game.run(1.0);
+    assert!(game.present());
+    // It grows for 1.25 s, waits for 1 s and falls 66 m at 80 m/s.
+    game.run_until("the block", 2.5, |game| !game.present());
+    assert!(game.now > 0.0);
+}
+
+#[test]
+fn a_slab_spares_whoever_stands_in_a_hole() {
+    for (x, dies) in [(20.0, false), (12.0, true)] {
+        let mut game = Game::play(ModeKind::Tag, &[FRIEND, STRANGER]);
+        // The holes of seed 0 are at 20 20, 28 28, 28 -28 and 4 4 in Unity's axes.
+        put(&mut game, Vec3::new(x, STANDING, -20.0));
+        hear(
+            &mut game,
+            HostPacket::FallingBlocks {
+                holes: 4,
+                speed: 1.0,
+                seed: 0,
+            },
+        );
+        // 17 m at 12 m/s, 2.4 s, and then at 80 m/s.
+        game.run(3.7);
+        assert!(game.present(), "the slab is still above");
+        game.run(1.2);
+        assert_eq!(game.present(), !dies, "at {x}");
+    }
+}
+
+fn stage_map() -> Value {
+    let button = |index: i32| {
+        json!({
+            "kind": "stage_button",
+            "position": [-4.0 + 2.0 * index as f32, 1.2, -40.0],
+            "rotation": UPRIGHT,
+            "index": index,
+        })
+    };
+    let stage = json!({
+        "kind": "stage",
+        "position": [0.0, 0.0, -40.0],
+        "rotation": UPRIGHT,
+    });
+    let map = with_part(
+        flat_map(),
+        stage,
+        json!([]),
+        json!([{
+            "kind": "stage",
+            "push": [0.0, 15.0, 20.0],
+            "part": 0,
+            "shape": volume([0.0, 5.0, 0.0], [40.0, 10.0, 20.0]),
+        }]),
+    );
+    (0..5).fold(map, |map, index| {
+        with_part(map, button(index), json!([]), json!([]))
+    })
+}
+
+#[test]
+fn the_stage_is_only_open_for_whose_turn_it_is() {
+    let mut game = Game::play_on(stage_map(), ModeKind::BustlingButtons, &[FRIEND, STRANGER]);
+    game.run_until("the first turn", 5.0, |game| {
+        game.round().facts().turn.is_some()
+    });
+    let turn = |game: &Game| game.round().facts().turn.unwrap().0;
+    let pushed = |game: &mut Game| {
+        put(game, Vec3::new(0.0, STANDING, -38.0));
+        game.run(0.1);
+        game.get::<LinearVelocity>().0.z > 10.0
+    };
+    // Everybody presses until it is this player's turn. A deadly button ends the others.
+    for _ in 0..12 {
+        let current = turn(&game);
+        assert_eq!(is_away(&game, 0), current == ME);
+        if current == ME {
+            assert!(!pushed(&mut game), "this player may come in");
+            break;
+        }
+        assert!(pushed(&mut game), "nobody else may");
+        let button = (0..5)
+            .find(|button| !game.round().facts().pressed.contains(button))
+            .unwrap();
+        for bot in &mut game.bots {
+            if bot.id == current {
+                bot.act(|client, link| client.press_button(link, button));
+            }
+        }
+        let before = game.round().facts().turn;
+        game.run_until("the next turn", 25.0, |game| {
+            game.round().phase() != ModeState::Playing || game.round().facts().turn != before
+        });
+        if game.round().phase() != ModeState::Playing {
+            return;
+        }
+    }
+    let up = place(&game, piece(&game, 3));
+    assert!(
+        (up.y - 3.2).abs() < 0.01 || (up.y - 1.2).abs() < 0.01,
+        "{up}"
+    );
+    // The button in the middle, or the one next to it.
+    let button = [2, 1]
+        .into_iter()
+        .find(|button| !game.round().facts().pressed.contains(button));
+    let Some(button) = button else {
+        return;
+    };
+    let x = -4.0 + 2.0 * button as f32;
+    game.stand_at(x, -37.5);
+    game.tap(KeyCode::KeyE);
+    game.run(0.1);
+    assert!(game.round().facts().pressed.contains(&button));
+    assert!(game.round().frozen(), "whoever presses has to wait");
+}
+
+#[test]
+fn lava_burns_quietly() {
+    let lava = json!({
+        "kind": "pulsing_lava",
+        "position": [0.0, -8.0, 0.0],
+        "rotation": UPRIGHT,
+        "height": 8.5,
+        "low": 1.0,
+        "high": 3.0,
+        "move": 1.0,
+    });
+    let map = with_part(flat_map(), lava, json!([]), json!([]));
+    let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    // Up from 2 to 5 s, and down again at 6 s.
+    game.run(5.9);
+    let health = game.round().health();
+    assert!((28..=52).contains(&health), "about five times 12: {health}");
+    let sirens: Vec<bool> = game
+        .map_cues()
+        .iter()
+        .filter_map(|cue| match cue {
+            MapCue::Siren { on } => Some(*on),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sirens.first(), Some(&true));
+    assert_eq!(
+        game.bots[0].round().player(ME).map(|me| me.alive),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_boulder_rolls_through_players_and_throws_them() {
+    let boulder = json!({
+        "kind": "boulder",
+        "position": [0.0, 0.0, 0.0],
+        "rotation": UPRIGHT,
+    });
+    let zone = json!({
+        "kind": "bounce",
+        "rest": 0.1,
+        "push": 50.0,
+        "lift": 5.0,
+        "damage": 5,
+        "direction": [0.0, 0.0, 1.0],
+        "middle": [0.0, 0.0, 0.0],
+        "stops_fall": false,
+        "part": 0,
+        "shape": { "form": "ball", "center": [0.0, 0.0, 0.0], "radius": 4.1685 },
+    });
+    let map = with(
+        with_part(flat_map(), boulder, json!([]), json!([zone])),
+        json!({ "network": { "boulders": [[50.0, 30.0, 0.0]] } }),
+    );
+    let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    put(&mut game, Vec3::new(52.0, STANDING, 0.0));
+    hear(&mut game, HostPacket::SpawnBoulder { spawner: 0 });
+    hear(&mut game, HostPacket::SpawnBoulder { spawner: 7 });
+    game.run_until("the hit", 2.0, |game| !game.map_cues().is_empty());
+    game.frame();
+    let velocity = game.get::<LinearVelocity>().0;
+    assert!(velocity.x > 5.0, "{velocity}");
+    let world = game.app.world_mut();
+    let place = world
+        .query_filtered::<&Transform, With<Piece>>()
+        .single(world)
+        .expect("one boulder")
+        .translation;
+    assert!(
+        (3.5..=8.0).contains(&place.y),
+        "it lies on the ground: {place}"
+    );
+    game.run(0.3);
+    let cost = 100 - game.round().health();
+    assert_eq!(cost % 5, 0);
+    assert!(cost >= 5);
+    game.run(10.0);
+    let world = game.app.world_mut();
+    assert_eq!(world.query::<&Piece>().iter(world).count(), 0);
+}
+
+#[test]
+fn the_picture_of_the_map_flies() {
+    let mut map = flat_map();
+    map["network"]["overview"] = json!({
+        "position": [50.0, 20.0, 0.0],
+        "rotation": UPRIGHT,
+        "field_of_view": 60.0,
+        "orbit": { "center": [0.0, 0.0, 0.0], "speed": 10.0 },
+    });
+    let mut game = Game::on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    game.start_round();
+    assert!(matches!(game.view(), View::Overview { .. }));
+    let from = game.camera();
+    game.run(1.0);
+    let to = game.camera();
+    let turned = from.translation.xz().angle_to(to.translation.xz());
+    assert!((turned.abs().to_degrees() - 10.0).abs() < 0.3, "{turned}");
+    assert!(to.forward().dot(-to.translation.normalize()) > 0.999);
+    assert_eq!(vector(vector(to.translation)), to.translation);
+}

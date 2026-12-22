@@ -8,7 +8,11 @@
 mod aim;
 pub mod combat;
 pub mod controls;
+mod hazards;
+pub mod level;
 pub mod map;
+pub mod modes;
+pub mod motion;
 pub mod others;
 pub mod own;
 pub mod things;
@@ -48,7 +52,16 @@ impl Plugin for OnlinePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<OnlineNews>()
             .add_message::<combat::CombatCue>()
+            .add_message::<MapCue>()
             .init_resource::<map::MapFacts>()
+            .init_resource::<level::Parts>()
+            .init_resource::<motion::LevelClock>()
+            .init_resource::<hazards::Resting>()
+            .init_resource::<modes::blocks::Stacks>()
+            .init_resource::<modes::platforms::Platforms>()
+            .init_resource::<modes::stage::StageOpen>()
+            .init_resource::<modes::statue::Gaze>()
+            .init_resource::<modes::tiles::Standing>()
             .init_resource::<view::View>()
             .init_resource::<controls::Pointer>()
             .init_resource::<combat::Swing>()
@@ -60,6 +73,8 @@ impl Plugin for OnlinePlugin {
                     .after(InputSystems),
             )
             .add_observer(own::park_new_player)
+            .add_observer(level::hide_piece)
+            .add_observer(level::show_piece)
             .add_systems(
                 PreUpdate,
                 controls::watch_pointer.before(OnlineSystems::Exchange),
@@ -87,8 +102,59 @@ impl Plugin for OnlinePlugin {
                     .after(OnlineSystems::Follow),
             )
             .add_systems(
+                PreUpdate,
+                (
+                    (
+                        hazards::forget_rests,
+                        modes::blocks::forget,
+                        modes::platforms::forget,
+                        modes::stage::number_buttons,
+                        modes::tiles::number_tiles,
+                    )
+                        .run_if(resource_changed::<level::Parts>),
+                    level::show_mode_parts,
+                    online((
+                        modes::blocks::follow,
+                        modes::blocks::stop,
+                        modes::boulders::follow,
+                        modes::platforms::follow,
+                        modes::stage::follow,
+                        modes::statue::follow,
+                        modes::stones::follow,
+                        modes::tiles::follow,
+                    )),
+                )
+                    .chain()
+                    .after(OnlineSystems::Follow),
+            )
+            .add_systems(
                 FixedUpdate,
-                online((others::move_bodies, combat::fly, things::drop_items).chain()),
+                (
+                    online((others::move_bodies, combat::fly, things::drop_items).chain()),
+                    motion::tick,
+                    (
+                        motion::move_parts,
+                        motion::sound_siren,
+                        modes::boulders::wear_off,
+                        online((
+                            modes::blocks::move_blocks,
+                            modes::blocks::move_slab,
+                            modes::platforms::sink,
+                            modes::stage::move_buttons,
+                            modes::statue::turn,
+                            modes::tiles::sink,
+                        )),
+                    ),
+                    hazards::touch_bodies,
+                    hazards::touch_zones,
+                    online((
+                        hazards::burn,
+                        modes::blocks::crush,
+                        modes::stones::step,
+                        modes::tiles::step,
+                    )),
+                )
+                    .chain(),
             )
             .add_systems(FixedPostUpdate, online(settle))
             .add_systems(Update, online((others::turn_models, own::report_falls)))
@@ -118,6 +184,55 @@ fn online<M>(
     systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
 ) -> ScheduleConfigs<ScheduleSystem> {
     systems.run_if(resource_exists::<Online>)
+}
+
+/// What the game has to make heard and seen when something happens in the map.
+#[derive(Message, Debug, Clone, Copy, PartialEq)]
+pub enum MapCue {
+    /// Lava is about to rise, or falls again.
+    Siren {
+        on: bool,
+    },
+    /// Something has thrown this player away.
+    Bounced {
+        place: Vec3,
+    },
+    StoneBroken {
+        place: Vec3,
+    },
+    /// This player has stepped on a tile.
+    TileTouched,
+    /// A platform begins to sink.
+    PlatformCracks {
+        place: Vec3,
+    },
+    PlatformBroken {
+        place: Vec3,
+    },
+    /// The slab of Death From Above.
+    SlabLowers,
+    SlabFalls,
+    SlabLands {
+        place: Vec3,
+    },
+    /// The blocks of Block Drop.
+    BlockGrows {
+        place: Vec3,
+    },
+    BlockFalls {
+        place: Vec3,
+    },
+    BlockLands {
+        place: Vec3,
+    },
+    /// The buttons of the stage.
+    ButtonPressed {
+        place: Vec3,
+    },
+    ButtonsRise,
+    StatueTurns {
+        red: bool,
+    },
 }
 
 /// Everything in the world that only exists because of the lobby. It goes away with it.
@@ -281,7 +396,10 @@ fn exchange(
             host.scene_started(&world);
         }
         if online.client.scene_started(link) {
-            *view = View::Overview { watch: false };
+            *view = View::Overview {
+                watch: false,
+                camera: None,
+            };
         }
     }
     if let Some(host) = &mut online.host {

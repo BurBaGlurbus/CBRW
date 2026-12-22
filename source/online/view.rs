@@ -5,7 +5,7 @@ use super::Online;
 use super::controls::Controls;
 use super::map::{MapFacts, MapWorld, Path};
 use super::others::OtherPlayer;
-use crate::controller::{FpsCamera, FpsLook};
+use crate::controller::{FpsCamera, FpsLook, FpsSettings};
 use crate::net::packet::{ModeState, PlayerId};
 use crate::net::round::Round;
 use bevy::prelude::*;
@@ -39,6 +39,7 @@ pub enum View {
     /// The whole map, while the round has not begun. `watch` is what comes next.
     Overview {
         watch: bool,
+        camera: Option<Transform>,
     },
     Dying(Death),
     Watching(Orbit),
@@ -101,7 +102,7 @@ impl View {
     }
 
     pub(super) fn start_watching(&mut self) {
-        if let Self::Overview { watch } = self {
+        if let Self::Overview { watch, .. } = self {
             *watch = true;
         } else {
             *self = Self::Watching(Orbit::default());
@@ -110,7 +111,7 @@ impl View {
 
     /// The player has seen enough of the map.
     pub fn skip_overview(&mut self) {
-        if let Self::Overview { watch } = *self {
+        if let Self::Overview { watch, .. } = *self {
             *self = Self::Eyes;
             if watch {
                 self.start_watching();
@@ -190,7 +191,11 @@ pub(super) fn steer(
     let seconds = time.delta_secs();
     let next = match &mut *view {
         View::Eyes => None,
-        View::Overview { .. } => {
+        View::Overview { camera, .. } => {
+            if let Some(overview) = &world.facts.overview {
+                let camera = camera.get_or_insert_with(|| overview.start());
+                overview.advance(camera, seconds);
+            }
             if online.round().is_none_or(overview_is_over) {
                 view.skip_overview();
             }
@@ -201,7 +206,7 @@ pub(super) fn steer(
             (death.left <= 0.0).then(|| View::Watching(Orbit::default()))
         }
         View::Watching(_) if controls.wants_to_fly() => {
-            let camera = view.camera(&world.facts).unwrap_or_default();
+            let camera = view.camera().unwrap_or_default();
             let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
             for mut look in &mut looks {
                 look.yaw = yaw.to_degrees();
@@ -310,10 +315,10 @@ impl Orbit {
 
 impl View {
     /// Where the camera is, unless the player sees with their own eyes.
-    fn camera(&self, facts: &MapFacts) -> Option<Transform> {
+    fn camera(&self) -> Option<Transform> {
         match self {
             Self::Eyes => None,
-            Self::Overview { .. } => facts.overview.map(|overview| overview.transform()),
+            Self::Overview { camera, .. } => *camera,
             Self::Dying(death) => Some(death.camera),
             // Until somebody can be watched, the camera stays where it is.
             Self::Watching(orbit) => orbit.player.map(|_| orbit.camera()),
@@ -325,24 +330,46 @@ impl View {
 pub(super) fn place_camera(
     view: Res<View>,
     facts: Res<MapFacts>,
+    settings: Res<FpsSettings>,
     looks: Query<&FpsLook>,
-    mut cameras: Query<&mut FpsCamera>,
+    mut cameras: Query<(&mut FpsCamera, Option<&mut Projection>)>,
 ) {
-    let mut placed = view.camera(&facts);
+    let mut placed = view.camera();
     if let (View::Flying { .. }, Some(camera), Some(look)) =
         (&*view, &mut placed, looks.iter().next())
     {
         camera.rotation = look_rotation(look.yaw, look.pitch);
     }
-    for mut camera in &mut cameras {
+    let angle = match (&*view, &facts.overview) {
+        (View::Overview { .. }, Some(overview)) => overview.field_of_view,
+        _ => settings.fov,
+    };
+    for (mut camera, projection) in &mut cameras {
         camera.placed = placed;
+        set_angle(projection, angle);
+    }
+}
+
+/// How wide the camera sees, in degrees from the lower to the upper edge.
+fn set_angle(projection: Option<Mut<Projection>>, degrees: f32) {
+    if let Some(mut projection) = projection
+        && let Projection::Perspective(lens) = projection.bypass_change_detection()
+        && lens.fov != degrees.to_radians()
+    {
+        lens.fov = degrees.to_radians();
+        projection.set_changed();
     }
 }
 
 /// The lobby is over: the player's eyes are the camera again.
-pub(super) fn release_camera(mut view: ResMut<View>, mut cameras: Query<&mut FpsCamera>) {
+pub(super) fn release_camera(
+    settings: Res<FpsSettings>,
+    mut view: ResMut<View>,
+    mut cameras: Query<(&mut FpsCamera, Option<&mut Projection>)>,
+) {
     *view = View::Eyes;
-    for mut camera in &mut cameras {
+    for (mut camera, projection) in &mut cameras {
         camera.placed = None;
+        set_angle(projection, settings.fov);
     }
 }

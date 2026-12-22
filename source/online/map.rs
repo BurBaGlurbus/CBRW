@@ -1,13 +1,17 @@
 //! What the rules of an online game know about the map that is in the world.
 
+use super::level::{Bounce, Fence, OfStatue, Parts};
+use super::modes::platforms;
 use crate::controller::{FpsController, Ladder, PlayerLayer, Water};
 use crate::net::convert::vector;
 use crate::net::host::{MapObject, SpawnArea, World};
+use avian3d::collision::collider::contact_query::intersection_test;
 use avian3d::prelude::*;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use fastrand::Rng;
 use serde::Deserialize;
+use std::sync::LazyLock;
 
 /// A player's body (`net::movement`): a cylinder around the position that is sent.
 pub const BODY_RADIUS: f32 = 0.6;
@@ -15,25 +19,31 @@ pub const BODY_HALF_HEIGHT: f32 = 1.9;
 /// `SpawnZoneManager.FindGroundedSpawnPosition` `0x170B100`.
 const TRIES: usize = 100;
 const LONGEST_FALL: f32 = 9999.0;
-/// Turning tiles, walls and floors by the importer leaves tiny errors.
-const TOUCH: f32 = 0.01;
+/// `RedLightStatue.CanSeePlayer` casts a ball of this radius from the statue's head.
+const STATUE_SIGHT: f32 = 0.05;
 
 /// The `network` section of a map's `scene.json`, in Bevy's axes.
-#[derive(Resource, Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Resource, Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct MapFacts {
     pub spawn_zones: Vec<SpawnZone>,
     /// Where the teams of Dodgeball appear.
     pub sides: Vec<SpawnZone>,
-    /// Goals, hills and finish lines.
-    pub safe_zones: Vec<Region>,
     /// Players below this height die.
     pub kill_height: Option<f32>,
     pub objects: Vec<Thing>,
-    /// Trigger boxes of the tiles of Tile Drive, in the order of their numbers.
-    pub tiles: Vec<Region>,
+    /// Places that do something when a player is there.
+    pub zones: Vec<Zone>,
+    /// Colours of the four teams of Tile Drive.
+    pub team_colors: Vec<[f32; 3]>,
+    /// Boulders of the Race start here.
+    pub boulders: Vec<Vec3>,
+    /// The head of the statue in Red Light Green Light.
+    pub statue: Option<Vec3>,
     /// Shows the map before a round begins.
-    pub overview: Option<Viewpoint>,
+    pub overview: Option<Overview>,
+    /// Clocks and score boards in the world.
+    pub signs: Vec<Sign>,
 }
 
 /// A level rectangle from which the search for the ground looks down.
@@ -44,18 +54,144 @@ pub struct SpawnZone {
     pub size: Vec2,
 }
 
-/// A box along the axes of the world.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct Region {
-    pub min: Vec3,
-    pub max: Vec3,
+/// A trigger of the original.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Zone {
+    #[serde(flatten)]
+    pub kind: ZoneKind,
+    /// The part of the map that carries it. The shape is relative to this part.
+    pub part: Option<usize>,
+    pub shape: Volume,
 }
 
-impl Region {
-    /// Whether a player at this place reaches into the box.
-    pub fn touches_player(&self, position: Vec3) -> bool {
-        let half = Vec3::new(BODY_RADIUS, BODY_HALF_HEIGHT, BODY_RADIUS) + TOUCH;
-        (position + half).cmpge(self.min).all() && (position - half).cmple(self.max).all()
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ZoneKind {
+    /// Goal, hill or finish line (`RedLightSafeZone`).
+    Safe,
+    /// A stepping stone (`GlassBreak`).
+    Pane,
+    /// `Tile` of Tile Drive.
+    Tile { index: i32 },
+    /// `BustlingButtonInteract`: the player has to look at it.
+    StageButton { index: i32 },
+    /// `StageForceField`: keeps everybody off the stage.
+    Stage { push: Vec3 },
+    /// `JumpPad`.
+    JumpPad { push: f32 },
+    /// `BouncePlayer` without a solid body.
+    Bounce(Bounce),
+}
+
+/// An exact shape that players can reach into.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "VolumeData")]
+pub struct Volume {
+    collider: Collider,
+    center: Vec3,
+    rotation: Quat,
+    /// No point of it is farther from the centre.
+    reach: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "form", rename_all = "snake_case")]
+enum VolumeData {
+    Box {
+        center: Vec3,
+        rotation: Quat,
+        size: Vec3,
+    },
+    Ball {
+        center: Vec3,
+        radius: f32,
+    },
+    Hull {
+        points: Vec<Vec3>,
+    },
+}
+
+impl From<VolumeData> for Volume {
+    fn from(data: VolumeData) -> Self {
+        match data {
+            VolumeData::Box {
+                center,
+                rotation,
+                size,
+            } => Self::block(center, rotation.normalize(), size),
+            VolumeData::Ball { center, radius } => Self {
+                collider: Collider::sphere(radius),
+                center,
+                rotation: Quat::IDENTITY,
+                reach: radius,
+            },
+            VolumeData::Hull { points } => Self::hull(&points),
+        }
+    }
+}
+
+/// Everybody's body for triggers.
+static PLAYER: LazyLock<Collider> =
+    LazyLock::new(|| Collider::cylinder(BODY_RADIUS, BODY_HALF_HEIGHT * 2.0));
+
+impl Volume {
+    pub fn block(center: Vec3, rotation: Quat, size: Vec3) -> Self {
+        Self {
+            collider: Collider::cuboid(size.x, size.y, size.z),
+            center,
+            rotation,
+            reach: size.length() * 0.5,
+        }
+    }
+
+    /// The convex shape around these points.
+    fn hull(points: &[Vec3]) -> Self {
+        let (min, max) = points
+            .iter()
+            .fold((Vec3::MAX, Vec3::MIN), |(min, max), &point| {
+                (min.min(point), max.max(point))
+            });
+        let center = (min + max) * 0.5;
+        let around: Vec<Vec3> = points.iter().map(|&point| point - center).collect();
+        let size = max - min;
+        match Collider::convex_hull(&around) {
+            Some(collider) => Self {
+                collider,
+                center,
+                rotation: Quat::IDENTITY,
+                reach: size.length() * 0.5,
+            },
+            None => Self::block(center, Quat::IDENTITY, size),
+        }
+    }
+
+    /// Whether a player at this place reaches into it. `carrier` is the pose of the part
+    /// that it belongs to.
+    pub fn touches_player(&self, carrier: &Transform, player: Vec3) -> bool {
+        let center = carrier.transform_point(self.center);
+        let farthest = self.reach + BODY_HALF_HEIGHT + BODY_RADIUS;
+        if center.distance_squared(player) > farthest * farthest {
+            return false;
+        }
+        let rotation = carrier.rotation * self.rotation;
+        intersection_test(
+            &self.collider,
+            center,
+            rotation,
+            &PLAYER,
+            player,
+            Quat::IDENTITY,
+        )
+        .unwrap_or(false)
+    }
+
+    /// How far a ray flies until it meets the shape.
+    pub fn meets_ray(&self, carrier: &Transform, from: Vec3, to: Dir3, length: f32) -> Option<f32> {
+        let center = carrier.transform_point(self.center);
+        let rotation = carrier.rotation * self.rotation;
+        self.collider
+            .cast_ray(center, rotation, from, to.as_vec3(), length, true)
+            .map(|(distance, _)| distance)
     }
 }
 
@@ -77,24 +213,101 @@ pub enum ThingKind {
     Other,
 }
 
+/// The camera that shows the map before a round (`MapCamera`).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-pub struct Viewpoint {
+pub struct Overview {
     pub position: Vec3,
     pub rotation: Quat,
+    /// Degrees from the lower to the upper edge of the picture.
+    pub field_of_view: f32,
+    #[serde(default)]
+    pub orbit: Option<OverviewOrbit>,
+    #[serde(default)]
+    pub approach: Option<OverviewApproach>,
 }
 
-impl Viewpoint {
-    pub fn transform(&self) -> Transform {
+/// `RotateAround`: the camera circles around a point and looks at it.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct OverviewOrbit {
+    pub center: Vec3,
+    /// Degrees per second around the axis that points up.
+    pub speed: f32,
+}
+
+/// `CameraMove`: the camera glides towards a point, slower and slower.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct OverviewApproach {
+    pub target: Vec3,
+    /// Share of the remaining way per second.
+    pub speed: f32,
+    /// It turns to the target.
+    pub look: bool,
+}
+
+impl Overview {
+    pub fn start(&self) -> Transform {
         Transform::from_translation(self.position).with_rotation(self.rotation)
     }
+
+    /// Moves the camera on by one frame.
+    pub fn advance(&self, camera: &mut Transform, seconds: f32) {
+        if let Some(orbit) = self.orbit {
+            let turn = Quat::from_rotation_y((orbit.speed * seconds).to_radians());
+            camera.translation = orbit.center + turn * (camera.translation - orbit.center);
+            camera.look_at(orbit.center, Vec3::Y);
+        }
+        if let Some(approach) = self.approach {
+            let share = (seconds * approach.speed).clamp(0.0, 1.0);
+            camera.translation = camera.translation.lerp(approach.target, share);
+            if approach.look {
+                camera.look_at(approach.target, Vec3::Y);
+            }
+        }
+    }
+}
+
+/// A text in the world that the game writes anew all the time.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Sign {
+    pub kind: SignKind,
+    pub center: Vec3,
+    /// Its x axis runs along the line, y points up and z towards the reader.
+    pub rotation: Quat,
+    pub size: Vec2,
+    /// Height of a line in metres.
+    pub font_size: f32,
+    pub color: [f32; 4],
+    /// What it says in the file.
+    pub text: String,
+    /// It belongs to a part of the map that only some modes have.
+    pub part: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignKind {
+    /// `GameModeTimer`.
+    RoundTime,
+    FreezeTime,
+    /// `HatScoreboard` and `KingScoreboard`.
+    HatScores,
+    KingScores,
+    /// `ButtonTimer`.
+    TurnTime,
+    TurnNow,
+    TurnNext,
+    /// `WaitingCountdown`.
+    Countdown,
 }
 
 /// The map as the host's rules see it. They count in the packets' axes.
 #[derive(SystemParam)]
 pub struct MapWorld<'w, 's> {
     pub facts: Res<'w, MapFacts>,
+    parts: Res<'w, Parts>,
     spatial: SpatialQuery<'w, 's>,
     not_ground: Query<'w, 's, (), NotGround>,
+    statue: Query<'w, 's, (), With<OfStatue>>,
 }
 
 /// The way of a bullet, or of a ball if it has a thickness.
@@ -117,12 +330,13 @@ pub struct Contact {
     pub normal: Vec3,
 }
 
-/// Players, water and ladders do not carry anybody.
+/// Players, water, ladders and the fence of Dodgeball do not carry or stop anything.
 type NotGround = Or<(
     With<PlayerLayer>,
     With<FpsController>,
     With<Water>,
     With<Ladder>,
+    With<Fence>,
     With<Sensor>,
 )>;
 
@@ -193,10 +407,38 @@ impl MapWorld<'_, '_> {
         let offset = Vec3::new(part() * zone.size.x, 0.0, part() * zone.size.y);
         self.ground_below(zone.center + offset)
     }
+
+    /// The zones that count in this mode, with the pose of the part that carries them.
+    /// (Zones on moving parts have rules of their own.)
+    fn zones(&self) -> impl Iterator<Item = (&Zone, Transform)> {
+        self.facts.zones.iter().filter_map(|zone| {
+            let Some(part) = zone.part else {
+                return Some((zone, Transform::IDENTITY));
+            };
+            let pose = self.parts.pose(part)?;
+            self.parts.in_mode(part).then_some((zone, pose))
+        })
+    }
+
+    /// The tiles of Tile Drive that a player here touches.
+    pub fn tiles_at(&self, place: Vec3) -> impl Iterator<Item = i32> {
+        self.zones()
+            .filter_map(move |(zone, pose)| match zone.kind {
+                ZoneKind::Tile { index } => {
+                    zone.shape.touches_player(&pose, place).then_some(index)
+                }
+                _ => None,
+            })
+    }
 }
 
 impl World for MapWorld<'_, '_> {
     fn ground(&mut self, area: SpawnArea, random: &mut Rng) -> Option<Vec3> {
+        if let SpawnArea::Platform(index) = area
+            && let Some(top) = platforms::top(&self.parts, index)
+        {
+            return Some(vector(top));
+        }
         let zones: &[SpawnZone] = &self.facts.spawn_zones;
         let zone = match area {
             SpawnArea::Side(side) => self.facts.sides.get(side),
@@ -231,20 +473,31 @@ impl World for MapWorld<'_, '_> {
 
     fn is_safe(&self, player: Vec3) -> bool {
         let at = vector(player);
-        self.facts
-            .safe_zones
-            .iter()
-            .any(|zone| zone.touches_player(at))
+        self.zones()
+            .any(|(zone, pose)| zone.kind == ZoneKind::Safe && zone.shape.touches_player(&pose, at))
+    }
+
+    fn statue_sees(&self, player: Vec3) -> bool {
+        let Some(head) = self.facts.statue else {
+            return true;
+        };
+        let way = vector(player) - head;
+        let Ok((direction, length)) = Dir3::new_and_length(way) else {
+            return true;
+        };
+        let sight = Path {
+            from: head,
+            direction,
+            length: length - BODY_RADIUS,
+            thickness: STATUE_SIGHT,
+        };
+        let in_the_way =
+            |entity| !self.not_ground.contains(entity) && !self.statue.contains(entity);
+        self.first(sight, &in_the_way).is_none()
     }
 
     fn tile(&self, player: Vec3) -> Option<i32> {
-        let at = vector(player);
-        let place = self
-            .facts
-            .tiles
-            .iter()
-            .position(|tile| tile.touches_player(at))?;
-        i32::try_from(place).ok()
+        self.tiles_at(vector(player)).next()
     }
 
     fn below(&self, position: Vec3) -> Vec3 {

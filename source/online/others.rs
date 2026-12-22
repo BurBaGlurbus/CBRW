@@ -3,7 +3,7 @@
 
 use super::map::{BODY_HALF_HEIGHT, BODY_RADIUS};
 use super::{Online, SceneThing};
-use crate::controller::PlayerLayer;
+use crate::controller::{PLAYERS, PlayerLayer};
 use crate::net::convert::{rotation, vector};
 use crate::net::packet::PlayerId;
 use crate::net::round::Player;
@@ -80,6 +80,7 @@ fn spawn(commands: &mut Commands, id: PlayerId, player: &Player) {
         OtherPlayer(id),
         SceneThing,
         PlayerLayer,
+        PLAYERS,
         Transform::from_translation(vector(player.body.position)),
         Visibility::default(),
         RigidBody::Kinematic,

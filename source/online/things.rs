@@ -1,9 +1,10 @@
-//! What this player can pick up or press: snowball piles, the ready button and the items
-//! that somebody has dropped (`DetectItems`, `ItemPrefab`).
+//! What this player can pick up or press: snowball piles, buttons and the items that somebody
+//! has dropped (`DetectItems`, `ItemPrefab`).
 
 use super::aim::Eyes;
 use super::controls::Controls;
 use super::map::{MapFacts, MapWorld, Thing, ThingKind};
+use super::modes::stage::StageButton;
 use super::{Online, SceneThing};
 use crate::net::convert::vector;
 use crate::net::items::{Slot, item};
@@ -48,11 +49,19 @@ pub struct DroppedItem {
     speed: f32,
 }
 
-/// What the interact key would use now.
+/// Something that the interact key works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    /// Everything with a number that the host knows.
+    Object(i32),
+    /// A button of the stage of Bustling Buttons.
+    StageButton(i32),
+}
+
+/// What the interact key would use now. The game outlines it.
 #[derive(Resource, Debug, Default)]
 pub struct Reach {
-    /// The number of the object, which the game outlines.
-    pub object: Option<i32>,
+    pub target: Option<Target>,
     next_look: f32,
     /// Until when an object rests.
     rests: BTreeMap<i32, f64>,
@@ -60,7 +69,7 @@ pub struct Reach {
 
 /// One object that can be used, as a ball.
 struct Candidate {
-    object: i32,
+    target: Target,
     /// The object's own position, which is what counts between two of them.
     position: Vec3,
     center: Vec3,
@@ -75,7 +84,7 @@ impl Candidate {
             ThingKind::Stone | ThingKind::Other => return None,
         };
         Some(Self {
-            object: thing.id,
+            target: Target::Object(thing.id),
             position: thing.position,
             center: thing.position + offset,
             radius,
@@ -84,10 +93,20 @@ impl Candidate {
 
     fn dropped(item: &DroppedItem, place: Vec3) -> Self {
         Self {
-            object: item.object,
+            target: Target::Object(item.object),
             position: place,
             center: place,
             radius: ITEM_RADIUS,
+        }
+    }
+
+    /// `BustlingButtonInteract` is a box in front of the button.
+    fn stage_button(button: &StageButton, place: Vec3) -> Self {
+        Self {
+            target: Target::StageButton(button.index),
+            position: place,
+            center: place,
+            radius: BUTTON_RADIUS,
         }
     }
 
@@ -112,7 +131,7 @@ impl Candidate {
 }
 
 /// The object next to where the eyes look.
-fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<i32> {
+fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<Target> {
     let (from, direction) = (eyes.translation, *eyes.forward());
     let way = candidates
         .iter()
@@ -128,7 +147,7 @@ fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<i32> {
                 .distance_squared(aim)
                 .total_cmp(&b.position.distance_squared(aim))
         })
-        .map(|candidate| candidate.object)
+        .map(|candidate| candidate.target)
 }
 
 /// Looks for something to use five times a second.
@@ -137,10 +156,13 @@ pub(super) fn look_around(
     eyes: Eyes,
     facts: Res<MapFacts>,
     dropped: Query<(&DroppedItem, &Transform)>,
+    buttons: Query<(&StageButton, &Transform)>,
     mut reach: ResMut<Reach>,
 ) {
     let Some(eyes) = eyes.view() else {
-        reach.object = None;
+        if reach.target.is_some() {
+            reach.target = None;
+        }
         return;
     };
     reach.next_look -= time.delta_secs();
@@ -159,9 +181,15 @@ pub(super) fn look_around(
             .filter(|(thing, _)| item(thing.item).is_some_and(|kind| kind.slot != Slot::Other))
             .map(|(thing, place)| Candidate::dropped(thing, place.translation)),
     );
-    let object = choose(&candidates, &eyes);
-    if reach.object != object {
-        reach.object = object;
+    candidates.extend(
+        buttons
+            .iter()
+            .filter(|(button, _)| button.ready)
+            .map(|(button, place)| Candidate::stage_button(button, place.translation)),
+    );
+    let target = choose(&candidates, &eyes);
+    if reach.target != target {
+        reach.target = target;
     }
 }
 
@@ -182,11 +210,16 @@ pub(super) fn use_things(
     if controls.hit(controls.keys().drop) {
         online.act(|client, link| client.drop_item(link));
     }
-    let Some(object) = reach
-        .object
-        .filter(|_| controls.hit(controls.keys().interact))
-    else {
-        return;
+    let target = reach
+        .target
+        .filter(|_| controls.hit(controls.keys().interact));
+    let object = match target {
+        Some(Target::Object(object)) => object,
+        Some(Target::StageButton(button)) => {
+            online.act(|client, link| client.press_button(link, button));
+            return;
+        }
+        None => return,
     };
     let now = time.elapsed_secs_f64();
     if reach.rests.get(&object).is_some_and(|&until| now < until) {
@@ -208,7 +241,7 @@ pub(super) fn use_things(
 /// A new map: the old numbers mean nothing any more.
 pub(super) fn forget_things(online: Option<Res<Online>>, mut reach: ResMut<Reach>) {
     let gone = online.is_none_or(|online| !online.in_scene());
-    if gone && (reach.object.is_some() || !reach.rests.is_empty()) {
+    if gone && (reach.target.is_some() || !reach.rests.is_empty()) {
         *reach = Reach::default();
     }
 }
@@ -274,7 +307,7 @@ mod tests {
 
     fn pile(object: i32, position: Vec3) -> Candidate {
         Candidate {
-            object,
+            target: Target::Object(object),
             position,
             center: position,
             radius: 1.0,
@@ -288,11 +321,14 @@ mod tests {
         let right = pile(2, Vec3::new(1.5, 0.0, -3.0));
         let behind = pile(3, Vec3::new(0.0, 0.0, 3.0));
         let far = pile(4, Vec3::new(0.0, 0.0, -8.0));
-        assert_eq!(choose(&[left, right, behind, far], &eyes), Some(1));
+        assert_eq!(
+            choose(&[left, right, behind, far], &eyes),
+            Some(Target::Object(1))
+        );
         // Everything within reach counts, also behind the player's back.
         let behind = pile(3, Vec3::new(0.0, 0.0, 3.0));
         let far = pile(4, Vec3::new(0.0, 0.0, -8.0));
-        assert_eq!(choose(&[behind, far], &eyes), Some(3));
+        assert_eq!(choose(&[behind, far], &eyes), Some(Target::Object(3)));
         let far = pile(4, Vec3::new(0.0, 0.0, -8.0));
         assert_eq!(choose(&[far], &eyes), None);
     }
@@ -307,9 +343,9 @@ mod tests {
         // Without a hit the aim is 2.75 m ahead, where the second one is nearer.
         let near = small(1, Vec3::new(0.0, 0.0, -1.0));
         let beside = small(2, Vec3::new(0.5, 0.0, -2.6));
-        assert_eq!(choose(&[near, beside], &eyes), Some(1));
+        assert_eq!(choose(&[near, beside], &eyes), Some(Target::Object(1)));
         let near = small(1, Vec3::new(0.0, 0.5, -1.0));
         let beside = small(2, Vec3::new(0.5, 0.0, -2.6));
-        assert_eq!(choose(&[near, beside], &eyes), Some(2));
+        assert_eq!(choose(&[near, beside], &eyes), Some(Target::Object(2)));
     }
 }
