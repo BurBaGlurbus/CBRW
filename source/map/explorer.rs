@@ -3,9 +3,12 @@
 
 use crate::{
     AppMode,
-    map::grass::{
-        CrabGrassMaterial, GrassLightingContext, MapGrassField, spawn_grass_fields,
-        update_grass_player_position,
+    map::{
+        grass::{
+            CrabGrassMaterial, GrassLightingContext, MapGrassField, spawn_grass_fields,
+            update_grass_player_position,
+        },
+        standard::{CrabStandardMaterial, CrabStandardUniform, StandardFallbackTextures},
     },
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
@@ -126,6 +129,8 @@ struct SkyboxCubeCache {
 #[derive(Resource, Default)]
 struct MapBaseFog {
     fog: Option<DistanceFog>,
+    std_color_mode: Vec4,
+    std_params: Vec4,
     was_underwater: bool,
 }
 
@@ -259,6 +264,10 @@ struct MapBatch {
     bump: f32,
     #[serde(default = "default_true")]
     specular: bool,
+    #[serde(default)]
+    specular_workflow: bool,
+    #[serde(default = "default_spec_color")]
+    spec_color: [f32; 3],
     alpha_mode: String,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
@@ -268,6 +277,14 @@ struct MapBatch {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_spec_color() -> [f32; 3] {
+    [0.2209163, 0.2209163, 0.2209163]
+}
+
+fn default_reflection_intensity() -> f32 {
+    0.15
 }
 
 #[derive(Deserialize)]
@@ -377,6 +394,8 @@ struct MapScene {
     ambient: [f32; 3],
     #[serde(default = "default_one")]
     ambient_intensity: f32,
+    #[serde(default = "default_reflection_intensity")]
+    reflection_intensity: f32,
     sky: [f32; 3],
     #[serde(default)]
     skybox: MapSkybox,
@@ -481,16 +500,20 @@ pub fn install(app: &mut App) -> io::Result<()> {
     embedded_asset!(app, "source", "skybox.wesl");
     embedded_asset!(app, "source", "liquid.wesl");
     embedded_asset!(app, "source", "grass.wesl");
+    embedded_asset!(app, "source", "grass_prepass.wesl");
+    embedded_asset!(app, "source", "standard.wesl");
     app.add_plugins((
         MaterialPlugin::<CrabSkyboxMaterial>::default(),
         MaterialPlugin::<CrabLiquidMaterial>::default(),
         MaterialPlugin::<CrabGrassMaterial>::default(),
+        MaterialPlugin::<CrabStandardMaterial>::default(),
     ))
     .insert_resource(MapCatalog { entries })
     .insert_resource(initial)
     .init_resource::<MapPickerState>()
     .init_resource::<PauseMenuState>()
     .init_resource::<SkyboxCubeCache>()
+    .init_resource::<StandardFallbackTextures>()
     .init_resource::<MapBaseFog>()
     .add_systems(OnEnter(AppMode::Map), spawn_active_map)
     .add_systems(OnExit(AppMode::Map), despawn_map)
@@ -664,8 +687,10 @@ fn reload_map_if_requested(
     mut sky_mats: ResMut<Assets<CrabSkyboxMaterial>>,
     mut liq_mats: ResMut<Assets<CrabLiquidMaterial>>,
     mut grass_mats: ResMut<Assets<CrabGrassMaterial>>,
+    mut std_mats: ResMut<Assets<CrabStandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut sky_cache: ResMut<SkyboxCubeCache>,
+    mut fallbacks: ResMut<StandardFallbackTextures>,
     mut base_fog: ResMut<MapBaseFog>,
 ) {
     if !active_map.reload {
@@ -684,8 +709,10 @@ fn reload_map_if_requested(
         &mut sky_mats,
         &mut liq_mats,
         &mut grass_mats,
+        &mut std_mats,
         &mut images,
         &mut sky_cache,
+        &mut fallbacks,
         &mut base_fog,
     );
 }
@@ -700,8 +727,10 @@ fn spawn_active_map(
     mut sky_mats: ResMut<Assets<CrabSkyboxMaterial>>,
     mut liq_mats: ResMut<Assets<CrabLiquidMaterial>>,
     mut grass_mats: ResMut<Assets<CrabGrassMaterial>>,
+    mut std_mats: ResMut<Assets<CrabStandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut sky_cache: ResMut<SkyboxCubeCache>,
+    mut fallbacks: ResMut<StandardFallbackTextures>,
     mut base_fog: ResMut<MapBaseFog>,
 ) {
     active_map.reload = false;
@@ -714,8 +743,10 @@ fn spawn_active_map(
         &mut sky_mats,
         &mut liq_mats,
         &mut grass_mats,
+        &mut std_mats,
         &mut images,
         &mut sky_cache,
+        &mut fallbacks,
         &mut base_fog,
     );
     spawn_explorer_hud(commands);
@@ -987,8 +1018,10 @@ fn load_map_into_world(
     sky_mats: &mut Assets<CrabSkyboxMaterial>,
     liq_mats: &mut Assets<CrabLiquidMaterial>,
     grass_mats: &mut Assets<CrabGrassMaterial>,
+    std_mats: &mut Assets<CrabStandardMaterial>,
     images: &mut Assets<Image>,
     sky_cache: &mut SkyboxCubeCache,
+    fallbacks: &mut StandardFallbackTextures,
     base_fog: &mut MapBaseFog,
 ) {
     let dest = ensure_map_imported(active_map.id).expect("Failed to import map");
@@ -1013,12 +1046,54 @@ fn load_map_into_world(
     let mut tex_cache = HashMap::new();
     let mut screen_tex: Option<Handle<Image>> = None;
 
-    let sun_dir = scene
-        .lights
-        .iter()
-        .find(|l| l.kind == 1)
+    let dir_light_opt = scene.lights.iter().find(|l| l.kind == 1);
+    let sun_dir = dir_light_opt
         .map(|l| Vec3::from_array(l.dir).normalize_or(Vec3::new(-0.3, -0.8, -0.5)))
         .unwrap_or(Vec3::new(-0.3, -0.8, -0.5));
+    let sun_color_gamma = dir_light_opt
+        .map(|l| {
+            Vec3::new(
+                l.color[0] * l.intensity,
+                l.color[1] * l.intensity,
+                l.color[2] * l.intensity,
+            )
+        })
+        .unwrap_or(Vec3::ZERO);
+    let sun_shadow_strength = dir_light_opt
+        .map(|l| if l.shadows { l.shadow_strength } else { 0.0 })
+        .unwrap_or(0.0);
+    let has_dir_light_f = if dir_light_opt.is_some() { 1.0 } else { 0.0 };
+
+    // Exact Unity `ShadeSH9` flat ambient: all 67 maps use `m_AmbientMode == 3` (Flat),
+    // where Unity evaluates `m_AmbientSkyColor` directly and ignores `m_AmbientIntensity`
+    // (`m_AmbientIntensity` only applies in `m_AmbientMode == 0` Skybox mode).
+    let ambient_gamma = Vec3::new(scene.ambient[0], scene.ambient[1], scene.ambient[2]);
+
+    // Pack up to 4 local Point/Spot lights for `CrabStandardMaterial` (all 67 maps have <= 2)
+    let mut local_pos_range = [Vec4::ZERO; 4];
+    let mut local_col_type = [Vec4::ZERO; 4];
+    let mut local_dir_cos = [Vec4::ZERO; 4];
+    let mut n_local = 0usize;
+    for l in &scene.lights {
+        if l.kind != 1 && n_local < 4 {
+            let ldir = Vec3::from_array(l.dir).normalize_or(Vec3::NEG_Y);
+            local_pos_range[n_local] = Vec4::new(l.pos[0], l.pos[1], l.pos[2], l.range.max(0.5));
+            local_col_type[n_local] = Vec4::new(
+                l.color[0] * l.intensity,
+                l.color[1] * l.intensity,
+                l.color[2] * l.intensity,
+                l.kind as f32,
+            );
+            local_dir_cos[n_local] = Vec4::new(
+                ldir.x,
+                ldir.y,
+                ldir.z,
+                (l.spot_angle * 0.5).to_radians().cos(),
+            );
+            n_local += 1;
+        }
+    }
+
     let (fog_mode_f, fog_density, fog_start, fog_end, fog_lin) = if let Some(fog) = &scene.fog {
         let lin = Color::srgb(fog.color[0], fog.color[1], fog.color[2]).to_linear();
         (
@@ -1038,8 +1113,13 @@ fn load_map_into_world(
             Vec3::new(lin.red, lin.green, lin.blue),
         )
     };
+    base_fog.std_color_mode = Vec4::new(fog_lin.x, fog_lin.y, fog_lin.z, fog_mode_f);
+    base_fog.std_params = Vec4::new(fog_density, fog_start, fog_end, 0.0);
 
-    // 1. Render meshes (Standard PBR + Stylized Liquid shader + Digital RoundTimer screens)
+    let (white_srgb, flat_normal, white_linear, dummy_cube) = fallbacks.get_or_init(images);
+    let sky_cube_handle = load_skybox_cube(sky_cache, images).unwrap_or(dummy_cube);
+
+    // 1. Render meshes (1:1 Unity Gamma Standard/Specular + Stylized Liquid + Digital RoundTimer screens)
     for b in &scene.batches {
         if b.count == 0 {
             continue;
@@ -1129,35 +1209,77 @@ fn load_map_into_world(
             let _ = mesh.generate_tangents();
             load_map_texture(&tex_root, id, *w, *h, true, &mut tex_cache, images)
         });
+        let has_normal_f = if normal_map_texture.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         let occlusion_texture = b.occlusion.as_ref().and_then(|(id, w, h)| {
             load_map_texture(&tex_root, id, *w, *h, true, &mut tex_cache, images)
         });
 
         let [r, g, bl, a] = b.color;
         let [er, eg, eb] = b.glow;
-        let alpha_mode = match b.alpha_mode.as_str() {
-            "blend" => AlphaMode::Blend,
-            "mask" => AlphaMode::Mask(0.5),
-            _ => AlphaMode::Opaque,
+        let (alpha_mode, alpha_cut) = match b.alpha_mode.as_str() {
+            "blend" => (AlphaMode::Blend, 0.0),
+            "mask" => (AlphaMode::Mask(0.5), 0.5),
+            _ => (AlphaMode::Opaque, 0.0),
         };
-        let mat = mats.add(StandardMaterial {
-            base_color: Color::srgba(r, g, bl, a),
-            base_color_texture,
-            normal_map_texture,
-            occlusion_texture,
-            flip_normal_map_y: true,
-            perceptual_roughness: (1.0 - b.gloss).clamp(0.12, 1.0),
-            metallic: b.metallic.clamp(0.0, 1.0),
-            reflectance: if b.specular { 0.5 } else { 0.0 },
-            emissive: LinearRgba::new(er, eg, eb, 1.0),
-            alpha_mode,
-            double_sided: alpha_mode != AlphaMode::Opaque || b.shader_kind == "grass",
-            cull_mode: if alpha_mode != AlphaMode::Opaque || b.shader_kind == "grass" {
-                None
-            } else {
-                Some(Face::Back)
+        let double_sided = alpha_mode != AlphaMode::Opaque || b.shader_kind == "grass";
+        let sb = &scene.skybox;
+        let mat = std_mats.add(CrabStandardMaterial {
+            base_tex: base_color_texture.unwrap_or_else(|| white_srgb.clone()),
+            norm_tex: normal_map_texture.unwrap_or_else(|| flat_normal.clone()),
+            occ_tex: occlusion_texture.unwrap_or_else(|| white_linear.clone()),
+            sky_cube: sky_cube_handle.clone(),
+            uniform: CrabStandardUniform {
+                base_color: Vec4::new(r, g, bl, a),
+                emissive_alpha_cut: Vec4::new(er, eg, eb, alpha_cut),
+                spec_workflow: Vec4::new(
+                    b.spec_color[0],
+                    b.spec_color[1],
+                    b.spec_color[2],
+                    if b.specular_workflow { 1.0 } else { 0.0 },
+                ),
+                surface: Vec4::new(
+                    b.gloss,
+                    b.metallic,
+                    if b.specular { 1.0 } else { 0.0 },
+                    has_normal_f,
+                ),
+                ambient_refl: Vec4::new(
+                    ambient_gamma.x,
+                    ambient_gamma.y,
+                    ambient_gamma.z,
+                    scene.reflection_intensity,
+                ),
+                sun_dir_shadow: Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, sun_shadow_strength),
+                sun_color_gamma: Vec4::new(
+                    sun_color_gamma.x,
+                    sun_color_gamma.y,
+                    sun_color_gamma.z,
+                    has_dir_light_f,
+                ),
+                sky_tint_exp: Vec4::new(
+                    2.0 * sb.tint[0],
+                    2.0 * sb.tint[1],
+                    2.0 * sb.tint[2],
+                    sb.exposure,
+                ),
+                sky_rot_ssao: Vec4::new(
+                    sb.rotation.to_radians(),
+                    sb.rotation_speed,
+                    0.37, // Exact `GamePP` (`sa0#1089`) AmbientOcclusion intensity
+                    n_local as f32,
+                ),
+                fog_color_mode: base_fog.std_color_mode,
+                fog_params: base_fog.std_params,
+                local_pos_range,
+                local_col_type,
+                local_dir_cos,
             },
-            ..default()
+            alpha_mode,
+            double_sided,
         });
         let _ = b.bump;
         let mut ent = commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
@@ -1168,30 +1290,16 @@ fn load_map_into_world(
 
     // 1b. Geometry Grass fields (`Custom/Grass Geometry Shader 3`: DesertGrass, GreenGrass)
     if !scene.grass_fields.is_empty() {
-        let dir_light = scene.lights.iter().find(|l| l.kind == 1);
-        let sun_color_gamma = dir_light
-            .map(|l| {
-                [
-                    l.color[0] * l.intensity,
-                    l.color[1] * l.intensity,
-                    l.color[2] * l.intensity,
-                ]
-            })
-            .unwrap_or([0.5, 0.48, 0.42]);
-        let shadow_strength = dir_light.map(|l| l.shadow_strength).unwrap_or(0.65);
-        // Calibrated to live Steam Crab Game Plains & Desert grass luminance (mean ~135 green on Plains, ~195 on Desert)
-        let amb_scale = scene.ambient_intensity * 0.75;
-        let ambient_gamma = [
-            scene.ambient[0] * amb_scale,
-            scene.ambient[1] * amb_scale,
-            scene.ambient[2] * amb_scale,
-        ];
+        let shadow_strength = dir_light_opt.map(|l| l.shadow_strength).unwrap_or(0.65);
+        // Exact Unity `glstate_lightmodel_ambient` (`cb1[0]` in DXBC `Custom/Grass Geometry Shader 3`):
+        // equals `m_AmbientSkyColor * 0.5` in Unity 2019.4 Gamma Flat mode (`m_AmbientMode == 3`).
+        let grass_amb = ambient_gamma * 0.5;
         spawn_grass_fields(
             &dest,
             &scene.grass_fields,
             GrassLightingContext {
-                sun_color_gamma,
-                ambient_gamma,
+                sun_color_gamma: sun_color_gamma.to_array(),
+                ambient_gamma: grass_amb.to_array(),
                 shadow_strength,
                 fog_mode: fog_mode_f,
                 fog_density,
@@ -1657,6 +1765,7 @@ fn tick_underwater_effect(
     player: Query<&FpsController>,
     cams: Query<Entity, With<Camera3d>>,
     mut overlay: Query<&mut Visibility, With<MapUnderwaterOverlay>>,
+    mut std_mats: ResMut<Assets<CrabStandardMaterial>>,
 ) {
     let underwater = player.iter().next().is_some_and(|c| c.underwater);
     if underwater == base_fog.was_underwater {
@@ -1669,6 +1778,19 @@ fn tick_underwater_effect(
         } else {
             Visibility::Hidden
         };
+    }
+    let uw_lin = Color::srgb(0.04, 0.45, 0.72).to_linear();
+    let (cm, fp) = if underwater {
+        (
+            Vec4::new(uw_lin.red, uw_lin.green, uw_lin.blue, 2.0),
+            Vec4::new(0.055, 0.0, 300.0, 0.0),
+        )
+    } else {
+        (base_fog.std_color_mode, base_fog.std_params)
+    };
+    for (_, mat) in std_mats.iter_mut() {
+        mat.uniform.fog_color_mode = cm;
+        mat.uniform.fog_params = fp;
     }
     for cam_e in &cams {
         if underwater {

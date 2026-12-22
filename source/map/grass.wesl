@@ -146,16 +146,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
 
-    // Exact disassembled Pass-0 PS (tmp_grass_ps.asm lines 33-42) + subtle root AO & blade-angle separation
-    // so individual blades stay crisp and layered at every distance (matching Steam's defined grass look).
+    // Pure 1:1 disassembled Pass-0 PS (`Custom/Grass Geometry Shader 3`, tmp_grass_ps.asm lines 33-42):
+    //   shadowTint = saturate(base * (1 - shadow) * 0.2)
+    //   lit = base * _LightColor0 * shadow + shadowTint + base * UNITY_LIGHTMODEL_AMBIENT * _AmbientStrength
     let sun_gamma = vec3(lod_sun_rg.z, lod_sun_rg.w, sun_b_ambient.x);
     let amb_gamma = sun_b_ambient.yzw;
     let amb_strength = bottom_ambient.w;
 
-    let root_ao = mix(0.84, 1.0, smoothstep(0.0, 0.50, t));
-    let blade_shade = 0.92 + 0.14 * abs(normalize(in.world_normal).z);
     let shadow_tint = clamp(base_gamma * (1.0 - shadow) * 0.2, vec3(0.0), vec3(1.0));
-    let lit_gamma = (base_gamma * sun_gamma * shadow * blade_shade + shadow_tint + base_gamma * amb_gamma * amb_strength) * root_ao;
+    let lit_gamma = base_gamma * sun_gamma * shadow + shadow_tint + base_gamma * amb_gamma * amb_strength;
 
     // Convert Unity Gamma-space result to Bevy linear framebuffer (Tonemapping::Linear outputs sRGB)
     var col = srgb_to_linear(lit_gamma);

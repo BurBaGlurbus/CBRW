@@ -796,12 +796,14 @@ fn apply_graphics_settings(
         }
 
         // Ambient Occlusion: PPController.SetAO (0x12D0FB0)
-        // Only enable on cameras whose Unity PostProcessProfile includes AO (`GamePP`), using
-        // `Low` GTAO quality to match Unity PostProcessing v2's lightweight downsampled AO.
+        // Exact `GamePP` (`sa0#1089`) AmbientOcclusion settings:
+        // mode = MSVO (ambientOnly = true), intensity = 0.37 (applied in standard.wesl),
+        // thicknessModifier = 1.85, radius = 0.25, quality = High (2).
         if settings.ambient_occlusion && managed.allow_ao {
             e.insert(ScreenSpaceAmbientOcclusion {
-                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Low,
-                ..default()
+                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
+                radius: 0.25,
+                constant_object_thickness: 1.85,
             });
         } else {
             e.remove::<ScreenSpaceAmbientOcclusion>();

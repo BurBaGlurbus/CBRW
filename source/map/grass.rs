@@ -83,12 +83,15 @@ impl Material for CrabGrassMaterial {
     fn fragment_shader() -> ShaderRef {
         "embedded://CBRW/map/grass.wesl".into()
     }
+    fn prepass_vertex_shader() -> ShaderRef {
+        "embedded://CBRW/map/grass_prepass.wesl".into()
+    }
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Opaque
     }
     fn enable_prepass() -> bool {
-        // Grass vertices sway in wind; skip camera depth prepass (just like Unity's FORWARDBASE)
-        // to avoid static-prepass vs wind-forward depth mismatches while keeping shadow casting on.
+        // Match Unity's FORWARDBASE + SHADOWCASTER passes: shadow maps run grass_prepass.wesl
+        // for live wind-swaying & player-bending shadows without double-drawing camera depth prepass.
         false
     }
     fn enable_shadows() -> bool {
@@ -143,6 +146,7 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(total_verts);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(total_verts);
+    let mut uvs_b: Vec<[f32; 2]> = Vec::with_capacity(total_verts);
     let mut tangents: Vec<[f32; 4]> = Vec::with_capacity(total_verts);
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(total_verts);
     let mut indices: Vec<u32> = Vec::with_capacity(total_inds);
@@ -212,12 +216,14 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
                 positions.push(p_left.to_array());
                 normals.push(face_nrm);
                 uvs.push([0.0, t]);
+                uvs_b.push([pos.x, pos.z]);
                 tangents.push(tangent_data);
                 colors.push(col);
 
                 positions.push(p_right.to_array());
                 normals.push(face_nrm);
                 uvs.push([1.0, t]);
+                uvs_b.push([pos.x, pos.z]);
                 tangents.push(tangent_data);
                 colors.push(col);
             }
@@ -227,6 +233,7 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
             positions.push(p_tip.to_array());
             normals.push(face_nrm);
             uvs.push([0.5, 1.0]);
+            uvs_b.push([pos.x, pos.z]);
             tangents.push(tangent_data);
             colors.push(col);
 
@@ -250,6 +257,7 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs_b);
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh
@@ -335,23 +343,24 @@ pub fn spawn_grass_fields<M: Component + Clone>(
     }
 }
 
-/// Feed live player world position into `_PositionMoving` so walking through Desert/Plains
-/// parts and bends nearby grass blades interactively just like Unity's `ShaderInteractor`.
+/// Feed live player world position into `_PositionMoving` and elapsed time into `fog_color.w`
+/// so both forward blades and cast grass shadows sway in wind and bend around the player 1:1.
 pub fn update_grass_player_position(
+    time: Res<Time>,
     player: Query<&Position, With<FpsController>>,
     fields: Query<&MeshMaterial3d<CrabGrassMaterial>, With<GrassFieldMarker>>,
     mut grass_mats: ResMut<Assets<CrabGrassMaterial>>,
 ) {
-    let Ok(pos) = player.single() else {
-        return;
-    };
-    // Player feet/knees height (~0.9m below collider center) matches Unity's interactor pivot
-    let feet = pos.0 - Vec3::Y * 0.6;
+    let t = time.elapsed_secs();
+    let feet = player.single().ok().map(|p| p.0 - Vec3::Y * 0.6);
     for handle in &fields {
         if let Some(mut mat) = grass_mats.get_mut(&handle.0) {
-            mat.player_pos_fmode.x = feet.x;
-            mat.player_pos_fmode.y = feet.y;
-            mat.player_pos_fmode.z = feet.z;
+            if let Some(f) = feet {
+                mat.player_pos_fmode.x = f.x;
+                mat.player_pos_fmode.y = f.y;
+                mat.player_pos_fmode.z = f.z;
+            }
+            mat.fog_color.w = t;
         }
     }
 }

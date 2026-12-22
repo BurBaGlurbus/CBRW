@@ -303,6 +303,8 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 metallic=0.0,
                 bump=1.0,
                 specular=True,
+                specular_workflow=False,
+                spec_color=[0.2209163, 0.2209163, 0.2209163],
                 grass=None,
                 alpha_mode="opaque",
                 texture=None,
@@ -418,6 +420,19 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         bump_scale = float(floats.get("_BumpScale", 1.0))
         occ_strength = float(floats.get("_OcclusionStrength", 1.0))
         specular = float(floats.get("_SpecularHighlights", 1.0)) > 0.5 and "_SPECULARHIGHLIGHTS_OFF" not in keywords
+        # Detect Unity `Standard (Specular setup)` (391 meshes across the 67 maps)
+        sh_name = ""
+        sh_ref = tt.get("m_Shader", {})
+        if sh_ref.get("m_PathID"):
+            _, so = loader.get_obj(mkey, sh_ref["m_FileID"], sh_ref["m_PathID"])
+            if so is not None:
+                sh_name = so.read_typetree().get("m_ParsedForm", {}).get("m_Name", "")
+        specular_workflow = ("specular" in sh_name.lower()) or ("_SpecColor" in colors and "_Metallic" not in floats)
+        sc_raw = colors.get("_SpecColor")
+        if sc_raw is not None:
+            spec_color = [float(sc_raw["r"]), float(sc_raw["g"]), float(sc_raw["b"])]
+        else:
+            spec_color = [0.2209163, 0.2209163, 0.2209163]
         for slot, target in [("_MainTex", "tex"), ("_BumpMap", "norm"), ("_OcclusionMap", "occ")]:
             ptr = tex_envs.get(slot, {}).get("m_Texture", {})
             if ptr.get("m_PathID"):
@@ -443,6 +458,8 @@ def import_level(source: Path, level_id: int, maps_root: Path):
             metallic=float(floats.get("_Metallic", 0.0)),
             bump=bump_scale,
             specular=specular,
+            specular_workflow=specular_workflow,
+            spec_color=spec_color,
             grass=grass_params,
             alpha_mode=alpha_mode,
             texture=tex,
@@ -790,6 +807,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
 
     ambient = [0.55, 0.62, 0.72]
     ambient_intensity = 1.0
+    reflection_intensity = 0.15
     sky_color = [0.24, 0.67, 0.98]
     fog = None
     skybox = {
@@ -807,6 +825,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         if ac:
             ambient = [float(ac["r"]), float(ac["g"]), float(ac["b"])]
         ambient_intensity = float(rs.get("m_AmbientIntensity", 1.0))
+        reflection_intensity = float(rs.get("m_ReflectionIntensity", 0.15))
 
         # Resolve exact BOXOPHOBIC/Skybox Cubemap Extended material properties
         sm = rs.get("m_SkyboxMaterial", {})
@@ -949,6 +968,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "spawn": spawn,
         "ambient": ambient,
         "ambient_intensity": ambient_intensity,
+        "reflection_intensity": reflection_intensity,
         "sky": sky_color,
         "skybox": skybox,
         "fog": fog,
