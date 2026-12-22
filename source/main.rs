@@ -71,6 +71,7 @@ fn main() -> std::io::Result<()> {
                 title: "Crab Game (CBRW)".into(),
                 resolution: (1920, 1080).into(),
                 desired_maximum_frame_latency: std::num::NonZero::new(3),
+                visible: !lobby::is_hidden(),
                 ..default()
             }),
             ..default()
@@ -124,8 +125,10 @@ fn main() -> std::io::Result<()> {
     if std::env::args_os().any(|s| s == "--fx-preview") {
         app.add_systems(Update, effect::preview);
     }
-    app.run();
-    Ok(())
+    match app.run() {
+        AppExit::Success => Ok(()),
+        AppExit::Error(code) => std::process::exit(code.get().into()),
+    }
 }
 
 /// A command for a thing that has just gone is no reason to throw a player out of a lobby. The

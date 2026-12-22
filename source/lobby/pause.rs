@@ -11,6 +11,7 @@ use super::{
         BLUE, GAP, NeedsPointer, Presses, WINDOW, black, button, centered, close_button, column,
         covering, placed, rgb, scroll_view, shown, sized, spawn_shade,
     },
+    monkey,
     service::Service,
 };
 use crate::{
@@ -109,7 +110,10 @@ fn act(
                 wishes.write(Travel::Leave);
             }
             Action::Copy => {
-                if let Some(code) = lobby_code(&service) {
+                // A monkey must not touch what the player has copied elsewhere.
+                if let Some(code) = lobby_code(&service)
+                    && !monkey::is_wanted()
+                {
                     let _ = clipboard.set_text(code);
                 }
             }

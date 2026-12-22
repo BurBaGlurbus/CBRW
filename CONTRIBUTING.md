@@ -48,7 +48,7 @@ For rendering changes, also run `cargo run --release -- --dorm-preview`. Include
 
 For movement changes, run `cargo test --release --test sim -- --nocapture` and describe which original behavior or measurement the change targets. Keep raw measurements and source observations in `NOTES.md`.
 
-For online play, run the tests `net`, `net_session`, `net_host`, `online` and `online_modes`, and look at the change with `cargo run --release -- --lobby-preview --demo-mode <number>`, which needs neither Steam nor other people. Try it on Steam only in a private lobby with people who agreed to it. Hosts of the original ban automatically for some packets (see "What a guest has to know" in `NOTES.md`); never remove the checks that keep this client from sending them, and never make it pass for an unchanged original.
+For online play, run the tests `net`, `net_session`, `net_host`, `online` and `online_modes`, and look at the change with `cargo run --release -- --lobby-preview --demo-mode <number>`, which needs neither Steam nor other people. After larger changes let `cargo run -- --demo-monkey 15` run beside your work: it plays at random and stops at the first panic. Try it on Steam only in a private lobby with people who agreed to it. Hosts of the original ban automatically for some packets (see "What a guest has to know" in `NOTES.md`); never remove the checks that keep this client from sending them, and never make it pass for an unchanged original.
 
 ## Where changes belong
 

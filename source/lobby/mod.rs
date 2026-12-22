@@ -14,7 +14,9 @@ mod hud;
 mod journey;
 pub mod kit;
 mod loading;
+mod monkey;
 mod notice;
+mod pace;
 mod pause;
 mod preview;
 mod service;
@@ -32,7 +34,10 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use fps_controller::online::{Online, OnlineSystems};
+use fps_controller::{
+    online::{Online, OnlineSystems},
+    settings::GameSettings,
+};
 use kit::NeedsPointer;
 use pause::Pause;
 
@@ -141,8 +146,17 @@ pub fn install(app: &mut App) {
     figures::install(app);
     effects::install(app);
     winner::install(app);
-    if is_automatic() {
+    if preview::is_wanted() {
         preview::install(app);
+    }
+    if monkey::is_wanted() {
+        monkey::install(app);
+    }
+    if preview::is_wanted() || monkey::is_wanted() {
+        pace::install(app);
+    }
+    if is_hidden() {
+        app.add_systems(Startup, stay_silent);
     }
     let order = (
         WindowInput::Notices,
@@ -165,14 +179,20 @@ pub fn install(app: &mut App) {
         hold_pointer
             .run_if(is_online)
             .run_if(is_in_scene)
-            // An automatic run must not take the mouse away from the desktop.
-            .run_if(|| !is_automatic()),
+            // A tour must not take the mouse away from the desktop.
+            .run_if(|| !preview::is_wanted()),
     );
 }
 
-/// The program shows everything by itself and takes pictures of it.
-pub fn is_automatic() -> bool {
-    std::env::args_os().any(|arg| arg == "--lobby-preview")
+/// Nobody looks at the window of this run. It takes the same pictures as a visible one.
+pub fn is_hidden() -> bool {
+    monkey::is_wanted() || std::env::args_os().any(|arg| arg == "--hidden")
+}
+
+/// Nobody listens to it either. This changes nothing in the file of the settings.
+fn stay_silent(mut settings: ResMut<GameSettings>) {
+    settings.volume = 0;
+    settings.fullscreen = false;
 }
 
 #[cfg(test)]

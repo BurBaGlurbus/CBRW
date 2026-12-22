@@ -136,7 +136,7 @@ const ARRIVAL: &[Step] = &[
         });
     }),
     Until("the loading screen", |world| is_in(world, AppMode::Loading)),
-    Wait(0.7),
+    Wait(1.5),
     Picture("loading"),
     Until("the dorm", in_scene),
     // The shaders need a few seconds after the first picture.
@@ -542,14 +542,14 @@ fn mode(world: &World) -> Option<ModeKind> {
     Some(online.round()?.mode.kind)
 }
 
-fn press_ready(world: &mut World) {
+pub(super) fn press_ready(world: &mut World) {
     if let Some(mut online) = world.get_resource_mut::<Online>() {
         online.act(|client, link| client.interact(link, demo::READY_BUTTON));
     }
 }
 
 /// Puts this player near somebody else, if possible near one with a role or an item.
-fn visit(world: &mut World) {
+pub(super) fn visit(world: &mut World) {
     let mut others = world.query::<(&OtherPlayer, &Transform)>();
     let round = world.get_resource::<Online>().and_then(Online::round);
     let interest = |id| {
@@ -587,7 +587,7 @@ fn stand_near(world: &mut World, goal: Vec3) {
 
 /// Puts this player in front of the nearest thing that can be used, or of the one with this
 /// number, and looks at it.
-fn visit_usable(world: &mut World, object: Option<i32>) {
+pub(super) fn visit_usable(world: &mut World, object: Option<i32>) {
     const DISTANCE: f32 = 2.2;
     const STANDING: f32 = 1.9;
     let mut own = world.query_filtered::<&Transform, With<FpsLook>>();
@@ -1043,6 +1043,11 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
         tour.shown = None;
         tour.is_taken = false;
     }
+}
+
+/// The program shows everything by itself and takes pictures of it.
+pub fn is_wanted() -> bool {
+    std::env::args_os().any(|arg| arg == "--lobby-preview")
 }
 
 /// Nobody listens to an automatic run.

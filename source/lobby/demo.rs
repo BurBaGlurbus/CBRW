@@ -1,8 +1,10 @@
 //! Online play without Steam and without other people (`--demo-lobby`). The server list has
 //! a lobby whose host and guests are part of this program, and the same guests come into
 //! every lobby that the player opens. Everything above the lobby service is the real thing:
-//! the host is a second game without a window, and all of them only exchange packets.
+//! the host is a second game without a window, and all of them only exchange packets. For
+//! the [`monkey`](super::monkey) everybody comes and goes as they like.
 
+use super::monkey;
 use crate::map::scene::load_ground;
 use avian3d::prelude::Gravity;
 use bevy::{input::mouse::AccumulatedMouseMotion, prelude::*};
@@ -50,12 +52,24 @@ const FRIENDS: [(PlayerId, &str); 3] = [
 ];
 /// Seconds between the arrivals of two guests.
 const ARRIVALS: f64 = 1.5;
+/// How restless players are, in seconds on average: until one of the guests leaves, until
+/// somebody is ready, until the line between two players breaks and until it is mended, and
+/// until the host does something else than to play.
+const DEPARTURES: f64 = 40.0;
+const DELIBERATION: f64 = 12.0;
+const BREAKS: f64 = 60.0;
+const REPAIR: f64 = 8.0;
+const HOSTS_PATIENCE: f64 = 400.0;
+/// One of so many unreliable messages gets lost on a slow line.
+const LOSS: u32 = 20;
 
 /// The only lobby in the list that exists.
 pub const LOBBY: u64 = 109_775_240_000_000_001;
 /// A lobby of the player's own.
 const OWN_LOBBY: u64 = 109_775_240_000_000_002;
-const LOBBY_SIZE: u32 = 15;
+const LOBBY_SIZE: usize = 15;
+/// The largest lobby of the original has room for so many guests, besides player and host.
+const LARGEST_CROWD: usize = 38;
 /// The button in the dorm (`level2`).
 pub const READY_BUTTON: i32 = 4;
 /// Steps per second of the players without a window.
@@ -86,13 +100,61 @@ fn take_orders() -> Option<Vec<HostPacket>> {
 }
 
 pub fn is_wanted() -> bool {
-    std::env::args_os().any(|arg| arg == "--demo-lobby" || arg == "--lobby-preview")
+    monkey::is_wanted()
+        || std::env::args_os().any(|arg| arg == "--demo-lobby" || arg == "--lobby-preview")
 }
 
 /// The number behind an option of the command line.
 pub fn option(name: &str) -> Option<usize> {
     let mut args = std::env::args().skip_while(|arg| arg != name);
     args.nth(1)?.parse().ok()
+}
+
+/// How many guests there are.
+fn crowd() -> usize {
+    option("--demo-crowd").map_or(GUESTS.len(), |crowd| crowd.min(LARGEST_CROWD))
+}
+
+fn lobby_size() -> usize {
+    LOBBY_SIZE.max(crowd() + 2)
+}
+
+/// Those who have no name have a number.
+fn guest(number: usize) -> (PlayerId, String) {
+    match GUESTS.get(number) {
+        Some(&(id, name)) => (id, name.into()),
+        None => (100 + number as PlayerId, format!("Guest {number}")),
+    }
+}
+
+/// Seconds until something happens that can happen at any time.
+pub fn some_time(average: f64) -> f64 {
+    -average * (1.0 - fastrand::f64()).ln()
+}
+
+/// The same, but only among restless players.
+fn rarely(average: f64) -> f64 {
+    if monkey::is_wanted() {
+        some_time(average)
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The way to the others is as long as `--demo-ping` says, in milliseconds there and back.
+fn open_lobby() -> MemoryLobby {
+    let lobby = MemoryLobby::new();
+    let ping = if monkey::is_wanted() {
+        Some(fastrand::usize(10..250))
+    } else {
+        option("--demo-ping")
+    };
+    if let Some(ping) = ping {
+        let way = ping as f64 / 2000.0;
+        lobby.keep_apart(Some([0.8 * way, 1.2 * way]));
+        lobby.drop_every(Some(LOSS));
+    }
+    lobby
 }
 
 /// Stops the thread of the other players when the lobby is left.
@@ -136,6 +198,8 @@ impl Visit {
 #[derive(Default)]
 pub struct Demo {
     visit: Option<Visit>,
+    /// Goes on without this player, who can come back in the middle of a round.
+    left: Option<Visit>,
     events: Vec<LobbyEvent>,
 }
 
@@ -166,7 +230,7 @@ fn listed_lobbies() -> Vec<LobbyInfo> {
     });
     vec![
         LobbyInfo {
-            max_players: LOBBY_SIZE,
+            max_players: lobby_size() as u32,
             ..lobby(LOBBY, "Demo lobby inside this program", 5)
         },
         LobbyInfo {
@@ -213,13 +277,20 @@ impl Lobbies for Demo {
             let reason = "k_EChatRoomEnterResponseDoesntExist".into();
             return self.events.push(LobbyEvent::NotEntered(reason));
         }
-        let lobby = MemoryLobby::new();
+        let has_host = |visit: &Visit| visit.link.owner() == HOST.0;
+        if let Some(mut visit) = self.left.take().filter(has_host) {
+            visit.link = visit.lobby.join(ME, "You");
+            visit.has_entered = false;
+            self.visit = Some(visit);
+            return;
+        }
+        let lobby = open_lobby();
         let host = lobby.join(HOST.0, HOST.1);
         let link = lobby.join(ME, "You");
         let place = lobby.clone();
         self.visit = Some(Visit {
             number: LOBBY,
-            size: LOBBY_SIZE,
+            size: lobby_size() as u32,
             link,
             lobby,
             has_entered: false,
@@ -229,7 +300,7 @@ impl Lobbies for Demo {
 
     fn create(&mut self, _: Visibility, max_players: u32, settings: Vec<(&'static str, String)>) {
         self.leave();
-        let lobby = MemoryLobby::new();
+        let lobby = open_lobby();
         let link = lobby.join(ME, "You");
         for (key, value) in settings {
             lobby.set_data(key, &value);
@@ -254,6 +325,9 @@ impl Lobbies for Demo {
     fn leave(&mut self) {
         if let Some(visit) = self.visit.take() {
             visit.lobby.leave(ME);
+            if visit.number == LOBBY {
+                self.left = Some(visit);
+            }
         }
         self.events.clear();
     }
@@ -366,8 +440,17 @@ fn run_host(lobby: &MemoryLobby, link: MemoryLink, end: &AtomicBool) {
     .add_systems(Last, |mut keys: ResMut<ButtonInput<KeyCode>>| keys.clear());
     app.finish();
     app.cleanup();
-    let mut guests = Guests::new(LOBBY_SIZE as usize - 2);
+    let mut guests = Guests::new(lobby_size() - 2);
+    let start = Instant::now();
+    let mut patience = rarely(HOSTS_PATIENCE);
     while !end.load(Ordering::Relaxed) {
+        if start.elapsed().as_secs_f64() > patience {
+            patience = f64::INFINITY;
+            match app.world_mut().resource_mut::<Online>().host() {
+                Some(host) if fastrand::bool() => host.kick(ME),
+                _ => lobby.leave(HOST.0),
+            }
+        }
         match take_orders() {
             None => app.update(),
             Some(orders) => app.world_mut().resource_mut::<Online>().act(|_, link| {
@@ -448,13 +531,23 @@ fn wander(
 fn is_time_to_be_ready(client: &Client, me: PlayerId) -> bool {
     client.round().is_some_and(|round| {
         let is_ready = |id| round.player(id).is_some_and(|player| player.ready);
-        round.mode.kind == ModeKind::Waiting && is_ready(ME) && !is_ready(me)
+        let is_asked = is_ready(ME) || monkey::is_wanted();
+        round.mode.kind == ModeKind::Waiting && is_asked && !is_ready(me)
     })
+}
+
+/// Seconds until the next look at the button.
+fn deliberation(calm: f64) -> f64 {
+    if monkey::is_wanted() {
+        some_time(DELIBERATION)
+    } else {
+        calm
+    }
 }
 
 fn get_ready(time: Res<Time>, mut online: ResMut<Online>, mut next: Local<f32>) {
     if time.elapsed_secs() >= *next && is_time_to_be_ready(online.client(), HOST.0) {
-        *next = time.elapsed_secs() + 2.0;
+        *next = time.elapsed_secs() + deliberation(2.0) as f32;
         online.act(|client, link| client.interact(link, READY_BUTTON));
     }
 }
@@ -466,6 +559,11 @@ struct Guests {
     last: f64,
     room: usize,
     guests: Vec<Guest>,
+    next_arrival: f64,
+    next_departure: f64,
+    next_break: f64,
+    /// Two players who cannot reach each other, and until when.
+    broken: Option<([PlayerId; 2], f64)>,
 }
 
 struct Guest {
@@ -478,6 +576,7 @@ struct Guest {
     next_remark: f64,
     next_press: f64,
     next_swing: f64,
+    has_left: bool,
 }
 
 impl Guests {
@@ -487,6 +586,10 @@ impl Guests {
             last: 0.0,
             room,
             guests: Vec::new(),
+            next_arrival: ARRIVALS,
+            next_departure: rarely(DEPARTURES),
+            next_break: rarely(BREAKS),
+            broken: None,
         }
     }
 
@@ -494,13 +597,48 @@ impl Guests {
         let now = self.start.elapsed().as_secs_f64();
         let step = (now - self.last) as f32;
         self.last = now;
-        let here = self.guests.len();
-        if here < GUESTS.len().min(self.room) && now > ARRIVALS * (here + 1) as f64 {
-            let (id, name) = GUESTS[here];
-            self.guests.push(Guest::new(lobby.join(id, name), now));
+        let is_here = |id| self.guests.iter().any(|guest| guest.link.me() == id);
+        let next = (0..crowd()).map(guest).find(|(id, _)| !is_here(*id));
+        if let Some((id, name)) = next
+            && self.guests.len() < self.room
+            && now > self.next_arrival
+        {
+            self.guests.push(Guest::new(lobby.join(id, &name), now));
+            // The first ones of a crowd come as fast as all of the others.
+            self.next_arrival = now + ARRIVALS * GUESTS.len() as f64 / crowd() as f64;
         }
         for guest in &mut self.guests {
             guest.update(now, step);
+        }
+        if now > self.next_departure {
+            self.next_departure = now + some_time(DEPARTURES);
+            self.next_arrival = now + some_time(0.2 * DEPARTURES);
+            if let Some(guest) = fastrand::choice(&mut self.guests) {
+                guest.has_left = true;
+            }
+        }
+        for guest in self.guests.extract_if(.., |guest| guest.has_left) {
+            lobby.leave(guest.link.me());
+            if !monkey::is_wanted() {
+                // Somebody whom the player has thrown out does not come back.
+                self.room = 0;
+            }
+        }
+        self.break_lines(lobby, now);
+    }
+
+    fn break_lines(&mut self, lobby: &MemoryLobby, now: f64) {
+        if let Some(([a, b], _)) = self.broken.take_if(|(_, until)| now > *until) {
+            lobby.block(a, b, false);
+        }
+        if now > self.next_break && self.broken.is_none() {
+            self.next_break = now + some_time(BREAKS);
+            let guests = self.guests.iter().map(|guest| guest.link.me());
+            let players = fastrand::choose_multiple([ME, HOST.0].into_iter().chain(guests), 2);
+            if let [a, b] = players[..] {
+                lobby.block(a, b, true);
+                self.broken = Some(([a, b], now + some_time(REPAIR)));
+            }
         }
     }
 }
@@ -516,6 +654,7 @@ impl Guest {
             next_remark: now + 6.0 + 20.0 * fastrand::f64(),
             next_press: now,
             next_swing: now + 3.0,
+            has_left: false,
         }
     }
 
@@ -552,6 +691,7 @@ impl Guest {
                 self.stand(position);
             }
             News::Round(Effect::Died { player, .. }) if player == me => self.body = None,
+            News::Left(_) => self.has_left = true,
             _ => {}
         }
     }
@@ -589,7 +729,7 @@ impl Guest {
 
     fn think(&mut self, now: f64) {
         if now >= self.next_press && is_time_to_be_ready(&self.client, self.link.me()) {
-            self.next_press = now + 1.5 + fastrand::f64();
+            self.next_press = now + deliberation(1.5 + fastrand::f64());
             self.client.interact(&mut self.link, READY_BUTTON);
         }
         if now >= self.next_swing {

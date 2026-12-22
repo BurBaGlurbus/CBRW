@@ -4,6 +4,7 @@
 use super::packet::{Delivery, PlayerId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// One received message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +79,66 @@ struct LobbyState {
     data: HashMap<String, String>,
     departures: HashMap<PlayerId, u32>,
     inbox: HashMap<PlayerId, VecDeque<Incoming>>,
+    /// How many seconds a message to somebody else needs, at least and at most. Without it
+    /// everything is there at once.
+    distance: Option<[f64; 2]>,
+    /// In the order of sending.
+    on_the_way: Vec<Travelling>,
     /// Pairs that cannot reach each other, lower id first.
     blocked: HashSet<(PlayerId, PlayerId)>,
     drop_every: Option<u32>,
     unreliable_sent: u32,
     /// Everything that has been sent, if somebody wants to know.
     log: Option<Vec<Sent>>,
+}
+
+/// A message that has not arrived yet.
+struct Travelling {
+    arrives: Instant,
+    to: PlayerId,
+    delivery: Delivery,
+    message: Incoming,
+}
+
+impl LobbyState {
+    fn deliver(&mut self, to: PlayerId, delivery: Delivery, message: Incoming) {
+        let Some([shortest, longest]) = self.distance.filter(|_| to != message.from) else {
+            return self.arrive(to, message);
+        };
+        let way = shortest + (longest - shortest) * fastrand::f64();
+        let mut arrives = Instant::now() + Duration::from_secs_f64(way);
+        if delivery == Delivery::Reliable {
+            let others = self.on_the_way.iter().filter(|other| {
+                (other.delivery, other.to, other.message.from) == (delivery, to, message.from)
+            });
+            arrives = others
+                .map(|other| other.arrives)
+                .fold(arrives, Instant::max);
+        }
+        self.on_the_way.push(Travelling {
+            arrives,
+            to,
+            delivery,
+            message,
+        });
+    }
+
+    fn arrive(&mut self, to: PlayerId, message: Incoming) {
+        if let Some(inbox) = self.inbox.get_mut(&to) {
+            inbox.push_back(message);
+        }
+    }
+
+    /// Brings what has been on its way for long enough.
+    fn bring(&mut self) {
+        let now = Instant::now();
+        let due = self.on_the_way.extract_if(.., |other| other.arrives <= now);
+        let mut due: Vec<Travelling> = due.collect();
+        due.sort_by_key(|other| other.arrives);
+        for Travelling { to, message, .. } in due {
+            self.arrive(to, message);
+        }
+    }
 }
 
 /// A message that went through a [`MemoryLobby`].
@@ -133,6 +188,7 @@ impl MemoryLobby {
         let mut lobby = self.state();
         lobby.members.retain(|&member| member != player);
         lobby.inbox.remove(&player);
+        lobby.on_the_way.retain(|other| other.to != player);
         *lobby.departures.entry(player).or_default() += 1;
     }
 
@@ -148,6 +204,12 @@ impl MemoryLobby {
         } else {
             lobby.blocked.remove(&pair(a, b));
         }
+    }
+
+    /// Lets everything that is sent to others travel for so many seconds of the real clock, at
+    /// least and at most. Unreliable messages overtake each other then.
+    pub fn keep_apart(&self, seconds: Option<[f64; 2]>) {
+        self.state().distance = seconds;
     }
 
     /// Loses every n-th unreliable message.
@@ -235,17 +297,18 @@ impl Link for MemoryLink {
                 return;
             }
         }
-        if let Some(inbox) = lobby.inbox.get_mut(&to) {
-            inbox.push_back(Incoming {
-                from,
-                channel,
-                bytes: message.to_vec(),
-            });
-        }
+        let bytes = message.to_vec();
+        let message = Incoming {
+            from,
+            channel,
+            bytes,
+        };
+        lobby.deliver(to, delivery, message);
     }
 
     fn receive(&mut self) -> Vec<Incoming> {
         let mut lobby = self.lobby.state();
+        lobby.bring();
         lobby
             .inbox
             .get_mut(&self.me)
@@ -265,8 +328,61 @@ impl Link for MemoryLink {
     fn accept(&mut self, _player: PlayerId) {}
 
     fn close(&mut self, player: PlayerId) {
-        if let Some(inbox) = self.lobby.state().inbox.get_mut(&player) {
+        let mut lobby = self.lobby.state();
+        lobby
+            .on_the_way
+            .retain(|other| (other.to, other.message.from) != (player, self.me));
+        if let Some(inbox) = lobby.inbox.get_mut(&player) {
             inbox.retain(|message| message.from != self.me);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_way_keeps_reliable_messages_in_order_and_loses_nothing() {
+        let lobby = MemoryLobby::new();
+        let [mut here, mut there] = [1, 2].map(|id| lobby.join(id, "Somebody"));
+        lobby.keep_apart(Some([0.02, 0.05]));
+        for number in 0..100 {
+            here.send(2, 0, Delivery::Reliable, &[number]);
+            here.send(2, 1, Delivery::Unreliable, &[number]);
+        }
+        here.send(1, 0, Delivery::Reliable, &[7]);
+        assert_eq!(here.receive().len(), 1);
+        assert_eq!(there.receive(), []);
+
+        let start = Instant::now();
+        let mut arrived = [Vec::new(), Vec::new()];
+        while start.elapsed() < Duration::from_secs(5) && arrived.iter().any(|a| a.len() < 100) {
+            for message in there.receive() {
+                arrived[message.channel as usize].push(message.bytes[0]);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let sent: Vec<u8> = (0..100).collect();
+        assert_eq!(arrived[0], sent);
+        assert_ne!(arrived[1], sent);
+        arrived[1].sort_unstable();
+        assert_eq!(arrived[1], sent);
+    }
+
+    #[test]
+    fn what_is_on_its_way_is_lost_when_the_line_is_closed() {
+        let lobby = MemoryLobby::new();
+        let [mut here, mut there] = [1, 2].map(|id| lobby.join(id, "Somebody"));
+        lobby.keep_apart(Some([0.0, 0.0]));
+        here.send(2, 0, Delivery::Reliable, &[1]);
+        here.close(2);
+        assert_eq!(there.receive(), []);
+        here.send(2, 0, Delivery::Reliable, &[2]);
+        lobby.leave(2);
+        let mut there = lobby.join(2, "Somebody");
+        assert_eq!(there.receive(), []);
+        here.send(2, 0, Delivery::Reliable, &[3]);
+        assert_eq!(there.receive().len(), 1);
     }
 }
