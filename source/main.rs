@@ -85,6 +85,8 @@ fn main() -> std::io::Result<()> {
             add_default_deferred_lighting_plugin: false,
             ..default()
         });
+    #[cfg(not(debug_assertions))]
+    app.set_error_handler(outlive_failed_commands);
     app.add_plugins((
         default_plugins,
         physics_plugins(),
@@ -124,6 +126,17 @@ fn main() -> std::io::Result<()> {
     }
     app.run();
     Ok(())
+}
+
+/// A command for a thing that has just gone is no reason to throw a player out of a lobby. The
+/// log names it. Debug builds stop there, so that it is found.
+#[cfg(not(debug_assertions))]
+fn outlive_failed_commands(error: BevyError, context: bevy::ecs::error::ErrorContext) {
+    use bevy::ecs::error::{self, ErrorContext};
+    match context {
+        ErrorContext::Command { .. } => error::error(error, context),
+        _ => error::match_severity(error, context),
+    }
 }
 
 fn test_level() -> bool {

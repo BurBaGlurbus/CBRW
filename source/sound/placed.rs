@@ -241,6 +241,8 @@ pub struct Voice {
     pub is_bound: bool,
     dial: Arc<Dial>,
     place: Option<Vec3>,
+    /// Its thing has gone.
+    is_over: bool,
 }
 
 impl Voice {
@@ -259,6 +261,7 @@ impl Voice {
             is_bound: loops,
             dial,
             place: None,
+            is_over: false,
         };
         (voice, track)
     }
@@ -309,12 +312,11 @@ impl Tone {
 
 /// Every voice is told how it is heard from the camera.
 fn tune(
-    mut commands: Commands,
     time: Res<Time<Real>>,
     master: Res<GlobalVolume>,
     cameras: Query<(&GlobalTransform, Has<FpsCamera>), With<Camera3d>>,
     mut last_ear: Local<Ear>,
-    mut voices: Query<(Entity, &mut Voice, Option<&mut AudioSink>)>,
+    mut voices: Query<(&mut Voice, Option<&mut AudioSink>)>,
     places: Query<&GlobalTransform>,
 ) {
     let seconds = time.delta_secs();
@@ -327,7 +329,7 @@ fn tune(
             velocity: velocity(Some(last_ear.place), place, seconds),
         };
     }
-    for (entity, mut voice, sink) in &mut voices {
+    for (mut voice, sink) in &mut voices {
         let place = match voice.spot {
             Spot::At(place) => Some(place),
             Spot::With(thing, point) => {
@@ -338,7 +340,7 @@ fn tune(
         // The thing can be gone before anybody has heard where it is.
         let last = voice.place.filter(|_| !voice.is_bound);
         let Some(place) = place.or(last) else {
-            commands.entity(entity).despawn();
+            voice.is_over = true;
             continue;
         };
         let velocity = velocity(voice.place, place, seconds);
@@ -355,9 +357,18 @@ fn tune(
     }
 }
 
+/// Not a part of [`tune`]: at the same time Bevy begins the new sounds, and one that is gone
+/// by then would end the program.
+fn end(mut commands: Commands, voices: Query<(Entity, &Voice)>) {
+    for (entity, _) in voices.iter().filter(|(_, voice)| voice.is_over) {
+        commands.entity(entity).try_despawn();
+    }
+}
+
 pub fn install(app: &mut App) {
     app.add_audio_source::<Track>()
-        .add_systems(PostUpdate, tune.after(TransformSystems::Propagate));
+        .add_systems(PostUpdate, tune.after(TransformSystems::Propagate))
+        .add_systems(Last, end);
 }
 
 #[cfg(test)]
@@ -422,12 +433,20 @@ mod tests {
         assert_eq!(velocity(Some(Vec3::ZERO), Vec3::X * 90.0, 0.01), Vec3::ZERO);
     }
 
+    /// Bevy begins the new sounds at the same time as they are tuned.
+    fn begin(mut commands: Commands, voices: Query<Entity, Added<Voice>>) {
+        for voice in &voices {
+            commands.entity(voice).insert(Name::new("begun"));
+        }
+    }
+
     #[test]
     fn a_sound_outlives_its_thing_unless_it_is_bound_to_it() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<GlobalVolume>()
-            .add_systems(Update, tune);
+            .add_systems(PostUpdate, (tune, begin).chain_ignore_deferred())
+            .add_systems(Last, end);
         let thing = app.world_mut().spawn(GlobalTransform::default()).id();
         let speak = |app: &mut App, loops, is_bound| {
             let spot = Spot::With(thing, Vec3::ZERO);
