@@ -402,6 +402,21 @@ Measured directly from Crab Game's `GameAssembly.dll` (`Assembly-CSharp` `method
 - Scanned `resources.assets`, `sharedassets0..69.assets`, and `level0..level69`, exporting all **38** unique VFX prefabs (**51** `ParticleSystem` emitters + 6 particle textures) into `target/vfx/vfx.json` with exact `InitialModule`, `EmissionModule` (rates & timed bursts), `ShapeModule` (Sphere/Hemisphere/Cone/Box/Circle), 8-point `SizeModule` curves, 8-point `ColorModule` RGBA gradients, `ForceModule`, `VelocityModule`, `NoiseModule`, `ClampVelocityModule` dampen, and alpha/additive blending.
 - Public `SpawnVfx` Bevy message wired into Winter Dorm snowball impacts (`SnowballHitFx`), Victory Screen snow (`Snow (1)`), and interactive VFX Showcase (`--vfx-preview` -> `target/vfx.png`, or `F3`).
 
+## Core Gameplay Loop & Red Light Green Light Vertical Slice (`importers/import_gameplay.py`, `source/game/`)
+- **Steam Gameplay Asset Extraction (`importers/import_gameplay.py` -> `target/gameplay/`)**:
+  - Exported **17** original Steam audio clips (`sharedassets3.assets#37 GreenLight`, `#39 RedLight`, `#40 StatueTurn`, `sharedassets2.assets#108 RoundStart`, `#109 RoundEnd`, `#100 Punch1`, `#107 Punch2`, `sharedassets0.assets#575 Hitmarker`, and `resources.assets#182..206` weapon/bullet SFX), `ItemData` weapon catalog (`resources.assets#502 Pistol`, `#511 Bat`, `#520 Knife`, `#529 Stick`), and exact `level3` (`Desert`) / `level4` (`Plains`) `StatueFinal` (`scale ≈ 5.2`, `(-2.90, 6.65, -134.10)` / `(-2.90, 30.25, -134.50)`), `SpawnZoneManager`, and `SafeZone` finish line (`z <= -132.0`) coordinates.
+- **Authoritative Match State Machine (`source/game/state.rs`)**:
+  - Cleanly separates game rules (`MatchPhase::Freeze -> Playing -> RoundOver`, `RedLightState` green/turn/red/grace cycles, `PlayerVitals` 100 HP + fall/hazard damage + elimination, 4-slot `InventoryState` pickup/reload/drop, `SpectatorState`) from client rendering/UI so future multiplayer networking plugs directly into the state layer.
+  - Unit-tested in `source/game/state.rs` (`vitals_damage_and_death_transitions`, `red_light_cycle_and_violation_rules`, `inventory_pickup_reload_and_drop`).
+- **1:1 Red Light Green Light & Universal Arena Brawl (`source/game/red_light.rs`, `source/game/bots.rs`)**:
+  - Spawns the Giant Red Light Green Light Doll (`StatueFinal`) on `Plains` (`level4`) and `Desert` (`level3`) using the 26-bone skinned player rig scaled `5.2x`, rotating its `Head` bone `180°` smoothly (`StatueTurn` SFX) with glowing red scanning eyes during Red Light.
+  - Spawns **11** GPU-skinned animated Crab Game bots (`Karlson`, `Jeff`, `Billy`, `Muck`, `Dani`, `Milkman`, `Bean`, `Bonk`, `Crab`, `Pogchamp`, `Sussy`) grounded via Avian `SpatialQuery`, running `Idle2`/`Running`/`Hit 2`/`Shuffling` animations, braking on Red Light (with human reaction variance so movers are sniped with laser tracers + `ExplodedPlayer`/`BulletHitPlayer` VFX), and transitioning into the 1:1 Victory Screen (`level55`) with the actual round winner's name (`WinBannerConfig`).
+  - Pressing `F5` on any of the 67 maps starts/restarts a playable match (Red Light Green Light on `Plains`/`Desert`, Arena Brawl on all other 65 maps); also launchable via Main Menu `Find Game` (`PLAY: Red Light Green Light`) or CLI `--play-rlgl` / `--rlgl-preview`.
+- **Combat, First-Person Viewmodel, Hazards & 1:1 `GameUI` HUD (`source/game/combat.rs`, `source/game/hud.rs`)**:
+  - First-person right-hand/weapon viewmodel attached to `FpsCamera` using real `target/models/` weapon meshes (`Stick`, `Bat`, `Knife`, `Pistol_02_Cube`), rotating world item pickups (`[E]` pick up, `[Q]` drop, `[1-4]`/scroll select, `[R]` reload), Left-Click punch/shove/melee/hitscan combat, `Landed` fall damage & void elimination, and third-person Spectator camera cycling living bots when dead.
+  - 1:1 `GameUI` HUD matching `level4` measurements: top-right `PlayersLeft` (`Timer`, `ALIVE`, `SAFE`, Red/Green Light pill), bottom-right circular `88x88` HP & `86x86` Ammo gauges, bottom-center 4-slot `InventoryRow`, center 4-tick `Crosshair` (`4x10`, `6px` gap) with hitmarker flash & reload bar, top-center `Alerts`, bottom-left `ChatBox` (`440px` feed), full-screen `DamageVignette`, and Spectator controls bar.
+
+
 
 
 

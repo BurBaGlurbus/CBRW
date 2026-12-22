@@ -229,6 +229,7 @@ struct ExplorerHudText;
 enum PickerAction {
     Close,
     SelectDorm,
+    PlayRlgl(u32),
     SelectMap(u32),
 }
 
@@ -495,6 +496,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
             initial.name = e.name.clone();
             initial.category = e.category.clone();
         }
+    } else if crate::game::is_play_rlgl_arg() {
+        if let Some(e) = entries.iter().find(|m| m.id == 4) {
+            initial.id = e.id;
+            initial.name = e.name.clone();
+            initial.category = e.category.clone();
+        }
     }
 
     embedded_asset!(app, "source", "skybox.wesl");
@@ -577,6 +584,7 @@ fn is_preview_mode() -> bool {
             || s == "--map-preview"
             || s == "--settings-preview"
             || s == "--fx-preview"
+            || s == "--rlgl-preview"
     })
 }
 
@@ -797,12 +805,18 @@ fn update_explorer_hud(
     mut accum: Local<f32>,
     mode: Res<State<AppMode>>,
     active_map: Res<ActiveMap>,
+    match_state: Option<Res<crate::game::state::MatchState>>,
     player: Query<(&Position, &LinearVelocity, &FpsController)>,
-    mut hud: Query<&mut Text, With<ExplorerHudText>>,
+    mut hud: Query<(&mut Text, &mut Visibility), With<ExplorerHudText>>,
 ) {
-    let Ok(mut text) = hud.single_mut() else {
+    let Ok((mut text, mut vis)) = hud.single_mut() else {
         return;
     };
+    if match_state.as_ref().map(|m| m.is_active()).unwrap_or(false) {
+        *vis = Visibility::Hidden;
+        return;
+    }
+    *vis = Visibility::Visible;
     *accum += time.delta_secs();
     if *accum < 0.1 && !text.0.is_empty() && !active_map.is_changed() {
         return;
@@ -823,7 +837,7 @@ fn update_explorer_hud(
             "Noclip OFF".into()
         };
         text.0 = format!(
-            "{map_label}\nPos ({:.1}, {:.1}, {:.1}) | Speed {:.1} m/s | {nc}\n[N] Noclip  [M] All 67 Maps  [[ / ]] Prev/Next  [R] Respawn  [Esc] Menu",
+            "{map_label}\nPos ({:.1}, {:.1}, {:.1}) | Speed {:.1} m/s | {nc}\n[F5] Play Round  [N] Noclip  [M] All 67 Maps  [[ / ]] Prev/Next  [R] Respawn  [Esc] Menu",
             pos.0.x,
             pos.0.y,
             pos.0.z,
@@ -1859,6 +1873,7 @@ fn handle_picker_clicks(
     mut pause: ResMut<PauseMenuState>,
     mut fade: ResMut<FadeState>,
     mut loading_req: ResMut<crate::ui::loading::LoadingRequest>,
+    mut match_state: Option<ResMut<crate::game::state::MatchState>>,
     actions: Query<&PickerAction>,
     parents: Query<&ChildOf>,
 ) {
@@ -1898,6 +1913,28 @@ fn handle_picker_clicks(
                     map_name: "Waiting room".into(),
                     mode_name: "Waiting Room".into(),
                     destination: crate::ui::loading::LoadingDestination::Dorm,
+                    duration_secs: 1.25,
+                    preview_frozen_pct: None,
+                };
+                fade.start_transition(TransitionTarget::Mode(AppMode::Loading));
+            }
+            PickerAction::PlayRlgl(id) => {
+                let (name, category) = catalog
+                    .entries
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|e| (e.name.clone(), e.category.clone()))
+                    .unwrap_or_else(|| ("Plains".into(), "RedLight".into()));
+                close_map_picker(&mut state);
+                pause.open = false;
+                pause.dirty = true;
+                if let Some(ref mut ms) = match_state {
+                    ms.pending_auto_start = true;
+                }
+                *loading_req = crate::ui::loading::LoadingRequest {
+                    map_name: name.clone(),
+                    mode_name: "Red Light Green Light".into(),
+                    destination: crate::ui::loading::LoadingDestination::Map { id, name, category },
                     duration_secs: 1.25,
                     preview_frozen_pct: None,
                 };
@@ -2073,6 +2110,48 @@ fn rebuild_picker_ui(
                             },
                         ))
                         .with_children(|grid| {
+                            // Featured Playable Red Light, Green Light quick-launch buttons
+                            for (rl_id, rl_label) in [
+                                (4u32, "PLAY: Red Light Green Light (Plains)"),
+                                (3u32, "PLAY: Red Light Green Light (Desert)"),
+                            ] {
+                                let (ri, rw, rh) = render_sdf_text(
+                                    rl_label,
+                                    &fonts.bold,
+                                    &fonts.bold_atlas,
+                                    20.0,
+                                    [255, 255, 255],
+                                    false,
+                                    &mut images,
+                                );
+                                let bg = Color::srgb(0.84, 0.20, 0.20);
+                                grid.spawn((
+                                    Hovered::default(),
+                                    PickerAction::PlayRlgl(rl_id),
+                                    HoverBgTint::auto(bg),
+                                    HoverSfx::default(),
+                                    Node {
+                                        width: unit(445.0),
+                                        height: unit(44.0),
+                                        padding: UiRect::horizontal(unit(14.0)),
+                                        align_items: AlignItems::Center,
+                                        ..default()
+                                    },
+                                    BackgroundColor(bg),
+                                ))
+                                .with_children(|b| {
+                                    b.spawn((
+                                        Pickable::IGNORE,
+                                        Node {
+                                            width: unit(rw),
+                                            height: unit(rh),
+                                            ..default()
+                                        },
+                                        ImageNode::new(ri),
+                                    ));
+                                });
+                            }
+
                             // Dedicated Winter Dorm Sandbox button first
                             let (di, dw, dh) = render_sdf_text(
                                 "Winter Dorm (Full Sandbox)",

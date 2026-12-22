@@ -146,6 +146,7 @@ fn is_preview_run() -> bool {
             || s == "--loading-preview"
             || s == "--models-preview"
             || s == "--vfx-preview"
+            || s == "--rlgl-preview"
     })
 }
 

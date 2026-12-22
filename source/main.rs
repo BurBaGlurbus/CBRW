@@ -10,6 +10,7 @@
 //! - `map/`      — Universal 67-map loader, explorer UI, Pause Menu, and live HUD
 
 mod effect;
+mod game;
 mod map;
 mod settings;
 mod sound;
@@ -51,7 +52,7 @@ fn main() -> std::io::Result<()> {
         AppMode::ModelShowcase
     } else if effect::vfx::is_vfx_preview() {
         AppMode::VfxShowcase
-    } else if map::has_cli_map_arg() {
+    } else if map::has_cli_map_arg() || game::is_play_rlgl_arg() {
         AppMode::Map
     } else if start_in_dorm() {
         AppMode::Dorm
@@ -119,6 +120,7 @@ fn main() -> std::io::Result<()> {
         world::dorm::install(&mut app)?;
         settings::ui::install(&mut app);
         map::install(&mut app)?;
+        game::install(&mut app)?;
         app.add_systems(OnEnter(AppMode::Dorm), spawn_player)
             .add_systems(Update, global_showcase_hotkeys);
     }
