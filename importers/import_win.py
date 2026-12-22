@@ -256,7 +256,9 @@ def main() -> int:
             tf, tp = t.get("m_FileID", 0), t.get("m_PathID", 0)
             if tp == 0:
                 return None
-            return export_mip_texture(tf, tp)
+            # Textures on a Material inside external file `fid` use m_FileID=0 to mean that same file!
+            resolved_fid = fid if tf == 0 else tf
+            return export_mip_texture(resolved_fid, tp)
 
         return (
             tt.get("m_Name", "mat"),
@@ -407,6 +409,7 @@ def main() -> int:
             snow_pos = [float(wmat[0, 3]), float(wmat[1, 3]), float(-wmat[2, 3])]
 
     # Decode 3 PCM AudioClips: Lights (sa2#113), Cheering (sa55#5), Karlsonvibe (sa7#7)
+    sa0 = load_file("sharedassets0.assets")
     sa2 = load_file("sharedassets2.assets")
     sa55 = load_file("sharedassets55.assets")
     sa7 = load_file("sharedassets7.assets")
@@ -418,6 +421,12 @@ def main() -> int:
     with (dest / "audio.bin").open("wb") as af:
         for cname, obj in audio_clips:
             af.write(decode_audio_clip(obj))
+
+    # Export official Jeff Dollar Bill (`sharedassets55.assets#3: Money`) & soft round snow (`sa0#261: Circle`)
+    if 3 in sa55 and sa55[3].type.name == "Texture2D":
+        sa55[3].read().image.convert("RGBA").save(dest / "money.png", format="PNG")
+    if 261 in sa0 and sa0[261].type.name == "Texture2D":
+        sa0[261].read().image.convert("RGBA").save(dest / "snow_circle.png", format="PNG")
 
     manifest = {
         "version": "1",

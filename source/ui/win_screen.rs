@@ -10,7 +10,6 @@
 
 use crate::{
     AppMode,
-    effect::vfx::SpawnVfx,
     sound::{PcmClip, decode_pcm_chunk},
     ui::{
         fade::{FadeState, TransitionTarget},
@@ -22,8 +21,10 @@ use bevy::{
     asset::RenderAssetUsages,
     audio::Volume,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    light::{NotShadowCaster, NotShadowReceiver},
     mesh::{Indices, PrimitiveTopology, skinning::SkinnedMeshInverseBindposes},
     picking::Pickable,
+    post_process::dof::{DepthOfField, DepthOfFieldMode},
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureDimension, TextureFormat},
@@ -117,7 +118,7 @@ impl Default for WinBannerConfig {
     fn default() -> Self {
         Self {
             winner_name: "Dani".into(),
-            prize_text: "Won 500,000$".into(),
+            prize_text: "Won $500,000".into(),
             other_text: "pogchamp".into(),
         }
     }
@@ -125,6 +126,21 @@ impl Default for WinBannerConfig {
 
 #[derive(Component)]
 struct WinEntity;
+
+#[derive(Component)]
+struct WinMoneyBill {
+    vel: Vec3,
+    spin: Vec3,
+    sway_phase: f32,
+    landed: bool,
+    land_timer: f32,
+}
+
+#[derive(Component)]
+struct WinSnowFlake {
+    vel_y: f32,
+    phase: f32,
+}
 
 #[derive(Component)]
 struct WinMainCam;
@@ -173,7 +189,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .add_systems(OnExit(AppMode::WinScreen), teardown_win_screen)
         .add_systems(
             Update,
-            (tick_win_sequence, win_input, win_preview_capture)
+            (
+                tick_win_sequence,
+                tick_win_money_and_snow,
+                win_input,
+                win_preview_capture,
+            )
                 .run_if(in_state(AppMode::WinScreen)),
         );
     Ok(())
@@ -298,6 +319,20 @@ fn build_env_mesh(bytes: &[u8]) -> Mesh {
     mesh
 }
 
+fn load_win_png(dir: &PathBuf, name: &str, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    let bytes = fs::read(dir.join(name)).ok()?;
+    let img = Image::from_buffer(
+        &bytes,
+        bevy::image::ImageType::Extension("png"),
+        bevy::image::CompressedImageFormats::NONE,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .ok()?;
+    Some(images.add(img))
+}
+
 fn setup_win_screen(
     mut commands: Commands,
     mut win: ResMut<WinAssets>,
@@ -310,7 +345,6 @@ fn setup_win_screen(
     mut images: ResMut<Assets<Image>>,
     mut inv_binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut audio_assets: ResMut<Assets<PcmClip>>,
-    mut spawn_vfx: MessageWriter<SpawnVfx>,
     mut cursor: Single<&mut CursorOptions>,
 ) {
     cursor.grab_mode = CursorGrabMode::None;
@@ -387,7 +421,7 @@ fn setup_win_screen(
         Quat::from_rotation_y(std::f32::consts::PI), // facing +Z directly toward the camera!
         "Shuffling",
         "Hair1",
-        Some([0.15, 0.56, 0.58]),
+        None, // exact SweaterTexturePSD + PantsTexture bright blue tracksuit with white stripes!
     );
     commands.entity(dancer).insert(WinEntity);
 
@@ -425,6 +459,15 @@ fn setup_win_screen(
             near: 0.1,
             ..default()
         }),
+        // Match Unity LobbyPP Bokeh DepthOfField (`sa0#902`): winner crisp at ~12.5 m, slide/swing/seesaw blurred!
+        DepthOfField {
+            mode: DepthOfFieldMode::Gaussian,
+            focal_distance: 12.6,
+            sensor_height: 0.0531,
+            aperture_f_stops: 0.28,
+            max_circle_of_confusion_diameter: 22.0,
+            ..default()
+        },
         Transform::from_translation(Vec3::from_array(start_cam.pos))
             .looking_at(target_chest, Vec3::Y),
     ));
@@ -455,12 +498,12 @@ fn setup_win_screen(
                 WinEntity,
                 WinDirLight,
                 DirectionalLight {
-                    color: Color::srgb(l.color[0], l.color[1], l.color[2]),
+                    color: Color::srgb(1.0, 0.98, 0.93),
                     illuminance: 0.0, // revealed in stage 3!
                     shadow_maps_enabled: true,
                     ..default()
                 },
-                Transform::from_xyz(12.0, 18.0, 14.0).looking_at(player_pos, Vec3::Y),
+                Transform::from_xyz(8.0, 14.0, 16.0).looking_at(player_pos, Vec3::Y),
             ));
         }
     }
@@ -470,16 +513,100 @@ fn setup_win_screen(
         ..default()
     });
 
-    // 5. Spawn falling Snow (1) VFX at level55's measured snow origin
-    spawn_vfx.write(SpawnVfx {
-        name: "Snow (1)".into(),
-        position: Vec3::from_array(win.manifest.snow_pos),
-        rotation: Quat::IDENTITY,
-        scale: 1.0,
-        force_loop: true,
+    // 5. Spawn tumbling Jeff Dollar Bills (`sharedassets55.assets#3: Money`) & soft round snow (`sa0#261: Circle`)!
+    // Hidden during dramatic black spotlight cuts (Stages 0..2), revealed in Stage 3!
+    let money_tex = load_win_png(&dir, "money.png", &mut images);
+    let bill_mesh = meshes.add(Rectangle::new(0.62, 0.31));
+    let bill_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.94, 0.96, 0.90),
+        base_color_texture: money_tex,
+        unlit: true, // matches Unity particle bill shading (bright crisp green paper at all tumble angles!)
+        alpha_mode: AlphaMode::Mask(0.45),
+        cull_mode: None,
+        ..default()
     });
+    for i in 0..75 {
+        let on_ground = i < 24;
+        let x = 0.5 + (fastrand::f32() - 0.5) * 14.0;
+        let z = 0.5 + (fastrand::f32() - 0.5) * 12.0;
+        let y = if on_ground {
+            -4.01 + fastrand::f32() * 0.02
+        } else {
+            -3.8 + fastrand::f32() * 8.5
+        };
+        let rot = if on_ground {
+            Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+                * Quat::from_rotation_z(fastrand::f32() * std::f32::consts::TAU)
+        } else {
+            Quat::from_euler(
+                EulerRot::XYZ,
+                fastrand::f32() * std::f32::consts::TAU,
+                fastrand::f32() * std::f32::consts::TAU,
+                fastrand::f32() * std::f32::consts::TAU,
+            )
+        };
+        commands.spawn((
+            WinEntity,
+            WinRevealUi,
+            Visibility::Hidden,
+            WinMoneyBill {
+                vel: Vec3::new(
+                    (fastrand::f32() - 0.5) * 0.7,
+                    -(1.15 + fastrand::f32() * 1.15),
+                    (fastrand::f32() - 0.5) * 0.7,
+                ),
+                spin: Vec3::new(
+                    (fastrand::f32() - 0.5) * 5.0,
+                    (fastrand::f32() - 0.5) * 4.0,
+                    (fastrand::f32() - 0.5) * 5.0,
+                ),
+                sway_phase: fastrand::f32() * std::f32::consts::TAU,
+                landed: on_ground,
+                land_timer: if on_ground {
+                    fastrand::f32() * 4.0
+                } else {
+                    0.0
+                },
+            },
+            Mesh3d(bill_mesh.clone()),
+            MeshMaterial3d(bill_mat.clone()),
+            NotShadowCaster,
+            Transform::from_xyz(x, y, z).with_rotation(rot),
+        ));
+    }
 
-    // 6. Spawn level55 Victory Canvas UI (hidden until Stage 3 full reveal!)
+    let snow_tex = load_win_png(&dir, "snow_circle.png", &mut images);
+    let snow_mesh = meshes.add(Rectangle::new(1.0, 1.0));
+    let snow_mat = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.92),
+        base_color_texture: snow_tex,
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    });
+    for _ in 0..100 {
+        let x = 0.5 + (fastrand::f32() - 0.5) * 24.0;
+        let y = -3.8 + fastrand::f32() * 11.5;
+        let z = -12.0 + fastrand::f32() * 19.5;
+        let sz = 0.065 + fastrand::f32() * 0.075;
+        commands.spawn((
+            WinEntity,
+            WinRevealUi,
+            Visibility::Hidden,
+            WinSnowFlake {
+                vel_y: -(1.2 + fastrand::f32() * 1.1),
+                phase: fastrand::f32() * std::f32::consts::TAU,
+            },
+            Mesh3d(snow_mesh.clone()),
+            MeshMaterial3d(snow_mat.clone()),
+            NotShadowCaster,
+            NotShadowReceiver,
+            Transform::from_xyz(x, y, z).with_scale(Vec3::splat(sz)),
+        ));
+    }
+
+    // 6. Spawn level55 Victory Canvas UI (exact Steam colors: Yellow WinnerText, White PriceTesxt, Italic White OtherText!)
     let grad_bott = load_ui_png("GradientBottLong.png", &mut images);
     let vignette = load_ui_png("vignette.png", &mut images);
     let winner_img = fonts.as_ref().map(|f| {
@@ -488,7 +615,7 @@ fn setup_win_screen(
             &f.bold,
             &f.bold_atlas,
             80.0,
-            [255, 255, 255],
+            [255, 232, 85], // exact golden yellow WinnerText!
             true,
             &mut images,
         )
@@ -498,8 +625,8 @@ fn setup_win_screen(
             &banner.prize_text,
             &f.bold,
             &f.bold_atlas,
-            60.0,
-            [255, 232, 110],
+            58.0,
+            [255, 255, 255], // exact pure white PriceTesxt!
             true,
             &mut images,
         )
@@ -507,10 +634,10 @@ fn setup_win_screen(
     let other_img = fonts.as_ref().map(|f| {
         render_tmp_text(
             &banner.other_text,
-            &f.bold,
-            &f.bold_atlas,
-            36.0,
-            [220, 235, 255],
+            &f.italic,
+            &f.italic_atlas,
+            34.0,
+            [255, 255, 255], // exact italic white OtherText ('pogchamp')!
             true,
             &mut images,
         )
@@ -530,18 +657,20 @@ fn setup_win_screen(
             },
         ))
         .with_children(|root| {
-            // Bottom gradient (`GradientBottLong`)
+            // Bottom dark fade gradient (`GradientBottLong`, bottom 36% behind WinnerText / PriceTesxt / OtherText)
             if let Some(gb) = grad_bott {
                 root.spawn((
                     Pickable::IGNORE,
                     Node {
                         position_type: PositionType::Absolute,
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
+                        left: Val::Px(0.0),
+                        right: Val::Px(0.0),
+                        bottom: Val::Px(0.0),
+                        height: Val::Percent(36.0),
                         ..default()
                     },
                     ImageNode {
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.72),
+                        color: Color::srgba(0.0, 0.0, 0.0, 0.88),
                         image_mode: NodeImageMode::Stretch,
                         ..ImageNode::new(gb)
                     },
@@ -612,15 +741,17 @@ fn setup_win_screen(
                         ImageNode::new(img),
                     ));
                 }
-                col.spawn((
-                    Pickable::IGNORE,
-                    Text::new("[R] Replay Spotlight Sequence   |   [Esc] Main Menu"),
-                    TextFont {
-                        font_size: FontSize::Px(15.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgba(0.85, 0.90, 0.98, 0.7)),
-                ));
+                if !is_win_preview() {
+                    col.spawn((
+                        Pickable::IGNORE,
+                        Text::new("[R] Replay Spotlight Sequence   |   [Esc] Main Menu"),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..default()
+                        },
+                        TextColor(Color::srgba(0.85, 0.90, 0.98, 0.55)),
+                    ));
+                }
             });
         });
 }
@@ -674,7 +805,7 @@ fn tick_win_sequence(
             }
             for (ws, mut sl) in &mut spot_q {
                 sl.intensity = if ws.0 == desired_stage as usize {
-                    380_000.0
+                    2_200_000.0
                 } else {
                     0.0
                 };
@@ -683,18 +814,18 @@ fn tick_win_sequence(
                 dl.illuminance = 0.0;
             }
             ambient.color = Color::srgb(0.18, 0.22, 0.30);
-            ambient.brightness = 28.0;
+            ambient.brightness = 35.0;
         } else if !seq.reveal_started {
-            // Stage 3: FULL REVEAL! Daylight up (matching menu.rs 4200 lux), SpotLights off, Cheering + Karlsonvibe start!
+            // Stage 3: FULL REVEAL! Bright winter daylight calibrated to Steam Crab Game WinScreen (unclipped snow texture)!
             seq.reveal_started = true;
             for (_, mut sl) in &mut spot_q {
                 sl.intensity = 0.0;
             }
             for mut dl in &mut dir_q {
-                dl.illuminance = 3_600.0;
+                dl.illuminance = 4_400.0;
             }
-            ambient.color = Color::srgb(0.59, 0.65, 0.75);
-            ambient.brightness = 310.0;
+            ambient.color = Color::srgb(0.92, 0.96, 1.0);
+            ambient.brightness = 660.0;
             for mut v in &mut ui_q {
                 *v = Visibility::Visible;
             }
@@ -743,20 +874,77 @@ fn tick_win_sequence(
                 }
             }
             _ => {
-                cam.clear_color = ClearColorConfig::Custom(Color::srgb(0.184, 0.661, 1.0));
+                cam.clear_color = ClearColorConfig::Custom(Color::srgb(0.14, 0.64, 0.95));
                 let rev_t = (seq.elapsed - STAGE_DUR_SECS * 3.0).max(0.0);
                 let u = (rev_t / 1.15).clamp(0.0, 1.0);
                 let eased = 1.0 - (1.0 - u).powi(3);
                 // Smooth FOV zoom-out from tight dramatic angle to `28.0°` (`ggm#529`)
                 let fov = REVEAL_FOV_START + (REVEAL_FOV_END - REVEAL_FOV_START) * eased;
-                let base = Vec3::new(0.5, -1.1, 13.0);
-                let sway_x = (rev_t * 0.45).sin() * 0.35;
+                // Frame winner cleanly above bottom banner with red slide left, swing back-left, seesaw right
+                let base = Vec3::new(0.5, -1.65, 13.0);
+                let sway_x = (rev_t * 0.45).sin() * 0.25;
                 ctf.translation = base + Vec3::new(sway_x, 0.0, 0.0);
-                ctf.look_at(Vec3::new(0.5, -1.85, 0.5), Vec3::Y);
+                ctf.look_at(Vec3::new(0.5, -2.55, 0.5), Vec3::Y);
                 if let Projection::Perspective(ref mut p) = *proj {
                     p.fov = fov.to_radians();
                 }
             }
+        }
+    }
+}
+
+fn tick_win_money_and_snow(
+    time: Res<Time>,
+    cam_q: Query<&GlobalTransform, With<WinMainCam>>,
+    mut bills: Query<(&mut WinMoneyBill, &mut Transform), Without<WinSnowFlake>>,
+    mut flakes: Query<(&WinSnowFlake, &mut Transform), Without<WinMoneyBill>>,
+) {
+    let dt = time.delta_secs().clamp(0.0, 0.05);
+    let t = time.elapsed_secs();
+    let cam_rot = cam_q
+        .iter()
+        .next()
+        .map(|g| g.to_scale_rotation_translation().1)
+        .unwrap_or(Quat::IDENTITY);
+
+    for (mut b, mut tf) in &mut bills {
+        if b.landed {
+            b.land_timer += dt;
+            if b.land_timer >= 6.5 {
+                // Recycle landed bill back into the falling shower above!
+                b.landed = false;
+                b.land_timer = 0.0;
+                tf.translation = Vec3::new(
+                    0.5 + (fastrand::f32() - 0.5) * 14.0,
+                    3.2 + fastrand::f32() * 3.0,
+                    0.5 + (fastrand::f32() - 0.5) * 12.0,
+                );
+            }
+            continue;
+        }
+        let flutter = (t * 3.2 + b.sway_phase).sin() * 0.65;
+        tf.translation.x += (b.vel.x + flutter) * dt;
+        tf.translation.y += b.vel.y * dt;
+        tf.translation.z += b.vel.z * dt;
+        tf.rotate_local_x(b.spin.x * dt);
+        tf.rotate_local_y(b.spin.y * dt);
+        tf.rotate_local_z(b.spin.z * dt);
+        if tf.translation.y <= -4.01 {
+            tf.translation.y = -4.01 + fastrand::f32() * 0.015;
+            tf.rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+                * Quat::from_rotation_z(fastrand::f32() * std::f32::consts::TAU);
+            b.landed = true;
+            b.land_timer = 0.0;
+        }
+    }
+
+    for (f, mut tf) in &mut flakes {
+        tf.translation.y += f.vel_y * dt;
+        tf.translation.x += (t * 0.8 + f.phase).sin() * 0.35 * dt;
+        tf.rotation = cam_rot;
+        if tf.translation.y < -4.2 {
+            tf.translation.y = 7.5 + fastrand::f32() * 2.0;
+            tf.translation.x = 0.5 + (fastrand::f32() - 0.5) * 26.0;
         }
     }
 }

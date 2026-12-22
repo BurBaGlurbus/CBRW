@@ -409,12 +409,19 @@ pub fn spawn_animated_player(
             if part_name == "Sweater" {
                 if let Some(c) = outfit_color {
                     mdata.color = c;
+                } else if mdata.texture.is_some() {
+                    // Keep exact SweaterTexturePSD (bright blue tracksuit with crisp white stripes!)
+                    mdata.color = [1.0, 1.0, 1.0];
                 } else {
-                    // Iconic Crab Game teal/cyan tracksuit!
-                    mdata.color = [0.15, 0.56, 0.58];
+                    mdata.color = [0.22, 0.55, 0.92];
                 }
             } else if part_name == "Pants" {
-                mdata.color = [0.12, 0.45, 0.48];
+                if mdata.texture.is_some() {
+                    // Keep exact PantsTexture (matching bright blue with white leg stripes!)
+                    mdata.color = [1.0, 1.0, 1.0];
+                } else {
+                    mdata.color = [0.20, 0.48, 0.85];
+                }
             } else if part_name == "_PlayerModel" {
                 // Warm skin tone when default material is plain white
                 if mdata.color[0] > 0.78 && mdata.color[1] > 0.78 && mdata.color[2] > 0.78 {
@@ -858,7 +865,7 @@ fn setup_showcase(
         Quat::from_rotation_y(state.yaw),
         &anim_name,
         "Hair1",
-        Some([0.15, 0.58, 0.60]),
+        None,
     );
     commands
         .entity(player_root)

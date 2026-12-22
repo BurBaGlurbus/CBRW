@@ -168,7 +168,26 @@ struct MapLight {
     color: [f32; 3],
     intensity: f32,
     range: f32,
+    #[serde(default = "default_spot_angle")]
+    spot_angle: f32,
     shadows: bool,
+}
+
+fn default_spot_angle() -> f32 {
+    30.0
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+#[derive(Deserialize)]
+struct MapFog {
+    color: [f32; 3],
+    density: f32,
+    mode: u32,
+    start: f32,
+    end: f32,
 }
 
 #[derive(Deserialize)]
@@ -179,7 +198,11 @@ struct MapScene {
     category: String,
     spawn: [f32; 3],
     ambient: [f32; 3],
+    #[serde(default = "default_one")]
+    ambient_intensity: f32,
     sky: [f32; 3],
+    #[serde(default)]
+    fog: Option<MapFog>,
     lights: Vec<MapLight>,
     batches: Vec<MapBatch>,
     colliders: Vec<MapCollider>,
@@ -761,11 +784,11 @@ fn load_map_into_world(
         }
     }
 
-    // 3. Lighting & Sky
+    // 3. Per-map Lighting, Sky & Atmospheric Fog (calibrated to Unity RenderSettings vs Bevy EV100)
     let [ar, ag, ab] = scene.ambient;
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(ar, ag, ab),
-        brightness: 460.0,
+        brightness: (scene.ambient_intensity * 1080.0).clamp(220.0, 1500.0),
         ..default()
     });
     let mut has_dir = false;
@@ -778,7 +801,7 @@ fn load_map_into_world(
                 MapEntity,
                 DirectionalLight {
                     color: Color::srgb(cr, cg, cb),
-                    illuminance: (l.intensity * 4500.0).clamp(1500.0, 9000.0),
+                    illuminance: (l.intensity * 8_200.0).clamp(800.0, 15_000.0),
                     shadow_maps_enabled: l.shadows,
                     ..default()
                 },
@@ -792,12 +815,31 @@ fn load_map_into_world(
                 MapEntity,
                 PointLight {
                     color: Color::srgb(cr, cg, cb),
-                    intensity: (l.intensity * 180_000.0).clamp(20_000.0, 2_000_000.0),
+                    intensity: (l.intensity * 300_000.0).clamp(35_000.0, 3_000_000.0),
                     range: l.range.max(10.0),
                     shadow_maps_enabled: l.shadows,
                     ..default()
                 },
                 Transform::from_translation(Vec3::from_array(l.pos)),
+            ));
+            if !l.shadows {
+                e.insert(NoDynamicShadow);
+            }
+        } else if l.kind == 0 {
+            let dir = Vec3::from_array(l.dir).normalize_or(Vec3::NEG_Y);
+            let outer = (l.spot_angle * 0.5).to_radians().clamp(0.1, 1.3);
+            let mut e = commands.spawn((
+                MapEntity,
+                SpotLight {
+                    color: Color::srgb(cr, cg, cb),
+                    intensity: (l.intensity * 400_000.0).clamp(40_000.0, 3_500_000.0),
+                    range: l.range.max(12.0),
+                    outer_angle: outer,
+                    inner_angle: outer * 0.65,
+                    shadow_maps_enabled: l.shadows,
+                    ..default()
+                },
+                Transform::from_translation(Vec3::from_array(l.pos)).looking_to(dir, Vec3::Y),
             ));
             if !l.shadows {
                 e.insert(NoDynamicShadow);
@@ -808,7 +850,7 @@ fn load_map_into_world(
         commands.spawn((
             MapEntity,
             DirectionalLight {
-                illuminance: 4500.0,
+                illuminance: 4_100.0,
                 shadow_maps_enabled: true,
                 ..default()
             },
@@ -816,7 +858,7 @@ fn load_map_into_world(
         ));
     }
 
-    // 4. Player + FPS Camera with ManagedGraphicsCamera
+    // 4. Player + FPS Camera with ManagedGraphicsCamera + per-map DistanceFog
     let [sr, sg, sb] = scene.sky;
     let player = commands
         .spawn((
@@ -824,7 +866,7 @@ fn load_map_into_world(
             player_bundle(FpsTuning::default(), active_map.spawn),
         ))
         .id();
-    commands.spawn((
+    let mut cam = commands.spawn((
         MapEntity,
         Camera3d::default(),
         bevy::core_pipeline::tonemapping::Tonemapping::Linear,
@@ -847,6 +889,26 @@ fn load_map_into_world(
         },
         Msaa::Off,
     ));
+    if let Some(fog) = &scene.fog {
+        let [fr, fg, fb] = fog.color;
+        let falloff = match fog.mode {
+            1 => FogFalloff::Linear {
+                start: fog.start.max(0.0),
+                end: fog.end.max(fog.start + 10.0),
+            },
+            2 => FogFalloff::Exponential {
+                density: fog.density.clamp(0.0002, 0.08),
+            },
+            _ => FogFalloff::ExponentialSquared {
+                density: fog.density.clamp(0.0002, 0.08),
+            },
+        };
+        cam.insert(DistanceFog {
+            color: Color::srgb(fr, fg, fb),
+            falloff,
+            ..default()
+        });
+    }
 }
 
 fn handle_picker_scroll(

@@ -229,11 +229,44 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         colors = dict(settings["m_Colors"])
         floats = dict(settings["m_Floats"])
         tex_envs = dict(settings["m_TexEnvs"])
-        c = colors.get("_Color", {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
-        color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
+        if "_Color" in colors:
+            c = colors["_Color"]
+            color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
+        elif "_DeepColor" in colors:
+            # Stylized Water / Lava shader (`Lava`, `Stylized Watertest`, `Underwater`)
+            dc = colors["_DeepColor"]
+            sc = colors.get("_ShallowColor") or colors.get("_FarColor") or dc
+            color = [
+                min(1.0, float(dc["r"]) * 0.65 + min(1.0, float(sc["r"])) * 0.35),
+                min(1.0, float(dc["g"]) * 0.65 + min(1.0, float(sc["g"])) * 0.35),
+                min(1.0, float(dc["b"]) * 0.65 + min(1.0, float(sc["b"])) * 0.35),
+                1.0,
+            ]
+        elif "_TopColor" in colors and "_BottomColor" in colors:
+            # Stylized Grass shader (`DesertGrass`, etc.)
+            tc, bc = colors["_TopColor"], colors["_BottomColor"]
+            color = [
+                float(tc["r"]) * 0.5 + float(bc["r"]) * 0.5,
+                float(tc["g"]) * 0.5 + float(bc["g"]) * 0.5,
+                float(tc["b"]) * 0.5 + float(bc["b"]) * 0.5,
+                1.0,
+            ]
+        elif "_BaseColor" in colors:
+            c = colors["_BaseColor"]
+            color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
+        elif "_TintColor" in colors:
+            c = colors["_TintColor"]
+            color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
+        else:
+            color = [1.0, 1.0, 1.0, 1.0]
+
+        mat_name_low = (obj.peek_name() or "").lower()
         if "_EMISSION" in keywords and "_EmissionColor" in colors:
             ec = colors["_EmissionColor"]
             glow = [float(ec["r"]), float(ec["g"]), float(ec["b"])]
+        elif "_DeepColor" in colors and ("lava" in mat_name_low or float(colors.get("_ShallowColor", {}).get("r", 0.0)) > 1.1):
+            # Molten lava self-emission matching Unity HDR _ShallowColor glow
+            glow = [1.85, 0.42, 0.03]
         else:
             glow = [0.0, 0.0, 0.0]
 
@@ -541,23 +574,41 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 "color": [float(col["r"]), float(col["g"]), float(col["b"])],
                 "intensity": float(l["m_Intensity"]),
                 "range": float(l["m_Range"]),
+                "spot_angle": float(l.get("m_SpotAngle", 30.0)),
                 "shadows": int(l.get("m_Shadows", {}).get("m_Type", 0)) > 0,
             }
         )
 
     ambient = [0.55, 0.62, 0.72]
-    sky_color = [0.35, 0.66, 0.96]
+    ambient_intensity = 1.0
+    sky_color = [0.24, 0.67, 0.98]
     fog = None
     for rs in components("RenderSettings"):
         ac = rs.get("m_AmbientSkyColor") or rs.get("m_AmbientLight")
         if ac:
             ambient = [float(ac["r"]), float(ac["g"]), float(ac["b"])]
-        fc = rs.get("m_FogColor")
-        if fc:
-            sky_color = [float(fc["r"]), float(fc["g"]), float(fc["b"])]
+        ambient_intensity = float(rs.get("m_AmbientIntensity", 1.0))
+
+        # Resolve skybox material tint when fog is disabled (avoids Unity's unused gray 0.5 default m_FogColor!)
+        sm = rs.get("m_SkyboxMaterial", {})
+        sm_fid = int(sm.get("m_FileID", 0))
+        sm_pid = int(sm.get("m_PathID", 0))
+        sky_name = ""
+        if sm_pid:
+            _, sm_obj = loader.get_obj(level_key, sm_fid, sm_pid)
+            if sm_obj is not None and sm_obj.type.name == "Material":
+                sky_name = sm_obj.read_typetree().get("m_Name", "")
+        if "lava" in sky_name.lower():
+            sky_color = [0.78, 0.25, 0.06]
+        else:
+            sky_color = [0.24, 0.67, 0.98]
+
         if rs.get("m_Fog"):
+            fc = rs.get("m_FogColor")
+            fog_col = [float(fc["r"]), float(fc["g"]), float(fc["b"])] if fc else sky_color
+            sky_color = fog_col
             fog = {
-                "color": sky_color,
+                "color": fog_col,
                 "density": float(rs.get("m_FogDensity", 0.01)),
                 "mode": int(rs.get("m_FogMode", 3)),
                 "start": float(rs.get("m_LinearFogStart", 0.0)),
@@ -601,6 +652,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "category": meta["category"],
         "spawn": spawn,
         "ambient": ambient,
+        "ambient_intensity": ambient_intensity,
         "sky": sky_color,
         "fog": fog,
         "lights": lights,
