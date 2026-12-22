@@ -7,13 +7,18 @@ use avian3d::prelude::*;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use common::*;
+use fps_controller::controller::FpsLook;
 use fps_controller::net::convert::vector;
 use fps_controller::net::host::World as _;
+use fps_controller::net::items::SNOWBALL;
 use fps_controller::net::packet::{HostPacket, ModeState, PlayerId};
 use fps_controller::net::round::{Effect, FULL_HEALTH};
 use fps_controller::net::tables::ModeKind;
+use fps_controller::online::combat::{CombatCue, Crab};
 use fps_controller::online::level::{Away, Parts, Piece};
 use fps_controller::online::map::MapWorld;
+use fps_controller::online::modes::crab::{Boss, CrabCue, CrabSound};
+use fps_controller::online::modes::crab_attacks::{FireBall, Mark, Ring};
 use fps_controller::online::modes::tiles::Tile;
 use fps_controller::online::view::View;
 use fps_controller::online::{MapCue, OnlineNews};
@@ -743,4 +748,227 @@ fn the_picture_of_the_map_flies() {
     assert!((turned.abs().to_degrees() - 10.0).abs() < 0.3, "{turned}");
     assert!(to.forward().dot(-to.translation.normalize()) > 0.999);
     assert_eq!(vector(vector(to.translation)), to.translation);
+}
+
+/// The hips of the crab stand 1 m above the ground, 4 m high and 10 m wide.
+fn crab_map() -> Value {
+    let hips = json!({
+        "name": "Hips",
+        "position": [0.0, -0.5, 0.0],
+        "rotation": UPRIGHT,
+        "middle": [0.0, 0.0, 0.0],
+        "size": [10.0, 4.0, 10.0],
+        "bounce": {
+            "rest": 0.5,
+            "push": 20.0,
+            "lift": 10.0,
+            "damage": 10,
+            "direction": [0.0, 0.0, 0.0],
+            "middle": [0.0, 0.0, 0.0],
+            "stops_fall": false,
+        },
+    });
+    let crab = json!({
+        "position": [0.0, FLOOR + 3.5, 0.0],
+        "rotation": UPRIGHT,
+        "ring": [0.0, FLOOR + 0.6, 0.0],
+        "bones": [hips],
+    });
+    with(flat_map(), json!({ "network": { "crab": crab } }))
+}
+
+/// The crab has just appeared in the first round, and this player stands somewhere. The host
+/// begins with its own attacks five seconds later.
+fn crab_game(x: f32, z: f32) -> Game {
+    let mut game = Game::play_on(crab_map(), ModeKind::CrabFight, &[FRIEND]);
+    game.bots[0].go_to(Vec3::new(-150.0, STANDING, 0.0));
+    game.stand_at(x, z);
+    game.run_until("the crab", 3.0, |game| {
+        game.crab_cues().contains(&CrabCue::Appears)
+    });
+    game
+}
+
+fn landings(game: &Game) -> Vec<Vec3> {
+    let cues = game.crab_cues().iter();
+    cues.filter_map(|cue| match cue {
+        CrabCue::Lands { place } => Some(*place),
+        _ => None,
+    })
+    .collect()
+}
+
+fn is_near(place: Vec3, expected: [f32; 3]) -> bool {
+    place.distance(Vec3::from(expected)) < 0.02
+}
+
+#[test]
+fn the_crab_throws_whoever_is_near_when_it_lands() {
+    let mut game = Game::play_on(crab_map(), ModeKind::CrabFight, &[FRIEND]);
+    game.stand_at(15.0, 0.0);
+    // It comes 2.5 s after the start.
+    game.run(2.1);
+    assert_eq!(game.count::<Crab>(), 0);
+    game.run(0.2);
+    assert_eq!(game.crab_cues(), [CrabCue::Appears]);
+    assert_eq!(game.count::<Crab>(), 1);
+    // Four fifths of the full strength arrive at 15 m.
+    game.run(1.3);
+    assert_eq!(game.round().health(), FULL_HEALTH);
+    game.run(0.2);
+    assert!(is_near(landings(&game)[0], [0.0, 0.0, 0.0]));
+    assert_eq!(game.round().health(), FULL_HEALTH - 27);
+    let velocity = game.get::<LinearVelocity>().0;
+    assert!(velocity.x > 20.0 && velocity.y > 10.0, "{velocity}");
+}
+
+#[test]
+fn whoever_jumps_escapes_the_shock_wave() {
+    let jump = HostPacket::CrabAnimation { animation: 0 };
+    for jumps in [false, true] {
+        let mut game = crab_game(40.0, 0.0);
+        game.run(1.6);
+        game.forget_cues();
+        hear(&mut game, jump.clone());
+        game.run(2.1);
+        assert_eq!(game.crab_cues(), [CrabCue::Sounds(CrabSound::Jump)]);
+        game.run(0.1);
+        assert_eq!(landings(&game).len(), 1);
+        assert_eq!(game.count::<Ring>(), 1);
+        // It comes to 40 m within a second.
+        game.run(0.7);
+        assert_eq!(game.round().health(), FULL_HEALTH);
+        if jumps {
+            put(&mut game, Vec3::new(40.0, STANDING + 8.0, 0.0));
+        }
+        game.run(0.35);
+        let velocity = game.get::<LinearVelocity>().0;
+        let lost = FULL_HEALTH - game.round().health();
+        assert_eq!(lost, if jumps { 0 } else { 35 }, "{velocity}");
+        assert_eq!(velocity.x > 20.0, !jumps, "{velocity}");
+        assert_eq!(game.map_cues().is_empty(), jumps);
+        game.run(2.0);
+        assert_eq!(game.count::<Ring>(), 0);
+        assert_eq!(FULL_HEALTH - game.round().health(), lost);
+    }
+}
+
+#[test]
+fn a_fire_ball_falls_on_its_mark() {
+    let mut game = crab_game(62.5, 0.0);
+    game.run(1.6);
+    game.forget_cues();
+    let ball = HostPacket::CrabAttack {
+        position: vector(Vec3::new(60.0, 45.0, 0.0)),
+        attack: 0,
+    };
+    hear(&mut game, ball.clone());
+    game.run(0.3);
+    assert_eq!((game.count::<FireBall>(), game.count::<Mark>()), (1, 1));
+    let world = game.app.world_mut();
+    let mark = world.query_filtered::<&Transform, With<Mark>>();
+    let mark = *{ mark }.single(world).expect("one mark");
+    assert!(is_near(mark.translation, [60.0, FLOOR, 0.0]));
+    assert!((5.5..7.0).contains(&mark.scale.x), "{}", mark.scale);
+    game.run(0.3);
+    assert_eq!((game.count::<FireBall>(), game.count::<Mark>()), (0, 0));
+    let burst = game.crab_cues().iter().find_map(|cue| match cue {
+        CrabCue::BallBursts { place, normal } => Some((*place, *normal)),
+        _ => None,
+    });
+    let (place, normal) = burst.expect("a burst");
+    assert!(is_near(place, [60.0, FLOOR + 1.75, 0.0]), "{place}");
+    assert!(normal.y > 0.999, "{normal}");
+    game.run(0.1);
+    assert_eq!(game.round().health(), FULL_HEALTH - 45);
+    assert!(game.get::<LinearVelocity>().y > 5.0);
+    // The next one is too far away.
+    put(&mut game, Vec3::new(66.0, STANDING, 0.0));
+    hear(&mut game, ball);
+    game.run(0.8);
+    assert_eq!(game.count::<FireBall>(), 0);
+    assert_eq!(game.round().health(), FULL_HEALTH - 45);
+}
+
+#[test]
+fn spikes_come_out_of_their_mark() {
+    let mut game = crab_game(60.0, -20.0);
+    game.run(1.6);
+    game.forget_cues();
+    let spikes = HostPacket::CrabAttack {
+        position: vector(Vec3::new(60.0, 3.0, -20.0)),
+        attack: 1,
+    };
+    hear(&mut game, spikes);
+    game.run(0.9);
+    assert_eq!(game.count::<Mark>(), 1);
+    assert_eq!(game.round().health(), FULL_HEALTH);
+    game.run(0.2);
+    assert_eq!(game.count::<Mark>(), 0);
+    let [CrabCue::SpikesRise { place }] = game.crab_cues() else {
+        panic!("{:?}", game.crab_cues());
+    };
+    assert!(is_near(*place, [60.0, FLOOR, -20.0]), "{place}");
+    assert!(game.get::<LinearVelocity>().y > 40.0);
+    game.run(0.1);
+    assert_eq!(game.round().health(), FULL_HEALTH - 40);
+}
+
+#[test]
+fn the_crab_turns_to_its_target_and_its_body_pushes() {
+    let mut game = crab_game(80.0, 0.0);
+    game.run(1.0);
+    hear(&mut game, HostPacket::CrabTarget { player: ME });
+    let place = |game: &Game| game.app.world().resource::<Boss>().place();
+    let angle = |game: &Game| place(game).forward().angle_between(Vec3::X).to_degrees();
+    game.run(0.1);
+    let before = angle(&game);
+    game.run(1.0);
+    let turned = before - angle(&game);
+    assert!((turned - 20.0).abs() < 1.0, "{turned}");
+    let world = game.app.world_mut();
+    let body = world.query_filtered::<&Transform, With<Crab>>();
+    let body = *{ body }.single(world).expect("one bone");
+    let gap = body.rotation.angle_between(place(&game).rotation);
+    assert!(gap < 0.02, "{gap}");
+    // Whoever runs into it flies back.
+    let health = game.round().health();
+    let ahead = place(&game).forward();
+    put(&mut game, (ahead * 5.8).with_y(STANDING));
+    game.set(LinearVelocity(ahead * -15.0));
+    game.run(0.2);
+    let away = game.get::<LinearVelocity>().0;
+    assert!(away.dot(*ahead) > 10.0, "{away}");
+    assert_eq!(game.round().health(), health - 10);
+}
+
+#[test]
+fn snowballs_hurt_the_crab() {
+    let mut game = crab_game(0.0, -26.0);
+    // It lands far enough away to leave most of the health.
+    game.run(1.5);
+    put(&mut game, Vec3::new(0.0, STANDING, -26.0));
+    game.set(FpsLook::default());
+    game.run(0.3);
+    game.tap(KeyCode::KeyE);
+    game.run(0.7);
+    let held = game.online().client().hands().held();
+    assert_eq!(held.map(|held| held.item), Some(SNOWBALL));
+    game.set(FpsLook {
+        yaw: 180.0,
+        pitch: 0.0,
+    });
+    game.run(0.1);
+    game.forget_cues();
+    game.click(MouseButton::Left);
+    game.run(0.5);
+    let hit = game.cues().iter().find_map(|cue| match cue {
+        CombatCue::Hurt { item, damage, .. } => Some((*item, *damage)),
+        _ => None,
+    });
+    assert_eq!(hit, Some((SNOWBALL, 1)), "{:?}", game.cues());
+    // The host tells it once per second. Two players need more than sixteen balls.
+    game.run(1.1);
+    let health = game.round().facts().crab_health;
+    assert_eq!(health, 100.0 - 6.0 / 2.0);
 }

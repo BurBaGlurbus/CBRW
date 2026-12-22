@@ -42,12 +42,50 @@ pub struct MapFacts {
     pub boulders: Vec<Vec3>,
     /// The head of the statue in Red Light Green Light.
     pub statue: Option<Vec3>,
+    /// The boss of Crab Fight.
+    pub crab: Option<CrabFacts>,
     /// The cameras of all players shake all the time, because the map is on a train.
     pub shakes: bool,
     /// Shows the map before a round begins.
     pub overview: Option<Overview>,
     /// Clocks and score boards in the world.
     pub signs: Vec<Sign>,
+}
+
+/// The crab before the round.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CrabFacts {
+    pub position: Vec3,
+    pub rotation: Quat,
+    /// The middle of the shock waves that it makes.
+    pub ring: Vec3,
+    /// Those that somebody can run into.
+    pub bones: Vec<CrabBone>,
+}
+
+/// A box that moves with a bone of the crab. The place of the bone is relative to the crab,
+/// that of the box to the bone.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CrabBone {
+    pub name: String,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub middle: Vec3,
+    pub size: Vec3,
+    pub bounce: Option<Bounce>,
+}
+
+impl CrabFacts {
+    pub fn place(&self) -> Transform {
+        Transform::from_translation(self.position).with_rotation(self.rotation)
+    }
+}
+
+impl CrabBone {
+    /// Where it is as long as nothing moves it.
+    pub fn resting(&self) -> Transform {
+        Transform::from_translation(self.position).with_rotation(self.rotation)
+    }
 }
 
 /// A level rectangle from which the search for the ground looks down.
@@ -410,6 +448,20 @@ impl MapWorld<'_, '_> {
         self.first(path, &|entity| !self.not_ground.contains(entity))
     }
 
+    /// The first thing on the way that a loose object collides with: what [`Self::obstacle`]
+    /// finds, or a player.
+    pub fn stop(&self, path: Path) -> Option<Contact> {
+        self.first(path, &|entity| self.is_solid(entity))
+    }
+
+    pub fn is_player(&self, entity: Entity) -> bool {
+        self.players.contains(entity)
+    }
+
+    fn is_solid(&self, entity: Entity) -> bool {
+        !self.not_ground.contains(entity) || self.is_player(entity)
+    }
+
     /// The first of the wanted bodies on the way.
     pub fn first(&self, path: Path, wanted: &dyn Fn(Entity) -> bool) -> Option<Contact> {
         let filter = SpatialQueryFilter::from_mask(MAP_AND_PLAYERS);
@@ -465,8 +517,7 @@ impl MapWorld<'_, '_> {
             Quat::IDENTITY,
             &SpatialQueryFilter::from_mask(MAP_AND_PLAYERS),
             |entity| {
-                is_carried = entity != player
-                    && (!self.not_ground.contains(entity) || self.players.contains(entity));
+                is_carried = entity != player && self.is_solid(entity);
                 !is_carried
             },
         );

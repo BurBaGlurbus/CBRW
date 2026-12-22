@@ -18,6 +18,7 @@ use fps_controller::net::tables::{MODES, ModeKind};
 use fps_controller::net::transport::{Link, MemoryLink, MemoryLobby};
 use fps_controller::online::combat::CombatCue;
 use fps_controller::online::level::{Level, OfMap};
+use fps_controller::online::modes::crab::CrabCue;
 use fps_controller::online::others::OtherPlayer;
 use fps_controller::online::own::Absent;
 use fps_controller::online::view::View;
@@ -136,15 +137,18 @@ pub struct Game {
 struct Cues {
     combat: Vec<CombatCue>,
     map: Vec<MapCue>,
+    crab: Vec<CrabCue>,
 }
 
 fn collect_cues(
     mut combat: MessageReader<CombatCue>,
     mut map: MessageReader<MapCue>,
+    mut crab: MessageReader<CrabCue>,
     mut all: ResMut<Cues>,
 ) {
     all.combat.extend(combat.read().copied());
     all.map.extend(map.read().copied());
+    all.crab.extend(crab.read().copied());
 }
 
 /// The map of all rounds, as the importer would write it.
@@ -450,6 +454,10 @@ impl Game {
 
     pub fn map_cues(&self) -> &[MapCue] {
         &self.app.world().resource::<Cues>().map
+    }
+
+    pub fn crab_cues(&self) -> &[CrabCue] {
+        &self.app.world().resource::<Cues>().crab
     }
 
     /// Players appear anywhere, so a trap can catch them before a test begins.

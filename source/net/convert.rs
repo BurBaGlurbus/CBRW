@@ -4,7 +4,7 @@
 //! Bevy along -z in a right-handed one, so the whole world is mirrored in z, exactly as
 //! `importers/import_map.py` mirrors the maps. The same function converts both ways.
 
-use bevy::math::{Quat, Vec3};
+use bevy::math::{Mat3, Quat, Vec3};
 
 /// A position, direction or velocity.
 pub fn vector(v: Vec3) -> Vec3 {
@@ -14,6 +14,19 @@ pub fn vector(v: Vec3) -> Vec3 {
 /// Mirroring in z keeps the turn about z and reverses the turns about x and y.
 pub fn rotation(q: Quat) -> Quat {
     Quat::from_xyzw(-q.x, -q.y, q.z, q.w)
+}
+
+/// `Quaternion.LookRotation`: turns something so that it looks along a direction with its head
+/// up. Straight up or down there is no such thing as up any more, and Unity turns the shortest
+/// way.
+pub fn look_along(direction: Vec3) -> Quat {
+    let direction = direction.normalize_or(Vec3::NEG_Z);
+    let right = direction.cross(Vec3::Y);
+    if right.length_squared() < 1e-6 {
+        return Quat::from_rotation_arc(Vec3::NEG_Z, direction);
+    }
+    let right = right.normalize();
+    Quat::from_mat3(&Mat3::from_cols(right, right.cross(direction), -direction))
 }
 
 /// `FpsLook` degrees to the camera angles in a packet. Unity turns right and looks down with
@@ -73,6 +86,21 @@ mod tests {
             let converted = rotation(unity) * vector(point);
             assert!(converted.distance(expected) < 1e-5);
         }
+    }
+
+    #[test]
+    fn things_look_along_a_direction_with_their_head_up() {
+        for direction in [Vec3::X, Vec3::new(0.3, -0.4, 2.0), Vec3::NEG_Z] {
+            let turned = look_along(direction);
+            let ahead = turned * Vec3::NEG_Z;
+            assert!(ahead.distance(direction.normalize()) < 1e-5, "{ahead}");
+            assert!((turned * Vec3::X).y.abs() < 1e-5);
+            assert!((turned * Vec3::Y).y > 0.0);
+        }
+        // Unity: `LookRotation(up)` leaves the right side where it is.
+        let up = look_along(Vec3::Y);
+        assert!((up * Vec3::NEG_Z).distance(Vec3::Y) < 1e-5);
+        assert!((up * Vec3::X).distance(Vec3::X) < 1e-5);
     }
 
     #[test]

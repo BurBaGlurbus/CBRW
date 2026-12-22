@@ -55,11 +55,14 @@ impl Plugin for OnlinePlugin {
         app.add_message::<OnlineNews>()
             .add_message::<combat::CombatCue>()
             .add_message::<MapCue>()
+            .add_message::<modes::crab::CrabCue>()
             .init_resource::<map::MapFacts>()
             .init_resource::<level::Parts>()
             .init_resource::<motion::LevelClock>()
             .init_resource::<hazards::Resting>()
             .init_resource::<modes::blocks::Stacks>()
+            .init_resource::<modes::crab::Boss>()
+            .init_resource::<modes::crab::Bones>()
             .init_resource::<modes::platforms::Platforms>()
             .init_resource::<modes::stage::StageOpen>()
             .init_resource::<modes::statue::Gaze>()
@@ -112,6 +115,7 @@ impl Plugin for OnlinePlugin {
                     (
                         hazards::forget_rests,
                         modes::blocks::forget,
+                        modes::crab::forget,
                         modes::platforms::forget,
                         modes::stage::number_buttons,
                         modes::tiles::number_tiles,
@@ -122,6 +126,12 @@ impl Plugin for OnlinePlugin {
                         modes::blocks::follow,
                         modes::blocks::stop,
                         modes::boulders::follow,
+                        (
+                            modes::crab::follow,
+                            modes::crab::live,
+                            modes::crab_attacks::show_marks,
+                        )
+                            .chain(),
                         modes::platforms::follow,
                         modes::stage::follow,
                         modes::statue::follow,
@@ -144,6 +154,7 @@ impl Plugin for OnlinePlugin {
                         online((
                             modes::blocks::move_blocks,
                             modes::blocks::move_slab,
+                            modes::crab::move_body,
                             modes::platforms::sink,
                             modes::stage::move_buttons,
                             modes::statue::turn,
@@ -155,6 +166,12 @@ impl Plugin for OnlinePlugin {
                     online((
                         hazards::burn,
                         modes::blocks::crush,
+                        (
+                            modes::crab_attacks::fall,
+                            modes::crab_attacks::strike,
+                            modes::crab_attacks::spread,
+                        )
+                            .chain(),
                         modes::stones::step,
                         modes::tiles::step,
                     )),

@@ -3,6 +3,8 @@
 
 pub mod blocks;
 pub(super) mod boulders;
+pub mod crab;
+pub mod crab_attacks;
 pub(super) mod platforms;
 pub mod stage;
 pub(super) mod statue;

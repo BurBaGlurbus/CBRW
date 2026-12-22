@@ -1,6 +1,7 @@
 //! What a map does to a player who touches it: throwing them back, burning them or running
 //! them over. Everybody's game does this for its own player only and tells the host.
 
+use super::combat::Crab;
 use super::level::{Away, Bounce, Deadly, Part, Parts, Piece};
 use super::map::{BODY_HALF_HEIGHT, MapFacts, ZoneKind};
 use super::motion::LevelClock;
@@ -66,7 +67,7 @@ pub(super) fn touch_bodies(
     mut online: Option<ResMut<Online>>,
     collisions: Collisions,
     things: Query<(Option<&Bounce>, Has<Deadly>, Option<&ColliderOf>)>,
-    poses: Query<&Transform, With<Piece>>,
+    poses: Query<&Transform, Or<(With<Piece>, With<Crab>)>>,
     mut resting: ResMut<Resting>,
     mut touched: Local<Vec<Entity>>,
     mut players: Query<OwnBody, Without<Absent>>,
@@ -192,7 +193,7 @@ pub(super) fn touch_zones(
 }
 
 /// Tells the host what has hurt this player: the damage, and whether it was the map itself.
-fn report(online: &mut Online, hurts: Vec<(i32, bool)>) {
+pub(super) fn report(online: &mut Online, hurts: Vec<(i32, bool)>) {
     for (damage, by_world) in hurts.into_iter().filter(|&(damage, _)| damage > 0) {
         online.act(|client, link| {
             if by_world {
