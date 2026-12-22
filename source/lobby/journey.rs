@@ -74,8 +74,13 @@ enum Intent {
 pub struct Journey {
     /// The service has been asked for a lobby and has not answered yet.
     intent: Option<Intent>,
+    /// The question is so new that the answers of this frame belong to an older one.
+    has_just_asked: bool,
     /// The player waits for a lobby or for the first word of its host.
     is_joining: bool,
+    /// The lobby has been left, and one has been entered. See [`change_lobby`].
+    is_leaving: bool,
+    entered: Option<Online>,
     trip: Option<Trip>,
     /// Still loads a map that nobody waits for any more. It cannot be stopped, so the next
     /// one waits for its end. Otherwise a host that changes its mind all the time would start
@@ -224,7 +229,6 @@ fn read_command_line(mut wishes: MessageWriter<Travel>) {
 
 /// Starts what the windows and Steam's friend list ask for.
 fn set_out(
-    mut commands: Commands,
     mut wishes: MessageReader<Travel>,
     (time, settings): (Res<Time<Real>>, Res<GameSettings>),
     mut art: ResMut<Art>,
@@ -242,7 +246,7 @@ fn set_out(
             // The player is there already.
             continue;
         }
-        leave(&mut commands, &service, &mut journey);
+        leave(&service, &mut journey);
         if matches!(wish, Travel::Leave) {
             continue;
         }
@@ -253,12 +257,8 @@ fn set_out(
                     let link = MemoryLobby::new().join(ALONE, "Player");
                     let now = time.elapsed_secs_f64();
                     let streamer_mode = settings.streamer_mode;
-                    commands.insert_resource(Online::practice(
-                        now,
-                        Box::new(link),
-                        *map,
-                        streamer_mode,
-                    ));
+                    let online = Online::practice(now, Box::new(link), *map, streamer_mode);
+                    journey.entered = Some(online);
                     journey.is_joining = true;
                 }
                 continue;
@@ -270,6 +270,7 @@ fn set_out(
             }
         };
         journey.is_joining = true;
+        journey.has_just_asked = true;
         journey.intent = Some(match wish {
             Travel::Join { lobby, agreed } => {
                 info!("Entering lobby {lobby}");
@@ -299,7 +300,7 @@ fn set_out(
 }
 
 /// Leaves the lobby, if there is one, and goes back to the main menu.
-fn leave(commands: &mut Commands, service: &Service, journey: &mut Journey) {
+fn leave(service: &Service, journey: &mut Journey) {
     if let Some(service) = service.get() {
         let mut service = service.lock();
         if service.lobby_id().is_some() {
@@ -307,19 +308,32 @@ fn leave(commands: &mut Commands, service: &Service, journey: &mut Journey) {
         }
         service.leave();
     }
-    commands.remove_resource::<Online>();
     journey.turn_to(None);
     *journey = Journey {
         late: journey.late.take(),
+        is_leaving: true,
         goal: Some(AppMode::Menu),
         banned: journey.banned.clone(),
         ..default()
     };
 }
 
+/// Lobbies only change between two frames. Otherwise a system would find itself without the
+/// lobby that its neighbours have just used. A new one comes a frame after the end of the old
+/// one, so that everybody notices that end.
+fn change_lobby(mut commands: Commands, mut journey: ResMut<Journey>) {
+    if journey.is_leaving {
+        journey.is_leaving = false;
+        commands.remove_resource::<Online>();
+    } else if journey.entered.is_some()
+        && let Some(online) = journey.entered.take()
+    {
+        commands.insert_resource(online);
+    }
+}
+
 /// The service has found a lobby, or it has not.
 fn arrive(
-    mut commands: Commands,
     mut news: MessageReader<ServiceNews>,
     mut wishes: MessageWriter<Travel>,
     (time, settings): (Res<Time<Real>>, Res<GameSettings>),
@@ -327,9 +341,11 @@ fn arrive(
     mut journey: ResMut<Journey>,
     mut notices: ResMut<Notices>,
 ) {
+    let has_just_asked = std::mem::take(&mut journey.has_just_asked);
     for ServiceNews(event) in news.read() {
         match event {
             LobbyEvent::Found(_) => {}
+            LobbyEvent::Entered(_) | LobbyEvent::NotEntered(_) if has_just_asked => {}
             LobbyEvent::Invited { lobby } => {
                 wishes.write(Travel::Join {
                     lobby: *lobby,
@@ -344,7 +360,7 @@ fn arrive(
                 };
                 warn!("{text} {reason}");
                 notices.tell("Error", format!("{text}\n{reason}"));
-                leave(&mut commands, &service, &mut journey);
+                leave(&service, &mut journey);
             }
             LobbyEvent::Entered(info) => {
                 let Some(service) = service.get() else {
@@ -386,7 +402,7 @@ fn arrive(
                         continue;
                     }
                 };
-                commands.insert_resource(online);
+                journey.entered = Some(online);
             }
         }
     }
@@ -422,7 +438,6 @@ pub fn ask_about_host(lobby: u64) -> Prompt {
 
 /// The lobby says what comes next.
 fn follow(
-    mut commands: Commands,
     mode: Res<State<AppMode>>,
     mut news: MessageReader<OnlineNews>,
     service: Res<Service>,
@@ -467,7 +482,7 @@ fn follow(
             }
             News::Left(why) => {
                 notices.show(farewell(*why));
-                leave(&mut commands, &service, &mut journey);
+                leave(&service, &mut journey);
             }
             News::MemberJoined(_) | News::MemberLeft(_) | News::Round(_) => {}
         }
@@ -513,7 +528,6 @@ fn farewell(why: Leaving) -> Prompt {
 /// Tells the network when the map is there. The old scene has to be gone by then, because
 /// the host may let this player in at once.
 fn unload(
-    mut commands: Commands,
     mode: Res<State<AppMode>>,
     service: Res<Service>,
     online: Option<ResMut<Online>>,
@@ -537,7 +551,7 @@ fn unload(
                 };
                 error!("Map {} cannot be loaded: {reason}", trip.map);
                 notices.tell("Error", format!("This map cannot be loaded.\n{reason}"));
-                return leave(&mut commands, &service, &mut journey);
+                return leave(&service, &mut journey);
             }
         }
     }
@@ -619,6 +633,7 @@ pub fn install(app: &mut App) {
             )
                 .chain(),
         )
+        .add_systems(Last, change_lobby)
         .add_systems(OnEnter(AppMode::Dorm), furnish_dorm)
         .add_systems(OnExit(AppMode::Dorm), clear_dorm);
     for scene in [AppMode::Dorm, AppMode::Map] {
@@ -661,5 +676,25 @@ mod tests {
             journey.load_next();
         }
         assert!(journey.late.is_none());
+    }
+
+    #[test]
+    fn a_frame_without_a_lobby_lies_between_two_lobbies() {
+        let lobby = || {
+            let link = MemoryLobby::new().join(ALONE, "Player");
+            Online::practice(0.0, Box::new(link), 3, false)
+        };
+        let mut app = App::new();
+        app.add_systems(Last, change_lobby)
+            .insert_resource(lobby())
+            .insert_resource(Journey {
+                is_leaving: true,
+                entered: Some(lobby()),
+                ..default()
+            });
+        for is_there in [false, true, true] {
+            app.update();
+            assert_eq!(app.world().contains_resource::<Online>(), is_there);
+        }
     }
 }
