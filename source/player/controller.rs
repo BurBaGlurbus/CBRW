@@ -428,6 +428,14 @@ pub struct SlideStarted {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct ShakeRequest {
+    preset: ShakePreset,
+    strength_scale: f32,
+    /// Whether the setting "Camera Shake" can switch it off.
+    is_optional: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum ControllerEvent {
     Jumped,
     SlideStarted,
@@ -557,8 +565,8 @@ pub struct FpsController {
     touching: EntityHashSet,
     /// BobOnce request for the camera.
     bob_request: Option<Vec3>,
-    /// Camera shakes to start: (preset, strength scale).
-    shake_requests: Vec<(ShakePreset, f32)>,
+    /// Camera shakes to start.
+    shake_requests: Vec<ShakeRequest>,
     invokes: Invokes,
 }
 
@@ -1355,9 +1363,9 @@ fn camera_follow(
         if let Some(v) = c.bob_request.take() {
             cam.bob_once(v);
         }
-        for (preset, scale) in c.shake_requests.drain(..) {
-            if settings.camera_shake {
-                cam.shaker.shake(preset).strength_scale *= scale;
+        for request in c.shake_requests.drain(..) {
+            if settings.camera_shake || !request.is_optional {
+                cam.shaker.shake(request.preset).strength_scale *= request.strength_scale;
             }
         }
         // Shaker.Update (Camera -> Recoil -> Shake -> Main Camera).
@@ -2088,32 +2096,47 @@ pub fn push_player(vel: &mut LinearVelocity, c: &mut FpsController, push: Vec3) 
 
 /// `obf_11107.PushShake`: the "Push" preset at full strength.
 pub fn push_shake(c: &mut FpsController) {
-    c.shake_requests.push((ShakePreset::PUSH, 1.0));
+    shake_camera(c, ShakePreset::PUSH);
 }
 
 /// `obf_11107.DamageShake(d)`: the "Damage" preset, strength scale clamp(2d, 0.2, 1).
 pub fn damage_shake(c: &mut FpsController, d: f32) {
-    c.shake_requests
-        .push((ShakePreset::DAMAGE, (d + d).clamp(0.2, 1.0)));
+    c.shake_requests.push(ShakeRequest {
+        preset: ShakePreset::DAMAGE,
+        strength_scale: (d + d).clamp(0.2, 1.0),
+        is_optional: true,
+    });
 }
 
 /// `obf_11107.GunShake(s)`: the "GunShake" preset scaled by s.
 pub fn gun_shake(c: &mut FpsController, s: f32) {
-    c.shake_requests.push((ShakePreset::GUN, s));
+    c.shake_requests.push(ShakeRequest {
+        preset: ShakePreset::GUN,
+        strength_scale: s,
+        is_optional: true,
+    });
 }
 
 /// `obf_11107.ShakeWithPreset`: any preset at full strength.
 pub fn shake_camera(c: &mut FpsController, preset: ShakePreset) {
-    c.shake_requests.push((preset, 1.0));
+    c.shake_requests.push(ShakeRequest {
+        preset,
+        strength_scale: 1.0,
+        is_optional: true,
+    });
 }
 
 /// `ShakeWithPresetAndRatio` `0x11EB390`, as everything uses it that shakes the ground: full
-/// strength up to half of `reach`, weaker behind that.
+/// strength up to half of `reach`, weaker behind that. It is the only one that does not ask for
+/// the setting "Camera Shake".
 pub fn shake_from_afar(c: &mut FpsController, preset: ShakePreset, distance: f32, reach: f32) {
     let ratio = 1.0 - distance / reach;
     if ratio > 0.0 {
-        c.shake_requests
-            .push((preset, (ratio + ratio).clamp(0.2, 1.0)));
+        c.shake_requests.push(ShakeRequest {
+            preset,
+            strength_scale: (ratio + ratio).clamp(0.2, 1.0),
+            is_optional: false,
+        });
     }
 }
 

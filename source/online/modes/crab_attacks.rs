@@ -6,12 +6,12 @@ use super::super::level::OfMap;
 use super::super::map::{BODY_HALF_HEIGHT, BODY_RADIUS, Contact, MapWorld, Path, Volume};
 use super::super::own::Absent;
 use super::super::{MapCue, Online};
+use super::Quake;
 use super::crab::CrabCue;
-use crate::controller::{FpsCamera, FpsController, push_player, shake_from_afar};
+use crate::controller::{FpsCamera, FpsController, push_player};
 use crate::net::convert::look_along;
 use crate::shake::ShakePreset;
 use avian3d::prelude::*;
-use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::sync::LazyLock;
 
@@ -27,7 +27,7 @@ pub(super) struct Blow {
     lift: f32,
     damage: f32,
     /// Cameras within this distance shake.
-    pub(super) quake: f32,
+    quake: f32,
 }
 
 /// The crab lands or strikes with its claw.
@@ -115,21 +115,9 @@ const RING_REST: f32 = 0.5;
 
 type OwnBody<'a> = (&'a Position, &'a mut LinearVelocity, &'a mut FpsController);
 
-/// Shakes the camera, less and less with the distance.
-#[derive(SystemParam)]
-pub(in super::super) struct Quake<'w, 's> {
-    cameras: Query<'w, 's, (&'static FpsCamera, &'static Transform)>,
-    players: Query<'w, 's, &'static mut FpsController>,
-}
-
-impl Quake<'_, '_> {
-    pub(super) fn shake(&mut self, place: Vec3, reach: f32) {
-        for (camera, eyes) in &self.cameras {
-            if let Ok(mut player) = self.players.get_mut(camera.player) {
-                let distance = eyes.translation.distance(place);
-                shake_from_afar(&mut player, ShakePreset::HEAVY, distance, reach);
-            }
-        }
+impl Blow {
+    pub(super) fn shake_ground(&self, quake: &mut Quake, place: Vec3) {
+        quake.shake(ShakePreset::HEAVY, place, self.quake);
     }
 }
 
@@ -259,7 +247,7 @@ pub(super) fn burn_ground(commands: &mut Commands, world: &MapWorld, from: Vec3)
         Transform::from_translation(from),
     ));
     let ball = ball.id();
-    if let Some(hit) = world.stop(straight_down(from, BALL_SIGHT)) {
+    if let Some(hit) = world.ground(straight_down(from, BALL_SIGHT)) {
         let place = from - Vec3::Y * hit.distance;
         let mark = Mark {
             size: BALL_MARK,
@@ -310,7 +298,7 @@ pub(in super::super) fn show_marks(
         if mark.brings_spikes {
             let place = transform.translation;
             commands.spawn(Blast::of_spikes(place));
-            quake.shake(place, SPIKES.quake);
+            SPIKES.shake_ground(&mut quake, place);
             cues.write(CrabCue::SpikesRise { place });
         }
     }
@@ -338,7 +326,7 @@ pub(in super::super) fn fall(
         if let Some(hit) = hit {
             let place = transform.translation;
             commands.spawn(ball_blast(place, hit, world.is_ground(hit.entity)));
-            quake.shake(place, BALL.quake);
+            BALL.shake_ground(&mut quake, place);
             cues.write(CrabCue::BallBursts {
                 place,
                 normal: hit.normal,

@@ -6,8 +6,8 @@ use super::super::map::Volume;
 use super::super::motion::{MovingBody, MovingBodyItem};
 use super::super::own::Absent;
 use super::super::{MapCue, Online, OnlineNews};
-use super::{mode_packets, phase_starts};
-use crate::controller::{FpsController, build_solid_trimesh, shake_camera, shake_from_afar};
+use super::{Quake, mode_packets, phase_starts};
+use crate::controller::{FpsCamera, FpsController, build_solid_trimesh, shake_camera};
 use crate::net::packet::{HostPacket, ModeState};
 use crate::shake::ShakePreset;
 use avian3d::prelude::*;
@@ -428,11 +428,13 @@ fn drive_to(body: &mut MovingBodyItem, place: Vec3, step: f32) {
     body.drive(&goal, step);
 }
 
+type BlockBody<'a> = (Entity, &'a mut Block, MovingBody, &'a mut Transform);
+
 /// `BlockDropBlockManager`'s coroutine `0xF80360`.
 pub(in super::super) fn move_blocks(
     time: Res<Time>,
-    mut blocks: Query<(Entity, &mut Block, MovingBody, &mut Transform)>,
-    mut players: Query<(&Position, &mut FpsController), Without<Block>>,
+    mut blocks: Query<BlockBody, Without<FpsCamera>>,
+    mut quake: Quake,
     mut cues: MessageWriter<MapCue>,
 ) {
     let step = time.delta_secs();
@@ -460,10 +462,7 @@ pub(in super::super) fn move_blocks(
                         block: entity,
                         place: block.place,
                     });
-                    for (position, mut player) in &mut players {
-                        let distance = position.distance(block.place);
-                        shake_from_afar(&mut player, ShakePreset::MEDIUM, distance, SHAKE_REACH);
-                    }
+                    quake.shake(ShakePreset::MEDIUM, block.place, SHAKE_REACH);
                     BlockState::Still
                 })
             }

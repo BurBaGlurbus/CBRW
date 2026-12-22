@@ -7,7 +7,7 @@ use avian3d::prelude::*;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use common::*;
-use fps_controller::controller::{FpsController, FpsLook};
+use fps_controller::controller::{FpsCamera, FpsController, FpsLook};
 use fps_controller::net::convert::vector;
 use fps_controller::net::host::World as _;
 use fps_controller::net::items::SNOWBALL;
@@ -22,6 +22,7 @@ use fps_controller::online::modes::crab_attacks::{FireBall, Mark, Ring};
 use fps_controller::online::modes::tiles::Tile;
 use fps_controller::online::view::View;
 use fps_controller::online::{MapCue, OnlineNews};
+use fps_controller::shake::ShakePreset;
 use serde_json::{Value, json};
 
 const UPRIGHT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -463,22 +464,53 @@ fn platforms_stand_in_rings_and_sink() {
     assert_eq!(game.map_cues().iter().filter(broken).count(), 2);
 }
 
-#[test]
-fn a_block_kills_whoever_stands_below() {
+/// The blocks fall to a floor at -21, below the one of this map.
+fn map_with_a_falling_block() -> Value {
     let part = json!({
         "kind": "falling_block",
         "position": [0.0, 0.0, 0.0],
         "rotation": UPRIGHT,
     });
-    let map = with_part(
+    with_part(
         flat_map(),
         part,
         json!([block_of(0, [0.0, -0.5, 0.0], [16.0, 3.0, 16.0])]),
         json!([]),
-    );
+    )
+}
+
+#[test]
+fn a_landing_block_shakes_the_view_of_the_dead() {
+    let map = map_with_a_falling_block();
     let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
-    // The blocks fall to a floor at -21, below the one of this map. Seed 0 is the place at
-    // x 8 and Unity's z 24.
+    put(&mut game, Vec3::new(300.0, -30.0, 0.0));
+    game.run_until("the death", 2.0, |game| !game.present());
+    game.run_until("the view of somebody else", 6.0, |game| {
+        game.view().watched().is_some()
+    });
+    game.run(1.0);
+    let shakes = |game: &mut Game| {
+        let world = game.app.world_mut();
+        let mut cameras = world.query::<&FpsCamera>();
+        let camera = cameras.single(world).expect("one camera");
+        let mut shakes = camera.shaker.instances.iter();
+        shakes.any(|shake| shake.params == ShakePreset::MEDIUM)
+    };
+    let seed = HostPacket::BlockCrush {
+        speed: 1.0,
+        seed: 0,
+    };
+    hear(&mut game, seed);
+    game.run(2.0);
+    assert!(!shakes(&mut game));
+    game.run_until("the shake", 2.0, shakes);
+}
+
+#[test]
+fn a_block_kills_whoever_stands_below() {
+    let map = map_with_a_falling_block();
+    let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    // Seed 0 is the place at x 8 and Unity's z 24.
     put(&mut game, Vec3::new(8.0, STANDING, -24.0));
     let seed = HostPacket::BlockCrush {
         speed: 1.0,

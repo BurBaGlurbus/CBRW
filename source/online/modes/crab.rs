@@ -7,7 +7,8 @@ use super::super::level::{Bounce, OfMap};
 use super::super::map::{CrabBone, MapFacts, MapWorld};
 use super::super::motion::MovingBody;
 use super::super::{Online, OnlineNews};
-use super::crab_attacks::{Blast, LANDING, Quake, Ring, SPIKES_START, burn_ground, call_spikes};
+use super::Quake;
+use super::crab_attacks::{Blast, LANDING, Ring, SPIKES_START, burn_ground, call_spikes};
 use crate::controller::OBJECTS;
 use crate::net::client::News;
 use crate::net::convert::vector;
@@ -493,7 +494,7 @@ pub(in super::super) fn live(
             Moment::Land(offset) | Moment::LandWithRing(offset) => {
                 let place = at(offset);
                 commands.spawn(Blast::new(LANDING, place));
-                quake.shake(place, LANDING.quake);
+                LANDING.shake_ground(&mut quake, place);
                 cues.write(CrabCue::Lands { place });
                 if let Moment::LandWithRing(_) = event {
                     commands.spawn(Ring::new(crab.ring));
@@ -502,7 +503,7 @@ pub(in super::super) fn live(
             Moment::StartSpikes(offset) => {
                 let place = at(offset);
                 commands.spawn(Blast::new(SPIKES_START, place));
-                quake.shake(place, SPIKES_START.quake);
+                SPIKES_START.shake_ground(&mut quake, place);
                 cues.write(CrabCue::SpikesStart { place });
             }
             Moment::Rumble(offset) => {

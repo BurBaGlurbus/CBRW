@@ -2,6 +2,7 @@
 use avian3d::prelude::*;
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use fps_controller::controller::*;
+use fps_controller::shake::ShakePreset;
 use std::time::Duration;
 
 fn app() -> (App, Entity) {
@@ -339,6 +340,38 @@ fn push_recovers() {
     assert!(half > 0.4 && half < 0.6);
     assert!(max_shake > 0.5, "push should shake the camera");
     assert!(after < 1e-3, "shake should be gone");
+}
+
+#[test]
+fn only_shaking_ground_ignores_the_setting() {
+    let (mut app, p) = app();
+    let cam = app
+        .world_mut()
+        .spawn((Transform::default(), FpsCamera::new(p)))
+        .id();
+    app.world_mut().resource_mut::<FpsSettings>().camera_shake = false;
+    let mut shakes_after = |start: &dyn Fn(&mut FpsController)| {
+        start(&mut app.world_mut().get_mut::<FpsController>(p).unwrap());
+        app.update();
+        let camera = app.world().get::<FpsCamera>(cam).unwrap();
+        camera.shaker.instances.len()
+    };
+    let own: [&dyn Fn(&mut FpsController); 4] = [
+        &push_shake,
+        &|c| damage_shake(c, 1.0),
+        &|c| gun_shake(c, 1.0),
+        &|c| shake_camera(c, ShakePreset::HEAVY),
+    ];
+    for start in own {
+        assert_eq!(shakes_after(start), 0);
+    }
+    let quake = |distance| {
+        move |c: &mut FpsController| {
+            shake_from_afar(c, ShakePreset::MEDIUM, distance, 50.0);
+        }
+    };
+    assert_eq!(shakes_after(&quake(51.0)), 0, "too far away");
+    assert_eq!(shakes_after(&quake(40.0)), 1);
 }
 
 #[test]
