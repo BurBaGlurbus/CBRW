@@ -1,0 +1,370 @@
+//! The original's pictures, letters, texts and sounds for online play. A thread reads them
+//! (`importers/import_online.py`) when somebody opens a window that needs them, and the
+//! windows show them as soon as they are there.
+
+use crate::{
+    map::import::{ensure_map_imported, has_format, is_map_imported, python},
+    sound::{PcmClip, decode_pcm_chunk},
+    ui::{
+        caption::{Face, MoreFonts},
+        menu::FontData,
+    },
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+use fps_controller::net::tables::MAPS;
+use serde::Deserialize;
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread::{self, JoinHandle},
+};
+
+/// `FORMAT` in the importer.
+const FORMAT: u32 = 2;
+
+/// Pictures that the main menu uses as well: its name and size there, and ours.
+const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [
+    ("gradient_left", [1000, 1000], "long_fade_left"),
+    ("vignette", [2048, 1024], "vignette"),
+    ("square_shadow", [512, 512], "shadow"),
+    ("logo", [2048, 2048], "logo"),
+];
+
+const FACES: [(&str, Face); 5] = [
+    ("regular", Face::Regular),
+    ("light", Face::Light),
+    ("black", Face::Black),
+    ("atkinson", Face::Item),
+    ("mono", Face::Digits),
+];
+
+/// Shows a picture of the original. Until it has been read, nothing is there.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[require(ImageNode)]
+pub struct Picture(pub &'static str);
+
+/// What a mode is called and how it is played, in the original's words.
+#[derive(Deserialize, Debug, Clone)]
+pub struct ModeText {
+    pub name: String,
+    pub description: String,
+    /// `GameModeData.music`: which of the music groups plays.
+    pub music: usize,
+}
+
+#[derive(Deserialize)]
+struct Contents {
+    modes: Vec<ModeText>,
+    items: Vec<String>,
+    fonts: HashMap<String, FontData>,
+    sounds: Vec<String>,
+    pictures: HashMap<String, [u32; 2]>,
+}
+
+/// Everything that the thread has read.
+struct Read {
+    contents: Contents,
+    pictures: Vec<(String, Image)>,
+    atlases: Vec<(Face, Vec<u8>)>,
+    sounds: Vec<PcmClip>,
+}
+
+#[derive(Default)]
+enum Reading {
+    #[default]
+    NotAsked,
+    Running(JoinHandle<io::Result<Read>>),
+    Over,
+}
+
+#[derive(Resource, Default)]
+pub struct Art {
+    reading: Reading,
+    pictures: HashMap<String, Handle<Image>>,
+    sounds: HashMap<String, Handle<PcmClip>>,
+    modes: Vec<ModeText>,
+    items: Vec<String>,
+    /// How many of the maps can be loaded without reading the original's files first.
+    ready_maps: Arc<AtomicUsize>,
+}
+
+impl Art {
+    /// Starts to read everything, unless that has happened before.
+    pub fn ask(&mut self) {
+        if !matches!(self.reading, Reading::NotAsked) {
+            return;
+        }
+        self.reading = Reading::Running(thread::spawn(read));
+        let ready_maps = self.ready_maps.clone();
+        thread::spawn(move || prepare_maps(&ready_maps));
+    }
+
+    pub fn picture(&self, name: &str) -> Option<&Handle<Image>> {
+        self.pictures.get(name)
+    }
+
+    pub fn sound(&self, name: &str) -> Option<&Handle<PcmClip>> {
+        self.sounds.get(name)
+    }
+
+    /// The mode with this network number.
+    pub fn mode(&self, number: i32) -> Option<&ModeText> {
+        self.modes.get(usize::try_from(number).ok()?)
+    }
+
+    pub fn item_name(&self, item: i32) -> Option<&str> {
+        let name = self.items.get(usize::try_from(item).ok()?);
+        name.map(String::as_str)
+    }
+
+    /// A round starts late on maps that are not ready.
+    pub fn missing_maps(&self) -> usize {
+        MAPS.len() - self.ready_maps.load(Ordering::Relaxed).min(MAPS.len())
+    }
+}
+
+fn folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/online")
+}
+
+/// Runs the importer if that has not happened yet, and reads its files.
+fn read() -> io::Result<Read> {
+    let folder = folder();
+    let list = folder.join("scene.json");
+    if !has_format(&list, FORMAT) {
+        let status = python("import_online.py")
+            .arg(crate::effect::game_data())
+            .arg(&folder)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("import_online.py failed"));
+        }
+    }
+    let contents: Contents = serde_json::from_slice(&fs::read(list)?)?;
+    let mut pictures = Vec::new();
+    for (name, size) in &contents.pictures {
+        if !name.starts_with("font_") {
+            pictures.push((name.clone(), read_picture(&folder, name, *size)?));
+        }
+    }
+    let menu = folder.with_file_name("menu");
+    for (file, size, name) in MENU_PICTURES {
+        pictures.push((name.to_owned(), read_picture(&menu, file, size)?));
+    }
+    let mut atlases = Vec::new();
+    for (name, face) in FACES {
+        atlases.push((face, fs::read(folder.join(format!("font_{name}.rgba")))?));
+    }
+    let bytes = fs::read(folder.join("sounds.bin"))?;
+    let mut rest = &bytes[..];
+    let sounds = contents.sounds.iter();
+    let sounds = sounds
+        .map(|name| decode_pcm_chunk(&mut rest, name))
+        .collect::<io::Result<_>>()?;
+    Ok(Read {
+        contents,
+        pictures,
+        atlases,
+        sounds,
+    })
+}
+
+/// Reads all maps from the original's files, one after the other. That takes a few minutes,
+/// but only once.
+fn prepare_maps(ready: &AtomicUsize) {
+    let missing: Vec<u32> = MAPS
+        .iter()
+        .map(|map| map.scene)
+        .filter(|&scene| !is_map_imported(scene))
+        .collect();
+    ready.store(MAPS.len() - missing.len(), Ordering::Relaxed);
+    for scene in missing {
+        match ensure_map_imported(scene) {
+            Ok(_) => {
+                ready.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(error) => warn!("level{scene} cannot be prepared: {error}"),
+        }
+    }
+}
+
+fn read_picture(folder: &Path, name: &str, [width, height]: [u32; 2]) -> io::Result<Image> {
+    let pixels = fs::read(folder.join(format!("{name}.rgba")))?;
+    if pixels.len() != 4 * width as usize * height as usize {
+        return Err(io::Error::other(format!("{name}.rgba has a wrong size")));
+    }
+    Ok(with_smaller_copies(pixels, width, height))
+}
+
+/// The windows show most pictures far smaller than they are.
+fn with_smaller_copies(mut pixels: Vec<u8>, width: u32, height: u32) -> Image {
+    let (mut columns, mut rows) = (width as usize, height as usize);
+    let mut start = 0;
+    let mut copies = 1;
+    while columns.min(rows) > 1 {
+        let source = start;
+        start = pixels.len();
+        let row_length = columns;
+        (columns, rows) = (columns / 2, rows / 2);
+        for y in 0..rows {
+            for x in 0..columns {
+                let corner = source + 4 * (2 * y * row_length + 2 * x);
+                let below = corner + 4 * row_length;
+                let four = [corner, corner + 4, below, below + 4];
+                let average = average(
+                    four.map(|at| [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]),
+                );
+                pixels.extend(average);
+            }
+        }
+        copies += 1;
+    }
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = copies;
+    image.sampler = ImageSampler::linear();
+    image.data = Some(pixels);
+    image
+}
+
+/// Colours of transparent pixels do not count.
+fn average(pixels: [[u8; 4]; 4]) -> [u8; 4] {
+    let cover: u32 = pixels.iter().map(|pixel| u32::from(pixel[3])).sum();
+    let mut result = [0; 4];
+    for (channel, value) in result.iter_mut().take(3).enumerate() {
+        let sum: u32 = pixels
+            .iter()
+            .map(|pixel| u32::from(pixel[channel]) * u32::from(pixel[3]))
+            .sum();
+        *value = sum.checked_div(cover).unwrap_or(0) as u8;
+    }
+    result[3] = (cover / 4) as u8;
+    result
+}
+
+/// The picture of a map that fills the screen while the map is loaded.
+pub fn map_picture(map: i32) -> Option<Image> {
+    let file = folder().join(format!("maps/{map}.png"));
+    let bytes = fs::read(file).ok()?;
+    Image::from_buffer(
+        &bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .ok()
+}
+
+/// Where a map is on the sheet of small map pictures.
+pub fn thumbnail(map: usize) -> ImageNode {
+    let size = Vec2::new(240.0, 135.0);
+    let corner = Vec2::new((map % 8) as f32, (map / 8) as f32) * size;
+    ImageNode {
+        rect: Some(Rect::from_corners(corner, corner + size)),
+        ..default()
+    }
+}
+
+fn take_art(
+    mut art: ResMut<Art>,
+    mut fonts: ResMut<MoreFonts>,
+    mut images: ResMut<Assets<Image>>,
+    mut clips: ResMut<Assets<PcmClip>>,
+) {
+    if !matches!(&art.reading, Reading::Running(thread) if thread.is_finished()) {
+        return;
+    }
+    let Reading::Running(thread) = std::mem::replace(&mut art.reading, Reading::Over) else {
+        return;
+    };
+    let read = match thread.join() {
+        Ok(Ok(read)) => read,
+        Ok(Err(error)) => return error!("Online play has no pictures and sounds: {error}"),
+        Err(_) => return error!("Online play has no pictures and sounds"),
+    };
+    let Contents {
+        modes,
+        items,
+        fonts: mut letters,
+        sounds,
+        ..
+    } = read.contents;
+    (art.modes, art.items) = (modes, items);
+    let pictures = read.pictures.into_iter();
+    art.pictures = pictures
+        .map(|(name, image)| (name, images.add(image)))
+        .collect();
+    let named = sounds.into_iter().zip(read.sounds);
+    art.sounds = named.map(|(name, clip)| (name, clips.add(clip))).collect();
+    for ((name, face), (_, atlas)) in FACES.into_iter().zip(read.atlases) {
+        if let Some(font) = letters.remove(name) {
+            fonts.0.insert(face, (font, atlas));
+        }
+    }
+}
+
+fn show_pictures(art: Res<Art>, mut pictures: Query<(Ref<Picture>, &mut ImageNode)>) {
+    for (picture, mut node) in &mut pictures {
+        if (picture.is_changed() || art.is_changed())
+            && let Some(image) = art.picture(picture.0)
+        {
+            node.image = image.clone();
+            // `RawImage` always takes the shape of its box.
+            node.image_mode = NodeImageMode::Stretch;
+        }
+    }
+}
+
+pub fn install(app: &mut App) {
+    app.init_resource::<Art>()
+        .add_systems(
+            Update,
+            take_art.run_if(|art: Res<Art>| matches!(art.reading, Reading::Running(_))),
+        )
+        .add_systems(
+            PostUpdate,
+            show_pictures.before(bevy::ui::UiSystems::Content),
+        );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smaller_copies_keep_the_colour_at_the_edge_of_a_shape() {
+        let red = [200, 0, 0, 255];
+        let nothing = [0, 0, 0, 0];
+        assert_eq!(average([red, nothing, red, nothing]), [200, 0, 0, 127]);
+        assert_eq!(average([nothing; 4]), nothing);
+        let image = with_smaller_copies([red; 16].concat(), 4, 4);
+        assert_eq!(image.texture_descriptor.mip_level_count, 3);
+        assert_eq!(image.data.expect("pixels").len(), 4 * (16 + 4 + 1));
+    }
+
+    #[test]
+    fn every_map_has_its_place_on_the_sheet() {
+        let place = thumbnail(MAPS.len() - 1).rect.expect("a part of the sheet");
+        assert!(place.max.x <= 1920.0 && place.max.y <= 1080.0);
+    }
+}

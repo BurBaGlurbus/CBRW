@@ -1,4 +1,5 @@
 mod hud;
+use crate::lobby::is_online;
 use avian3d::prelude::*;
 use bevy::{
     asset::RenderAssetUsages,
@@ -160,17 +161,24 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .insert_resource(Dorm(dest, scene, vertices))
         .add_systems(
             OnEnter(crate::AppMode::Dorm),
-            (hud::spawn, spawn, props).chain(),
+            (hud::spawn.run_if(not(is_online)), spawn, props).chain(),
         )
         .add_systems(OnExit(crate::AppMode::Dorm), despawn_dorm)
-        .add_systems(Update, respawn.run_if(in_state(crate::AppMode::Dorm)))
+        .add_systems(
+            Update,
+            respawn
+                .run_if(in_state(crate::AppMode::Dorm))
+                .run_if(not(is_online)),
+        )
         .add_systems(
             PostUpdate,
             (interact, hud::update, fly)
                 .chain()
                 .after(MovementEvents)
                 .before(TransformSystems::Propagate)
-                .run_if(in_state(crate::AppMode::Dorm)),
+                // In a lobby the host decides who is ready and who has a snowball.
+                .run_if(in_state(crate::AppMode::Dorm))
+                .run_if(not(is_online)),
         );
     if std::env::args_os().any(|s| s == "--dorm-preview") {
         app.add_systems(

@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     AppMode,
+    lobby::{is_online, kit::NeedsKeys},
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
@@ -134,15 +135,21 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .init_resource::<MapPickerState>()
         .init_resource::<PauseMenuState>()
         .init_resource::<PreparedMap>()
-        .add_systems(OnEnter(AppMode::Map), spawn_active_map)
+        .add_systems(
+            OnEnter(AppMode::Map),
+            (spawn_active_map, spawn_explorer_hud.run_if(not(is_online))).chain(),
+        )
         .add_systems(OnExit(AppMode::Map), despawn_map)
-        .add_systems(OnEnter(AppMode::Dorm), spawn_explorer_hud)
+        .add_systems(
+            OnEnter(AppMode::Dorm),
+            spawn_explorer_hud.run_if(not(is_online)),
+        )
         .add_systems(OnExit(AppMode::Dorm), despawn_hud)
         .add_systems(
             Update,
             (
                 sync_ui_open_flag,
-                handle_ingame_hotkeys,
+                handle_ingame_hotkeys.run_if(not(is_online)),
                 reload_map_if_requested.run_if(in_state(AppMode::Map)),
                 update_explorer_hud,
                 handle_picker_scroll,
@@ -193,6 +200,7 @@ fn is_preview_mode() -> bool {
             || s == "--map-preview"
             || s == "--settings-preview"
             || s == "--fx-preview"
+            || s == "--lobby-preview"
     })
 }
 
@@ -201,9 +209,14 @@ fn sync_ui_open_flag(
     settings_ui: Res<SettingsUiState>,
     picker: Res<MapPickerState>,
     pause: Res<PauseMenuState>,
+    windows: Query<(), With<NeedsKeys>>,
     mut fps: ResMut<FpsSettings>,
 ) {
-    let want = *mode.get() == AppMode::Menu || settings_ui.open || picker.open || pause.open;
+    let want = *mode.get() == AppMode::Menu
+        || settings_ui.open
+        || picker.open
+        || pause.open
+        || !windows.is_empty();
     if fps.ui_open != want {
         fps.ui_open = want;
     }
@@ -221,7 +234,7 @@ fn handle_ingame_hotkeys(
     mut pause: ResMut<PauseMenuState>,
     mut players: Query<(&mut Position, &mut LinearVelocity, &mut FpsLook), With<FpsController>>,
 ) {
-    if is_preview_mode() || *mode.get() == AppMode::Menu || *mode.get() == AppMode::TestLevel {
+    if is_preview_mode() || !matches!(mode.get(), AppMode::Dorm | AppMode::Map) {
         return;
     }
     if settings_ui.listening_key.is_some() || fade.is_fading_out() {
@@ -333,7 +346,6 @@ fn spawn_active_map(
         &mut prepared,
         &mut assets,
     );
-    spawn_explorer_hud(commands);
 }
 
 fn despawn_map(

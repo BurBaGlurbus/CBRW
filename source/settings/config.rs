@@ -620,6 +620,7 @@ fn apply_video_settings(
             || a == "--settings-preview"
             || a == "--map-preview"
             || a == "--fx-preview"
+            || a == "--lobby-preview"
     });
     if preview_mode {
         return;

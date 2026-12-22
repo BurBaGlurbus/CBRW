@@ -5,13 +5,14 @@
 
 use crate::{
     AppMode,
-    map::{MapPickerState, open_map_picker},
+    lobby::{Panel, kit::NeedsPointer},
+    map::MapPickerState,
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
     sound::{
         MenuAudioHandles, PcmClip, UiSfxCooldown, decode_pcm_chunk, derive_hover_clip, play_btn_sfx,
     },
     ui::{
-        fade::{FadeState, TransitionTarget, UiFadeIn},
+        fade::{FadeState, UiFadeIn},
         hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
     },
 };
@@ -1784,9 +1785,12 @@ fn sync_main_menu_visibility(
     overlay: Res<ActiveOverlay>,
     settings_ui: Res<SettingsUiState>,
     picker: Res<MapPickerState>,
+    windows: Query<(), With<NeedsPointer>>,
     mut main_ui: Single<&mut Visibility, With<MainMenuRoot>>,
 ) {
-    let want = if *overlay == ActiveOverlay::None && !settings_ui.open && !picker.open {
+    let is_covered =
+        *overlay != ActiveOverlay::None || settings_ui.open || picker.open || !windows.is_empty();
+    let want = if !is_covered {
         Visibility::Visible
     } else {
         Visibility::Hidden
@@ -1804,11 +1808,11 @@ fn handle_button_clicks(
     (handles, mut cooldown): (Res<MenuAudioHandles>, ResMut<UiSfxCooldown>),
     fonts: Res<MenuFonts>,
     settings: Res<GameSettings>,
-    (mut settings_ui, mut picker, mut overlay, mut fade): (
+    (mut settings_ui, mut panel, mut overlay, fade): (
         ResMut<SettingsUiState>,
-        ResMut<MapPickerState>,
+        ResMut<NextState<Panel>>,
         ResMut<ActiveOverlay>,
-        ResMut<FadeState>,
+        Res<FadeState>,
     ),
     mut images: ResMut<Assets<Image>>,
     mut exit: MessageWriter<AppExit>,
@@ -1847,11 +1851,12 @@ fn handle_button_clicks(
         play_btn_sfx(&mut commands, &handles, settings.master_volume());
         match action {
             MenuAction::StartGame => {
-                fade.start_transition(TransitionTarget::Mode(AppMode::Dorm));
+                cooldown.suppress_briefly(time.elapsed_secs_f64());
+                panel.set(Panel::Hosting);
             }
             MenuAction::FindGame => {
                 cooldown.suppress_briefly(time.elapsed_secs_f64());
-                open_map_picker(&mut picker);
+                panel.set(Panel::Browser);
             }
             MenuAction::Inventory => {
                 cooldown.suppress_briefly(time.elapsed_secs_f64());

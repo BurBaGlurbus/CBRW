@@ -8,8 +8,10 @@
 //! - `ui/`       — Main Menu (`level0`), TMP SDF text renderer, character preview
 //! - `world/`    — Winter Dorm sandbox (`dorm/`) & diagnostic test level (`test_level.rs`)
 //! - `map/`      — Universal 67-map loader, explorer UI, Pause Menu, and live HUD
+//! - `lobby/`    — Online play: server list, hosting, loading screen, chat, and round display
 
 mod effect;
+mod lobby;
 mod map;
 mod settings;
 mod sound;
@@ -19,7 +21,7 @@ mod world;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use fps_controller::{
-    online::OnlinePlugin,
+    online::{Online, OnlinePlugin},
     player::controller::{
         FpsCamera, FpsControllerPlugin, FpsLook, FpsSettings, FpsTuning, physics_plugins,
         player_bundle,
@@ -34,6 +36,10 @@ pub enum AppMode {
     Dorm,
     Map,
     TestLevel,
+    /// The next map of a lobby is loaded.
+    Loading,
+    /// The winner of an online game.
+    WinScreen,
 }
 
 fn main() -> std::io::Result<()> {
@@ -90,7 +96,10 @@ fn main() -> std::io::Result<()> {
     .insert_resource(bevy::winit::WinitSettings::continuous())
     .insert_state(initial_mode)
     .insert_resource(Gravity(Vec3::NEG_Y * 9.81))
-    .add_systems(Update, world::test_level::test_push);
+    .add_systems(
+        Update,
+        world::test_level::test_push.run_if(not(resource_exists::<Online>)),
+    );
 
     sound::install(&mut app);
     effect::install(&mut app)?;
@@ -99,12 +108,14 @@ fn main() -> std::io::Result<()> {
         app.add_systems(Startup, spawn_player);
         world::test_level::install(&mut app);
     } else {
+        ui::caption::install(&mut app);
         ui::fade::install(&mut app);
         ui::hover::install(&mut app);
         ui::menu::install(&mut app)?;
         world::dorm::install(&mut app)?;
         settings::ui::install(&mut app);
         map::install(&mut app)?;
+        lobby::install(&mut app);
         app.add_systems(OnEnter(AppMode::Dorm), spawn_player);
     }
     if std::env::args_os().any(|s| s == "--fx-preview") {
