@@ -117,14 +117,17 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
             }
         });
     commands
-        .spawn(Node {
-            right: unit(0.),
-            top: unit(0.),
-            position_type: PositionType::Absolute,
-            width: unit(200.),
-            height: unit(110.),
-            ..default()
-        })
+        .spawn((
+            DormEntity,
+            Node {
+                right: unit(0.),
+                top: unit(0.),
+                position_type: PositionType::Absolute,
+                width: unit(200.),
+                height: unit(110.),
+                ..default()
+            },
+        ))
         .with_children(|p| {
             p.spawn((rect(107., 13., 66., 66.), ImageNode::new(portrait)));
             for (tex, x, y) in [(zero, 75., 37.), (one, 131., 65.)] {
@@ -139,14 +142,17 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
             }
         });
     commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            right: unit(0.),
-            bottom: unit(0.),
-            width: unit(240.),
-            height: unit(240.),
-            ..default()
-        })
+        .spawn((
+            DormEntity,
+            Node {
+                position_type: PositionType::Absolute,
+                right: unit(0.),
+                bottom: unit(0.),
+                width: unit(240.),
+                height: unit(240.),
+                ..default()
+            },
+        ))
         .with_children(|p| {
             p.spawn((
                 Node {
@@ -162,6 +168,7 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
         });
     commands
         .spawn((
+            DormEntity,
             Bar,
             Visibility::Hidden,
             Node {
