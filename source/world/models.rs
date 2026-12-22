@@ -423,14 +423,22 @@ pub fn spawn_animated_player(
                     mdata.color = [0.20, 0.48, 0.85];
                 }
             } else if part_name == "_PlayerModel" {
-                // Warm skin tone when default material is plain white
-                if mdata.color[0] > 0.78 && mdata.color[1] > 0.78 && mdata.color[2] > 0.78 {
-                    mdata.color = [0.94, 0.76, 0.62];
+                // Keep exact Steam `FacePSD` (`sa0_facepsd_212.png`, tan skin) and white `Eye` sclera untinted;
+                // only apply fallback skin tone when an untextured skin submesh has plain white color.
+                if mdata.texture.is_none()
+                    && !mdata.name.eq_ignore_ascii_case("Eye")
+                    && mdata.color[0] > 0.78
+                    && mdata.color[1] > 0.78
+                    && mdata.color[2] > 0.78
+                {
+                    mdata.color = [0.77, 0.68, 0.49];
                 }
             } else if part_name.starts_with("Hair") {
-                // Remove Unity emissive placeholder tint so hair renders with Crab Game's natural brown
-                mdata.color = [0.22, 0.14, 0.09];
+                // Clear Unity emissive placeholder tint while preserving exact exported Steam hair albedo
                 mdata.glow = [0.0, 0.0, 0.0];
+                if mdata.color[0] > 0.75 && mdata.color[1] > 0.75 && mdata.color[2] > 0.75 {
+                    mdata.color = [0.153, 0.106, 0.086];
+                }
             }
             let mesh_h = meshes.add(build_skinned_bevy_mesh(&models.skinned_bin, sub));
             let mat_h = make_pbr_material(&mdata, models, images, materials);

@@ -1405,13 +1405,14 @@ fn load_map_into_world(
     }
 
     // 3. Per-map Lighting calibrated to Unity Gamma Color Space (`m_ActiveColorSpace = 0`) vs Bevy Exposure::BLENDER
-    // Interpolated directly from measured live Steam Crab Game screenshots (Plains, Desert, Bitter Beach):
-    // - Ambient brightness = ambient_intensity * 880 (~704 @ 0.8): keeps vertical sky-walls daylight-lit while deepening shadows
-    // - Directional illuminance = intensity * 5200 (~2600 @ 0.5): crisp ~2.5x sun/ambient contrast with zero white-fence clipping
+    // Note: map geometry uses `CrabStandardMaterial` / `CrabGrassMaterial` (which read Unity Gamma uniforms directly);
+    // `GlobalAmbientLight` and `DirectionalLight.illuminance` light `StandardMaterial` entities (bots, players, doll, weapons).
+    // - Ambient brightness = ambient_intensity * 1380 (~1104 @ 0.8): matches Unity Gamma `0.779 * 0.755 = 0.588` sRGB on `FacePSD` skin ([141,123,90])
+    // - Directional shadow biases match Unity `level4` measured values (`bias = 0.05`, `normalBias = 0.40`) so grass blades cast & receive real shadows
     let [ar, ag, ab] = scene.ambient;
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(ar, ag, ab),
-        brightness: (scene.ambient_intensity * 880.0).clamp(200.0, 1250.0),
+        brightness: (scene.ambient_intensity * 1_380.0).clamp(260.0, 1_800.0),
         ..default()
     });
     let mut has_dir = false;
@@ -1426,6 +1427,8 @@ fn load_map_into_world(
                     color: Color::srgb(cr, cg, cb),
                     illuminance: (l.intensity * 5_200.0).clamp(550.0, 9_500.0),
                     shadow_maps_enabled: l.shadows,
+                    shadow_depth_bias: 0.04,
+                    shadow_normal_bias: 0.40,
                     ..default()
                 },
                 Transform::from_translation(-dir * 40.0).looking_at(Vec3::ZERO, Vec3::Y),

@@ -90,9 +90,9 @@ impl Material for CrabGrassMaterial {
         AlphaMode::Opaque
     }
     fn enable_prepass() -> bool {
-        // Match Unity's FORWARDBASE + SHADOWCASTER passes: shadow maps run grass_prepass.wesl
-        // for live wind-swaying & player-bending shadows without double-drawing camera depth prepass.
-        false
+        // Write live swaying grass blades into DepthPrepass & NormalPrepass (matching Unity's
+        // `_CameraDepthTexture`) so SSAO darkens dense grass clump roots and ground crevices 1:1.
+        true
     }
     fn enable_shadows() -> bool {
         true
@@ -192,6 +192,9 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
             let radius_offset = (1.0 - 0.25 * fi) * field.rad;
             let face_nrm = rot(Vec3::Z).normalize_or(Vec3::Y).to_array();
             let tangent_data = [pos.x, pos.y, pos.z, fi];
+            // Pack blade index `fi` (0..3) into vertex color alpha so `grass.wesl` and
+            // `grass_prepass.wesl` share bit-for-bit identical LOD & wind displacement!
+            let blade_col = [col[0], col[1], col[2], fi];
 
             let v_start = positions.len() as u32;
 
@@ -218,14 +221,14 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
                 uvs.push([0.0, t]);
                 uvs_b.push([pos.x, pos.z]);
                 tangents.push(tangent_data);
-                colors.push(col);
+                colors.push(blade_col);
 
                 positions.push(p_right.to_array());
                 normals.push(face_nrm);
                 uvs.push([1.0, t]);
                 uvs_b.push([pos.x, pos.z]);
                 tangents.push(tangent_data);
-                colors.push(col);
+                colors.push(blade_col);
             }
 
             // Pointed tip vertex (t = 1.0)
@@ -235,7 +238,7 @@ fn build_grass_mesh(points: &[f32], field: &MapGrassField) -> Mesh {
             uvs.push([0.5, 1.0]);
             uvs_b.push([pos.x, pos.z]);
             tangents.push(tangent_data);
-            colors.push(col);
+            colors.push(blade_col);
 
             // Triangle strip -> TriangleList (4 quads + 1 tip triangle = 9 tris)
             for j in 0..(SEGMENTS_PER_BLADE - 1) {

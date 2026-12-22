@@ -6,6 +6,9 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+
 // 1:1 port of Crab Game `Custom/Grass Geometry Shader 3` (sharedassets3.assets#36).
 // Static 4-blade clump / 5-segment pinched-root curved spearhead geometry is pre-expanded
 // in `grass.rs` (preserving real shadow casting), while distance LOD, trig wind waves,
@@ -49,21 +52,27 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     let v = decompress_vertex(vertex_in, vertex_in.instance_index);
 
-    // Pre-expanded world position of this blade vertex; tangent.xyz = clump root, tangent.w = blade index (0..3)
+    // Bit-for-bit identical vertex math shared with `grass_prepass.wesl` so Early-Z depth prepass
+    // matches forward rendering with zero rejected blades.
     var pos = v.position;
-@if(VERTEX_TANGENTS)
-    let root = v.tangent.xyz;
-@if(VERTEX_TANGENTS)
-    let blade_idx = v.tangent.w;
+@if(VERTEX_UVS_A)
+    let t = v.uv.y;
 @else
-    let root = pos;
+    let t = 0.0;
+@if(VERTEX_UVS_B)
+    let root_xz = v.uv_b;
+@else
+    let root_xz = pos.xz;
+@if(VERTEX_COLORS)
+    let blade_idx = v.color.a;
 @else
     let blade_idx = 0.0;
 
-    let t = v.uv.y;
+    let root = vec3(root_xz.x, pos.y - t * 2.0, root_xz.y);
+    let player_pos = player_pos_fmode.xyz;
 
-    // 1. Exact camera distance LOD: blades = (1 - saturate((dist - _MinDist) / _MaxDist)) * 4.0
-    let dist = length(root - view.world_position);
+    // 1. Exact camera/player distance LOD: blades = (1 - saturate((dist - _MinDist) / _MaxDist)) * 4.0
+    let dist = length(root_xz - player_pos.xz);
     let min_dist = lod_sun_rg.x;
     let max_dist = max(lod_sun_rg.y, 0.001);
     let dist_fade = 1.0 - clamp((dist - min_dist) / max_dist, 0.0, 1.0);
@@ -77,13 +86,13 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         pos = mix(root, pos, lod_scale);
 
         // 2. Exact Unity `_Time.x * _WindSpeed` multi-wave wind displacement (GS lines 66-77)
-        let wt = (globals.time * 0.05) * wind_player.x;
-        let wind_x = sin(wt + root.x) + sin(wt + root.z * 2.0) + sin(wt * 0.1 + root.x);
-        let wind_z = cos(wt + root.x * 2.0) + cos(wt + root.z);
+        // Uses `fog_color.w` (exact same elapsed time uniform as `grass_prepass.wesl`).
+        let wt = (fog_color.w * 0.05) * wind_player.x;
+        let wind_x = sin(wt + root_xz.x) + sin(wt + root_xz.y * 2.0) + sin(wt * 0.1 + root_xz.x);
+        let wind_z = cos(wt + root_xz.x * 2.0) + cos(wt + root_xz.y);
         let wind = vec3(wind_x, 0.0, wind_z) * wind_player.y;
 
         // 3. Exact interactive player trample/bend (GS lines 78-87, 97-99)
-        let player_pos = player_pos_fmode.xyz;
         let p_radius = max(wind_player.z, 0.001);
         let p_strength = wind_player.w;
         let dis = length(player_pos - root);
@@ -123,7 +132,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Exact Gamma-space blade gradient: lerp(_BottomColor, _TopColor, saturate(uv.y)) * vertex_color
     let base_gamma = mix(bottom_ambient.rgb, top_rad.rgb, t) * vcol;
 
-    // Sample Bevy directional shadow map (matches Unity SHADOW_ATTENUATION + Light.m_Shadows.m_Strength)
+    // Sample Bevy directional shadow map (matches Unity SHADOW_ATTENUATION + Light.m_Shadows.m_Strength).
+    // Small face-normal + vertical lift (0.08m each) eliminates self-intersection shadow-texel stripes on
+    // near-vertical blades under overhead sun while preserving full neighbor-blade & clump shadows!
     var shadow = 1.0;
     if (lights.n_directional_lights > 0u) {
         let dl = lights.directional_lights[0u];
@@ -134,7 +145,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             if (dot(face_n, to_cam) < 0.0) {
                 face_n = -face_n;
             }
-            let shadow_pos = in.world_position + vec4(face_n * 0.35 + vec3(0.0, 0.18, 0.0), 0.0);
+            let shadow_pos = in.world_position + vec4(face_n * 0.08 + vec3(0.0, 0.08, 0.0), 0.0);
             let raw_shadow = shadows::fetch_directional_shadow(
                 0u,
                 shadow_pos,
@@ -142,7 +153,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 view_z,
                 in.position.xy,
             );
-            shadow = mix(1.0, raw_shadow, clamp(fog_params.w, 0.0, 1.0));
+            // Keep lower blade clumps deeply shadowed while letting sunlit upper tips catch full sun
+            let tip_sun = mix(raw_shadow, 1.0, smoothstep(0.55, 1.0, t) * 0.45);
+            shadow = mix(1.0, tip_sun, clamp(fog_params.w, 0.0, 1.0));
         }
     }
 
@@ -154,7 +167,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let amb_strength = bottom_ambient.w;
 
     let shadow_tint = clamp(base_gamma * (1.0 - shadow) * 0.2, vec3(0.0), vec3(1.0));
-    let lit_gamma = base_gamma * sun_gamma * shadow + shadow_tint + base_gamma * amb_gamma * amb_strength;
+    var lit_gamma = base_gamma * sun_gamma * shadow + shadow_tint + base_gamma * amb_gamma * amb_strength;
+
+    // Unity Forward Rendering Post-Processing v2 MSVO (`sa0#1089`) softly darkens dense grass clump roots
+    // and ground crevices while keeping sunlit blade tips bright (matches Steam p10=[37,100,36]..p90=[70,164,68]).
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+    let ssao_tex_pos = vec2<i32>(in.position.xy - view.viewport.xy);
+    let raw_ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
+    let root_ao = mix(mix(1.0, raw_ssao, 0.32), 1.0, t * 0.65);
+    lit_gamma *= root_ao;
+}
 
     // Convert Unity Gamma-space result to Bevy linear framebuffer (Tonemapping::Linear outputs sRGB)
     var col = srgb_to_linear(lit_gamma);

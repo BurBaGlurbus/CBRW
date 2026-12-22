@@ -797,12 +797,14 @@ fn apply_graphics_settings(
 
         // Ambient Occlusion: PPController.SetAO (0x12D0FB0)
         // Exact `GamePP` (`sa0#1089`) AmbientOcclusion settings:
-        // mode = MSVO (ambientOnly = true), intensity = 0.37 (applied in standard.wesl),
-        // thicknessModifier = 1.85, radius = 0.25, quality = High (2).
+        // mode = MultiScaleVolumetricObscurance (mode=1), intensity = 0.37,
+        // thicknessModifier = 1.85, quality = High (2).
+        // Bevy VBAO handles fine-to-medium crevices (grass clumps, rocks, bots, props) at radius 1.5m,
+        // while `standard.wesl` runs multi-scale screen-space corner MSVO for large architectural wall seams.
         if settings.ambient_occlusion && managed.allow_ao {
             e.insert(ScreenSpaceAmbientOcclusion {
                 quality_level: ScreenSpaceAmbientOcclusionQualityLevel::High,
-                radius: 0.25,
+                radius: 1.5,
                 constant_object_thickness: 1.85,
             });
         } else {

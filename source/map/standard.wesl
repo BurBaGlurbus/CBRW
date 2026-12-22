@@ -7,6 +7,8 @@ import bevy_pbr::render::{
 
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
+@if(DEPTH_PREPASS)
+import bevy_pbr::prepass::utils::prepass_depth;
 
 // 1:1 port of Unity Built-in `Standard` & `Standard (Specular setup)` shaders in
 // Unity Gamma Color Space (`PlayerSettings.m_ActiveColorSpace == 0`), matching:
@@ -101,6 +103,68 @@ fn unity_gamma_spec(
     return fresnel * spec_gamma;
 }
 
+// Exact Unity PPv2 `GamePP` (`sa0#1089`) Multi-Scale Volumetric Obscurance (`mode=1`,
+// `intensity=0.37`, `thicknessModifier=1.85`) for wide concave architectural corners & seams
+// (works at any distance from 1m to 400m across all 67 maps, matching Unity's 1/4..1/16 depth pyramid).
+@if(DEPTH_PREPASS)
+fn compute_msvo_corner_ao(frag_pos: vec4<f32>, world_pos: vec4<f32>, world_normal: vec3<f32>, intensity: f32) -> f32 {
+    let p0 = (view.view_from_world * world_pos).xyz;
+    let z0 = -p0.z;
+    if (z0 <= 0.1) {
+        return 1.0;
+    }
+    let view_from_world_3 = mat3x3<f32>(
+        view.view_from_world[0].xyz,
+        view.view_from_world[1].xyz,
+        view.view_from_world[2].xyz,
+    );
+    let n_view = normalize(view_from_world_3 * world_normal);
+
+    // Interleaved gradient noise rotates the 8-direction kernel & jitters ring radii to eliminate banding
+    let ign = fract(52.9829189 * fract(dot(frag_pos.xy, vec2(0.06711056, 0.00583715))));
+    let ign_r = fract(52.9829189 * fract(dot(frag_pos.xy + vec2(17.0, 31.0), vec2(0.06711056, 0.00583715))));
+    let base_angle = ign * 6.2831853;
+    let res_scale = view.viewport.w / 720.0;
+    let px_to_world = z0 * (2.0 / max(view.viewport.w * view.clip_from_view[1][1], 1e-4));
+    let vp_min = view.viewport.xy + vec2(1.0);
+    let vp_max = view.viewport.xy + view.viewport.zw - vec2(2.0);
+
+    var radii = array<f32, 3>(16.0 * res_scale, 38.0 * res_scale, 84.0 * res_scale);
+    var total_occ = 0.0;
+
+    for (var s = 0; s < 3; s = s + 1) {
+        let r_base = radii[s];
+        var scale_occ = 0.0;
+        for (var k = 0; k < 8; k = k + 1) {
+            let ang = base_angle + (f32(k) + f32(s) * 0.333) * 0.78539816;
+            let r = r_base * (0.72 + 0.56 * fract(ign_r + f32(k) * 0.381966));
+            let max_d = max(r * px_to_world * 1.85, 0.35);
+            let spx = clamp(frag_pos.xy + vec2(cos(ang), sin(ang)) * r, vp_min, vp_max);
+            let d_ndc = prepass_depth(vec4(spx, 0.0, 0.0), 0u);
+            if (d_ndc > 1e-6) {
+                let suv = (spx - view.viewport.xy) / view.viewport.zw;
+                let clip_xy = vec2(suv.x * 2.0 - 1.0, 1.0 - 2.0 * suv.y);
+                let vh = view.view_from_clip * vec4(clip_xy, d_ndc, 1.0);
+                let ps = vh.xyz / vh.w;
+                let v = ps - p0;
+                let dist = length(v);
+                if (dist > 1e-3 && dist < max_d * 1.65) {
+                    let cos_h = dot(n_view, v / dist);
+                    // Only concave corners/crevices (cos_h > 0.14); flat walls & convex edges = 0.0
+                    let concave = clamp((cos_h - 0.14) / 0.86, 0.0, 1.0);
+                    let range_w = 1.0 - smoothstep(max_d * 0.25, max_d * 1.65, dist);
+                    scale_occ += concave * range_w;
+                }
+            }
+        }
+        total_occ += scale_occ * 0.125;
+    }
+
+    let avg_occ = total_occ * 0.3333333;
+    // Unity PPv2 `MultiScaleVO.cs` scales `intensity` (0.37) by 4.0 internally (= 1.48)
+    return clamp(1.0 - avg_occ * (intensity * 4.0), 0.38, 1.0);
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     // 1. Albedo & alpha cutout (in Unity Gamma / sRGB space)
@@ -137,12 +201,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
     let V = to_cam / max(dist, 1e-4);
     let NdotV = max(abs(dot(N, V)), 1e-4);
 
-    // 3. Baked `_OcclusionMap` + exact `GamePP` (`sa0#1089`) `ambientOnly` SSAO (`intensity = 0.37`)
+    // 3. Baked `_OcclusionMap` + exact `GamePP` (`sa0#1089`) Multi-Scale Volumetric Obscurance
+    // Combines Bevy's denoised fine VBAO (0..1.5m crevices) with multi-scale screen-space MSVO
+    // (16..84px architectural wall corners), matching Unity Forward Rendering PPv2 post-process AO.
     var indirect_ao = textureSample(occ_tex, occ_sampler, in.uv).r;
+    var pp_ao = 1.0;
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
     let ssao_tex_pos = vec2<i32>(in.position.xy - view.viewport.xy);
     let raw_ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_tex_pos, 0i).r;
-    indirect_ao *= mix(1.0, raw_ssao, u.sky_rot_ssao.z);
+    pp_ao = mix(1.0, raw_ssao, clamp(u.sky_rot_ssao.z * 1.65, 0.0, 1.0));
+@if(DEPTH_PREPASS) {
+    let msvo_ao = compute_msvo_corner_ao(in.position, in.world_position, N0, u.sky_rot_ssao.z);
+    pp_ao = min(pp_ao, msvo_ao);
+}
+    indirect_ao *= pp_ao;
 }
 
     // 4. Exact Unity Gamma `Standard` (Metallic) & `Standard (Specular setup)` diffuse/specular split
@@ -246,7 +318,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @locatio
         }
     }
 
-    // 9. Emissive + exact IEC sRGB-to-linear conversion for Bevy linear framebuffer
+    // 9. Unity Forward Rendering PPv2 MSVO also softly attenuates direct light in concave corners
+    // (in Forward mode, `ambientOnly` falls back to full-buffer AO) + Emissive + sRGB-to-linear
+    out_gamma *= mix(1.0, pp_ao, 0.55);
     out_gamma += u.emissive_alpha_cut.xyz;
     var col = srgb_to_linear(out_gamma);
 
