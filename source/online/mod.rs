@@ -129,6 +129,7 @@ impl Plugin for OnlinePlugin {
                         (
                             modes::crab::follow,
                             modes::crab::live,
+                            modes::crab::calm_down,
                             modes::crab_attacks::show_marks,
                         )
                             .chain(),

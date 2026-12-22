@@ -3,7 +3,7 @@
 //! every player's computer finds out by itself whether they meet its own player.
 
 use super::super::combat::Crab;
-use super::super::level::OfMap;
+use super::super::level::{Bounce, OfMap};
 use super::super::map::{CrabBone, MapFacts, MapWorld};
 use super::super::motion::MovingBody;
 use super::super::{Online, OnlineNews};
@@ -105,9 +105,9 @@ impl Motion {
             Vec3::new(0.0, -3.63, 0.0),
             Vec3::new(0.0, -4.778, 0.0),
         ];
-        const CLAW: Vec3 = Vec3::new(0.0, -1.2, -26.729);
-        const DIGGING_CLAW: Vec3 = Vec3::new(0.016, -2.719, -21.888);
-        const DUG_CLAW: Vec3 = Vec3::new(0.017, -2.885, -21.913);
+        const CLAW: Vec3 = Vec3::new(0.0, -5.074, -26.523);
+        const DIGGING_CLAW: Vec3 = Vec3::new(0.005, -4.708, -21.87);
+        const DUG_CLAW: Vec3 = Vec3::new(0.005, -8.044, -21.482);
         match self {
             Self::Spawn => &[(83.0, Land(HIPS[0]))],
             Self::Jump => &[
@@ -525,6 +525,19 @@ fn spawn_bone(commands: &mut Commands, number: usize, bone: &CrabBone, place: Tr
     ));
     if let Some(bounce) = bone.bounce {
         body.insert(bounce);
+    }
+}
+
+/// Both clips of a dead crab switch its `BouncePlayer` off.
+pub(in super::super) fn calm_down(
+    mut commands: Commands,
+    boss: Res<Boss>,
+    bodies: Query<Entity, (With<BoneBody>, With<Bounce>)>,
+) {
+    if matches!(boss.animator.now.motion, Motion::Death | Motion::Dead) {
+        for body in &bodies {
+            commands.entity(body).remove::<Bounce>();
+        }
     }
 }
 

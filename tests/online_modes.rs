@@ -940,6 +940,16 @@ fn the_crab_turns_to_its_target_and_its_body_pushes() {
     let away = game.get::<LinearVelocity>().0;
     assert!(away.dot(*ahead) > 10.0, "{away}");
     assert_eq!(game.round().health(), health - 10);
+    // A dead one does not throw anybody any more.
+    put(&mut game, (ahead * 20.0).with_y(STANDING));
+    hear(&mut game, HostPacket::CrabAnimation { animation: 5 });
+    game.run(1.0);
+    put(&mut game, (ahead * 5.8).with_y(STANDING));
+    game.set(LinearVelocity(ahead * -15.0));
+    game.run(0.2);
+    let away = game.get::<LinearVelocity>().0;
+    assert!(away.dot(*ahead) < 1.0, "{away}");
+    assert_eq!(game.round().health(), health - 10);
 }
 
 #[test]
