@@ -5,9 +5,12 @@
 //! decides who spawns, what is picked up and who is hit, but every player sends their own
 //! position and view direction straight to every other player.
 
+mod clock;
 pub mod convert;
 pub mod lobby;
+pub mod movement;
 pub mod packet;
+pub mod session;
 #[cfg(feature = "steam")]
 pub mod steam;
 pub mod tables;
