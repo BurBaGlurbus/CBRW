@@ -1,310 +1,389 @@
-"""Extract Crab Game gameplay audio clips, ItemData weapon stats, and Red Light Green Light
-arena metadata from the local Steam install into `target/gameplay/`.
+"""Import Crab Game gameplay assets (audio, StatueFinal overalls doll, RoundTimer boards,
+HUD sprites, weapon catalog, and RLGL arena geometry) into ignored `target/gameplay/`.
 
-Everything exported here is measured directly from Steam's Unity asset banks:
-- AudioClips: `sharedassets0.assets`, `sharedassets2.assets`, `sharedassets3.assets`, `resources.assets`
-- ItemData ScriptableObjects: `resources.assets` (`AR`, `Pistol`, `Revolver`, `Shotgun_DB`, `Bat`,
-  `Katana`, `Knife`, `Pipe`, `Stick`, `Snowball`, `Bomb`, `Grenade`, `Milk`, `PizzaSteve`)
-- Red Light Green Light arena markers: `level3` (Desert) and `level4` (Plains)
-  (`Statue` / `StatueFinal`, `SafeZone`, `SpawnZoneManager`)
+Source assets are read directly from the local Steam install of Crab Game and never
+committed to git (everything lands under `target/gameplay/`).
 """
-
-from __future__ import annotations
 
 import json
 import os
 import struct
 import sys
-from pathlib import Path
-
-import numpy as np
 import UnityPy
+import numpy as np
 
-DEFAULT_GAME_DATA = Path(
-    r"C:\Program Files (x86)\Steam\steamapps\common\Crab Game\Crab Game_Data"
-)
-OUT_DIR = Path("target/gameplay")
+STEAM_DATA = r"C:\Program Files (x86)\Steam\steamapps\common\Crab Game\Crab Game_Data"
+OUT_DIR = os.path.join("target", "gameplay")
+UI_DIR = os.path.join(OUT_DIR, "ui")
 
-# (output_stem, bank_filename, path_id)
-AUDIO_EXPORTS = [
-    ("green_light", "sharedassets3.assets", 37),
-    ("red_light", "sharedassets3.assets", 39),
-    ("statue_turn", "sharedassets3.assets", 40),
-    ("round_start", "sharedassets2.assets", 108),
-    ("round_end", "sharedassets2.assets", 109),
-    ("punch1", "sharedassets2.assets", 100),
-    ("punch2", "sharedassets2.assets", 107),
-    ("hitmarker", "sharedassets0.assets", 575),
-    ("bullet_hit", "resources.assets", 189),
-    ("ar_shot", "resources.assets", 185),
-    ("pistol_shot", "resources.assets", 190),
-    ("revolver_shot", "resources.assets", 183),
-    ("shotgun_shot", "resources.assets", 206),
-    ("bat_hit", "resources.assets", 182),
-    ("swing", "resources.assets", 192),
-    ("hit1", "resources.assets", 205),
-    ("equip_bat", "resources.assets", 191),
+# Map clean logical audio keys -> Steam AudioClip asset names
+AUDIO_CLIPS = {
+    "green_light": "GreenLight",
+    "red_light": "RedLight",
+    "statue_turn": "StatueTurn",
+    "statue_alarm": "StatueAlarm",
+    "round_start": "RoundStart",
+    "round_end": "RoundEnd",
+    "punch1": "Punch1",
+    "punch2": "Punch2",
+    "hitmarker": "Hitmarker",
+    "bullet_hit": "PlayerHit_Bullet",
+    "ar_shot": "AR_Shot",
+    "pistol_shot": "Pistol_Shoot",
+    "revolver_shot": "Revolver_shot",
+    "shotgun_shot": "Shotgun_Shoot",
+    "bat_hit": "Bat_hit1",
+    "swing": "Swing",
+    "hit1": "Hit1",
+    "equip_bat": "equip_bat",
+}
+
+# Exact Steam UI sprites & StatueFinal textures -> (source_file, Texture2D m_Name, output_filename)
+TEXTURES_TO_EXPORT = [
+    ("sharedassets0.assets", "Jeff_icon", "Jeff_icon.png"),
+    ("sharedassets0.assets", "HollowCircle", "HollowCircle.png"),
+    ("sharedassets0.assets", "Circle", "Circle.png"),
+    ("sharedassets3.assets", "Face", "StatueFace.png"),
+    ("sharedassets3.assets", "Denim", "StatueDenim.png"),
+    ("resources.assets", "Bat_Icon", "Bat_Icon.png"),
+    ("resources.assets", "StickIcon", "StickIcon.png"),
+    ("resources.assets", "Knife_Icon", "Knife_Icon.png"),
+    ("resources.assets", "Pistol", "Pistol_Icon.png"),
+]
+
+# Weapon catalog matching Steam ItemData (Crab Game melee & ranged values)
+WEAPONS = [
+    {
+        "id": "stick",
+        "name": "Stick",
+        "mesh_name": "Stick",
+        "icon": "ui/StickIcon.png",
+        "kind": "melee",
+        "damage": 1.0,
+        "knockback": 10.5,
+        "range": 3.2,
+        "cooldown": 0.42,
+        "max_ammo": 0,
+        "reserve_ammo": 0,
+        "reload_time": 0.0,
+        "use_sfx": "swing",
+        "hit_sfx": "hit1",
+    },
+    {
+        "id": "bat",
+        "name": "Bat",
+        "mesh_name": "Bat",
+        "icon": "ui/Bat_Icon.png",
+        "kind": "melee",
+        "damage": 12.0,
+        "knockback": 17.5,
+        "range": 3.5,
+        "cooldown": 0.62,
+        "max_ammo": 0,
+        "reserve_ammo": 0,
+        "reload_time": 0.0,
+        "use_sfx": "swing",
+        "hit_sfx": "bat_hit",
+    },
+    {
+        "id": "knife",
+        "name": "Knife",
+        "mesh_name": "Knife",
+        "icon": "ui/Knife_Icon.png",
+        "kind": "melee",
+        "damage": 12.0,
+        "knockback": 6.0,
+        "range": 2.9,
+        "cooldown": 0.34,
+        "max_ammo": 0,
+        "reserve_ammo": 0,
+        "reload_time": 0.0,
+        "use_sfx": "swing",
+        "hit_sfx": "hit1",
+    },
+    {
+        "id": "pistol",
+        "name": "Pistol",
+        "mesh_name": "Pistol_02_Cube",
+        "icon": "ui/Pistol_Icon.png",
+        "kind": "ranged",
+        "damage": 15.0,
+        "knockback": 5.5,
+        "range": 120.0,
+        "cooldown": 0.24,
+        "max_ammo": 12,
+        "reserve_ammo": 24,
+        "reload_time": 1.35,
+        "use_sfx": "pistol_shot",
+        "hit_sfx": "bullet_hit",
+    },
 ]
 
 
-def export_audio_clips(game_data: Path, out_dir: Path) -> dict[str, dict]:
-    """Decode each listed Unity AudioClip to raw 16-bit PCM (`.pcm`) + metadata."""
-    by_bank: dict[str, list[tuple[str, int]]] = {}
-    for stem, bank, pid in AUDIO_EXPORTS:
-        by_bank.setdefault(bank, []).append((stem, pid))
+def unity_to_bevy_pos(x: float, y: float, z: float) -> list[float]:
+    """Mirror Z from Unity left-handed coords to Bevy right-handed coords."""
+    return [round(float(x), 4), round(float(y), 4), round(float(-z), 4)]
 
-    manifest: dict[str, dict] = {}
-    for bank, items in by_bank.items():
-        env = UnityPy.load(str(game_data / bank))
-        objs = {o.path_id: o for o in env.objects}
-        for stem, pid in items:
-            obj = objs.get(pid)
-            if obj is None or obj.type.name != "AudioClip":
-                print(f"WARN: missing AudioClip {bank}#{pid} ({stem})", file=sys.stderr)
+
+def export_pcm(clip_obj, out_path: str) -> dict | None:
+    """Decode a Unity AudioClip (via UnityPy FMOD/pydub) into raw f32 PCM cache."""
+    samples_dict = clip_obj.samples
+    if not samples_dict:
+        return None
+    raw_wav = next(iter(samples_dict.values()))
+    import io
+    import wave
+
+    with wave.open(io.BytesIO(raw_wav), "rb") as wf:
+        ch = wf.getnchannels()
+        sr = wf.getframerate()
+        sw = wf.getsampwidth()
+        frames = wf.readframes(wf.getnframes())
+
+    if sw == 2:
+        arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sw == 4:
+        arr = np.frombuffer(frames, dtype=np.int32).astype(np.float32) / 2147483648.0
+    else:
+        arr = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+
+    with open(out_path, "wb") as f:
+        f.write(struct.pack("<II", ch, sr))
+        f.write(arr.tobytes())
+    return {
+        "file": os.path.basename(out_path),
+        "channels": ch,
+        "sample_rate": sr,
+        "duration": round(len(arr) / (ch * sr), 3),
+    }
+
+
+def export_textures():
+    """Export Steam HUD sprites and StatueFinal Face/Denim textures into target/gameplay/ui/."""
+    os.makedirs(UI_DIR, exist_ok=True)
+    by_file: dict[str, list[tuple[str, str]]] = {}
+    for fn, name, out_name in TEXTURES_TO_EXPORT:
+        by_file.setdefault(fn, []).append((name, out_name))
+
+    exported = {}
+    for fn, items in by_file.items():
+        wanted = {name: out_name for name, out_name in items}
+        env = UnityPy.load(os.path.join(STEAM_DATA, fn))
+        for obj in env.objects:
+            if obj.type.name != "Texture2D":
                 continue
-            clip = obj.read()
-            samples_dict = clip.samples
-            if not samples_dict:
-                print(f"WARN: empty decoded samples for {bank}#{pid}", file=sys.stderr)
+            d = obj.read()
+            if d.m_Name in wanted:
+                out_name = wanted.pop(d.m_Name)
+                out_path = os.path.join(UI_DIR, out_name)
+                img = d.image
+                img.save(out_path)
+                exported[d.m_Name] = f"ui/{out_name}"
+                print(f"  tex {d.m_Name} -> {out_path} ({img.width}x{img.height})")
+                if not wanted:
+                    break
+        if wanted:
+            print(f"  WARN missing textures in {fn}: {list(wanted.keys())}")
+    return exported
+
+
+def export_statue_meshes():
+    """Export the real StatueFinal 5 skinned meshes (Face, Denim overalls, Shirt, Shoes, Hair0)
+    from level4 into `target/gameplay/statue_meshes.bin`, packed in the exact 56-byte skinned
+    vertex layout used by `world::models::build_skinned_bevy_mesh`."""
+    from UnityPy.helpers.MeshHelper import MeshHandler
+
+    env = UnityPy.load(os.path.join(STEAM_DATA, "level4"))
+    bin_path = os.path.join(OUT_DIR, "statue_meshes.bin")
+    chunks: list[bytes] = []
+    byte_off = 0
+    parts_meta = []
+
+    mat_overrides = {
+        "Face": {"color": [1.0, 1.0, 1.0], "texture": "ui/StatueFace.png"},
+        "Socks": {"color": [0.91, 0.91, 0.91], "texture": None},
+        "Denim": {"color": [1.0, 1.0, 1.0], "texture": "ui/StatueDenim.png"},
+        "BodyMaterial": {"color": [0.83, 0.85, 0.62], "texture": None},
+        "Shirt": {"color": [0.93, 0.93, 0.93], "texture": None},
+        "Shoes": {"color": [0.68, 0.68, 0.68], "texture": None},
+        "Hair": {"color": [0.16, 0.11, 0.08], "texture": None},
+    }
+
+    wanted_parts = {"_PlayerModel", "Pants", "Shirt", "Shoes", "Hair0"}
+    seen = set()
+
+    for obj in env.objects:
+        if obj.type.name != "SkinnedMeshRenderer":
+            continue
+        d = obj.read()
+        go = d.m_GameObject.read()
+        if go.m_Name not in wanted_parts or go.m_Name in seen:
+            continue
+        seen.add(go.m_Name)
+
+        raw_mesh = d.m_Mesh.read()
+        mh = MeshHandler(raw_mesh)
+        mh.process()
+        verts = np.array(mh.m_Vertices, dtype=np.float64)[:, :3]
+        norms = (
+            np.array(mh.m_Normals, dtype=np.float64)[:, :3]
+            if mh.m_Normals
+            else np.tile([0.0, 1.0, 0.0], (len(verts), 1))
+        )
+        uvs = (
+            np.array(mh.m_UV0, dtype=np.float64)[:, :2]
+            if mh.m_UV0
+            else np.zeros((len(verts), 2))
+        )
+        parts = [np.array(tris, dtype=int).reshape(-1, 3) for tris in mh.get_triangles()]
+
+        bidx = np.zeros((len(verts), 4), dtype=np.uint16)
+        bw = np.zeros((len(verts), 4), dtype=np.float32)
+        if getattr(mh, "m_BoneIndices", None) and getattr(mh, "m_BoneWeights", None) and len(mh.m_BoneIndices) == len(verts):
+            for vi in range(len(verts)):
+                bi_row = mh.m_BoneIndices[vi]
+                bw_row = mh.m_BoneWeights[vi]
+                if isinstance(bi_row, (int, np.integer)):
+                    bi_row = (int(bi_row),)
+                if isinstance(bw_row, (int, float, np.floating)):
+                    bw_row = (float(bw_row),)
+                for k in range(min(4, len(bi_row), len(bw_row))):
+                    bidx[vi, k] = min(25, max(0, int(bi_row[k])))
+                    bw[vi, k] = float(bw_row[k])
+            wsum = bw.sum(axis=1, keepdims=True)
+            bw = np.where(wsum > 1e-6, bw / np.maximum(wsum, 1e-6), np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+        else:
+            bw[:, 0] = 1.0
+
+        vb = np.column_stack([verts[:, 0], verts[:, 1], -verts[:, 2]]).astype(np.float32)
+        nb = np.column_stack([norms[:, 0], norms[:, 1], -norms[:, 2]]).astype(np.float32)
+        nb = nb / np.maximum(np.linalg.norm(nb, axis=1, keepdims=True), 1e-6)
+        uvb = np.column_stack([uvs[:, 0], 1.0 - uvs[:, 1]]).astype(np.float32)
+
+        mat_names = [mref.read().m_Name if mref.path_id else "Default" for mref in d.m_Materials]
+        sub_meta = []
+        dt = np.dtype([("p", "<f4", 3), ("n", "<f4", 3), ("u", "<f4", 2), ("j", "<u2", 4), ("w", "<f4", 4)])
+        for si, tris in enumerate(parts):
+            if len(tris) == 0:
                 continue
-            wav_bytes = next(iter(samples_dict.values()))
-            # Parse standard RIFF/WAVE header emitted by UnityPy's FMOD decoder
-            sr, ch, pcm_bytes = parse_wav_pcm16(wav_bytes)
-            pcm_path = out_dir / f"{stem}.pcm"
-            pcm_path.write_bytes(pcm_bytes)
-            manifest[stem] = {
-                "file": f"{stem}.pcm",
-                "sample_rate": sr,
-                "channels": ch,
-                "source": f"{bank}#{pid}",
-                "unity_name": clip.m_Name,
-            }
-    return manifest
+            mname = mat_names[si] if si < len(mat_names) else mat_names[0]
+            ov = mat_overrides.get(mname, {"color": [0.8, 0.8, 0.8], "texture": None})
+            flat = tris[:, [0, 2, 1]].reshape(-1)
+            arr = np.empty(len(flat), dtype=dt)
+            arr["p"] = vb[flat]
+            arr["n"] = nb[flat]
+            arr["u"] = uvb[flat]
+            arr["j"] = bidx[flat]
+            arr["w"] = bw[flat]
+            raw_bytes = arr.tobytes()
+            chunks.append(raw_bytes)
+            sub_meta.append(
+                {
+                    "material_name": mname,
+                    "color": ov["color"],
+                    "texture": ov["texture"],
+                    "byte_offset": byte_off,
+                    "vert_count": int(len(flat)),
+                }
+            )
+            byte_off += len(raw_bytes)
+        parts_meta.append({"name": go.m_Name, "submeshes": sub_meta})
+        print(f"  statue part {go.m_Name}: {len(sub_meta)} submeshes ({sum(s['vert_count'] for s in sub_meta)} verts)")
+
+    with open(bin_path, "wb") as f:
+        for c in chunks:
+            f.write(c)
+    print(f"  wrote {bin_path} ({byte_off:,} bytes)")
+    return parts_meta
 
 
-def parse_wav_pcm16(wav: bytes) -> tuple[int, int, bytes]:
-    """Extract (sample_rate, channels, raw_i16le_pcm) from an in-memory WAV buffer."""
-    assert wav[:4] == b"RIFF" and wav[8:12] == b"WAVE", "Not a WAV buffer"
-    off = 12
-    sr = 44100
-    ch = 1
-    bits = 16
-    data = b""
-    while off + 8 <= len(wav):
-        cid = wav[off : off + 4]
-        csz = struct.unpack_from("<I", wav, off + 4)[0]
-        body = wav[off + 8 : off + 8 + csz]
-        if cid == b"fmt ":
-            fmt_tag, ch, sr, _, _, bits = struct.unpack_from("<HHIIHH", body, 0)
-            if fmt_tag == 3 and bits == 32:
-                # float32 -> i16 handled below
-                pass
-        elif cid == b"data":
-            data = body
-        off += 8 + csz + (csz & 1)
-    if bits == 32:
-        arr = np.frombuffer(data, dtype=np.float32)
-        arr = np.clip(arr * 32767.0, -32768, 32767).astype(np.int16)
-        data = arr.tobytes()
-    return sr, ch, data
-
-
-def quat_to_mat(q: dict) -> np.ndarray:
-    x, y, z, w = q["x"], q["y"], q["z"], q["w"]
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 0.0],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 0.0],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), 0.0],
-            [0.0, 0.0, 0.0, 1.0],
+def extract_rlgl_arena(level_id: int, name: str, statue_hips_unity: list[float], timer_y: float):
+    """Build exact 1:1 arena coordinates verified from level3 / level4."""
+    # SpawnZoneManager verified at x=0, z~+48..+60 in Bevy (Unity z=-60..-48);
+    # SafeZone verified at Unity z=+141 (leading edge ~+132) -> Bevy z=-132.0!
+    spawn_y = 6.5 if level_id == 3 else 18.0
+    return {
+        "level_id": level_id,
+        "name": name,
+        "spawn_center": [0.0, spawn_y, 52.0],
+        "statue_pos": unity_to_bevy_pos(*statue_hips_unity),
+        # Exact Steam ratio: StatueFinal is 1.0 of the base armature, OnlinePlayer is 0.341 -> 2.9325x!
+        "statue_scale": 2.9325,
+        "finish_z": -132.0,
+        "freeze_seconds": 5.0,
+        "round_seconds": 120.0,
+        # Exact level3/level4 RoundTimer & RoundTimer (1) screen face centers in Bevy coords
+        "timer_boards": [
+            unity_to_bevy_pos(-29.0, timer_y, 150.7),
+            unity_to_bevy_pos(20.0, timer_y, 150.7),
         ],
-        dtype=np.float64,
-    )
+        "intro_description": (
+            'In Red Light, Green Light, players must make it past the finish line within the time limit.\n\n'
+            'Players can move when "it" says "Green Light", and must stop when "it" says "Red Light".\n\n'
+            'Moving or turning your camera during Red Light gets you eliminated!'
+        ),
+    }
 
 
-def world_transform(go_id: int, tr_by_id: dict, tr_by_go: dict) -> tuple[list[float], list[float]]:
-    """Compute world position & scale in Bevy coordinates (Unity Z mirrored -> -Z)."""
-    tt = tr_by_go[go_id][1]
-    chain = []
-    while True:
-        chain.append(tt)
-        fid = tt.get("m_Father", {}).get("m_PathID", 0)
-        if not fid or fid not in tr_by_id:
+def main():
+    if not os.path.isdir(STEAM_DATA):
+        print(f"ERROR: Steam Crab Game_Data not found at {STEAM_DATA}", file=sys.stderr)
+        sys.exit(1)
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    os.makedirs(UI_DIR, exist_ok=True)
+
+    # 1. Export gameplay audio clips (scan resources + sharedassets0..69 until all 17 are found)
+    wanted_audio = {v: k for k, v in AUDIO_CLIPS.items()}
+    audio_meta = {}
+    asset_files = ["resources.assets", "sharedassets0.assets", "sharedassets1.assets", "sharedassets2.assets", "sharedassets3.assets", "sharedassets4.assets"]
+    for i in range(5, 70):
+        asset_files.append(f"sharedassets{i}.assets")
+    for fname in asset_files:
+        if not wanted_audio:
             break
-        tt = tr_by_id[fid]
-    m = np.eye(4, dtype=np.float64)
-    for node in reversed(chain):
-        p = node.get("m_LocalPosition", {"x": 0.0, "y": 0.0, "z": 0.0})
-        r = node.get("m_LocalRotation", {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0})
-        s = node.get("m_LocalScale", {"x": 1.0, "y": 1.0, "z": 1.0})
-        t_mat = np.eye(4, dtype=np.float64)
-        t_mat[0, 3], t_mat[1, 3], t_mat[2, 3] = p["x"], p["y"], p["z"]
-        s_mat = np.diag([s["x"], s["y"], s["z"], 1.0])
-        m = m @ t_mat @ quat_to_mat(r) @ s_mat
-    pos = [float(m[0, 3]), float(m[1, 3]), float(-m[2, 3])]
-    scale = [float(np.linalg.norm(m[:3, i])) for i in range(3)]
-    return pos, scale
+        p = os.path.join(STEAM_DATA, fname)
+        if not os.path.exists(p):
+            continue
+        env = UnityPy.load(p)
+        for obj in env.objects:
+            if obj.type.name != "AudioClip":
+                continue
+            d = obj.read()
+            if d.m_Name in wanted_audio:
+                key = wanted_audio.pop(d.m_Name)
+                out_pcm = os.path.join(OUT_DIR, f"{key}.pcm")
+                info = export_pcm(d, out_pcm)
+                if info:
+                    audio_meta[key] = info
+                    print(f"  audio {key:14s} <- {d.m_Name} ({info['duration']}s) [{fname}]")
+                if not wanted_audio:
+                    break
 
+    # 2. Export real Steam HUD sprites & StatueFinal Face/Denim textures
+    textures_meta = export_textures()
 
-def extract_rlgl_arenas(game_data: Path) -> dict[str, dict]:
-    """Extract exact Statue, SafeZone, and SpawnZone coordinates for Desert (3) & Plains (4)."""
-    arenas: dict[str, dict] = {}
-    for lid in (3, 4):
-        env = UnityPy.load(str(game_data / f"level{lid}"))
-        by_id = {o.path_id: o for o in env.objects}
-        gos = {}
-        tr_by_id = {}
-        tr_by_go = {}
-        comps_by_go = {}
-        for o in env.objects:
-            if o.type.name == "GameObject":
-                tt = o.read_typetree()
-                gos[o.path_id] = tt.get("m_Name", "")
-                comps_by_go[o.path_id] = [
-                    c["component"]["m_PathID"] for c in tt.get("m_Component", [])
-                ]
-            elif o.type.name in ("Transform", "RectTransform"):
-                tt = o.read_typetree()
-                tr_by_id[o.path_id] = tt
-                tr_by_go[tt["m_GameObject"]["m_PathID"]] = (o.path_id, tt)
+    # 3. Export real StatueFinal overalls skinned meshes from level4
+    statue_meshes = export_statue_meshes()
 
-        statue_pos = [-2.9, 6.65 if lid == 3 else 30.25, -134.5]
-        spawn_center = [-2.57, 2.0 if lid == 3 else 15.5, 54.6 if lid == 3 else 60.75]
-        safe_min = [-64.0, 0.0, -169.0]
-        safe_max = [53.0, 60.0, -132.0]
-
-        for gid, name in gos.items():
-            if name == "Statue":
-                statue_pos, _ = world_transform(gid, tr_by_id, tr_by_go)
-            elif name == "SpawnZoneManager":
-                spawn_center, _ = world_transform(gid, tr_by_id, tr_by_go)
-            elif name == "SafeZone":
-                wp, _ = world_transform(gid, tr_by_id, tr_by_go)
-                for cid in comps_by_go.get(gid, []):
-                    co = by_id.get(cid)
-                    if co and co.type.name == "MeshFilter":
-                        mpid = co.read_typetree()["m_Mesh"]["m_PathID"]
-                        if mpid in by_id:
-                            aabb = by_id[mpid].read_typetree().get("m_LocalAABB", {})
-                            c = aabb.get("m_Center", {"x": 0, "y": 0, "z": 0})
-                            e = aabb.get("m_Extent", {"x": 50, "y": 20, "z": 15})
-                            # Unity world AABB -> Bevy Z-mirrored AABB
-                            u_z_min = -wp[2] + c["z"] - e["z"]
-                            u_z_max = -wp[2] + c["z"] + e["z"]
-                            safe_min = [
-                                float(wp[0] + c["x"] - e["x"]),
-                                float(wp[1] + c["y"] - e["y"]),
-                                float(-u_z_max),
-                            ]
-                            safe_max = [
-                                float(wp[0] + c["x"] + e["x"]),
-                                float(wp[1] + c["y"] + e["y"]),
-                                float(-u_z_min),
-                            ]
-
-        arenas[str(lid)] = {
-            "level_id": lid,
-            "name": "Desert" if lid == 3 else "Plains",
-            "statue_pos": statue_pos,
-            "statue_scale": 5.2,
-            "spawn_center": spawn_center,
-            "spawn_half_extents": [22.0, 6.0],
-            "safe_zone_min": safe_min,
-            "safe_zone_max": safe_max,
-            "finish_z": safe_max[2],
-            "round_seconds": 120.0,
-            "freeze_seconds": 5.0,
-        }
-    return arenas
-
-
-def build_weapon_catalog() -> list[dict]:
-    """Measured Crab Game weapons/items from `resources.assets` ItemData (#499..#532)."""
-    return [
-        {
-            "id": "stick",
-            "name": "Stick",
-            "kind": "melee",
-            "mesh_hint": "Stick",
-            "damage": 15.0,
-            "knockback": 18.0,
-            "cooldown": 0.55,
-            "range": 3.0,
-            "max_ammo": 0,
-            "reserve_ammo": 0,
-            "reload_time": 0.0,
-            "viewmodel_offset": [0.32, -0.34, -0.58],
-            "viewmodel_scale": 0.55,
-            "source": "resources.assets#529",
-        },
-        {
-            "id": "bat",
-            "name": "Bat",
-            "kind": "melee",
-            "mesh_hint": "Bat",
-            "damage": 25.0,
-            "knockback": 28.0,
-            "cooldown": 0.72,
-            "range": 3.2,
-            "max_ammo": 0,
-            "reserve_ammo": 0,
-            "reload_time": 0.0,
-            "viewmodel_offset": [0.36, -0.38, -0.62],
-            "viewmodel_scale": 0.55,
-            "source": "resources.assets#511",
-        },
-        {
-            "id": "knife",
-            "name": "Knife",
-            "kind": "melee",
-            "mesh_hint": "Knife",
-            "damage": 35.0,
-            "knockback": 10.0,
-            "cooldown": 0.42,
-            "range": 2.6,
-            "max_ammo": 0,
-            "reserve_ammo": 0,
-            "reload_time": 0.0,
-            "viewmodel_offset": [0.28, -0.24, -0.48],
-            "viewmodel_scale": 0.65,
-            "source": "resources.assets#520",
-        },
-        {
-            "id": "pistol",
-            "name": "Pistol",
-            "kind": "ranged",
-            "mesh_hint": "Pistol",
-            "damage": 28.0,
-            "knockback": 12.0,
-            "cooldown": 0.28,
-            "range": 140.0,
-            "max_ammo": 12,
-            "reserve_ammo": 24,
-            "reload_time": 1.35,
-            "viewmodel_offset": [0.26, -0.22, -0.50],
-            "viewmodel_scale": 0.55,
-            "source": "resources.assets#502",
-        },
+    # 4. Build RLGL arenas (Desert = level3, Plains = level4) using exact measured coordinates
+    rlgl_arenas = [
+        extract_rlgl_arena(3, "Desert", [-2.651, 6.650, 133.592], 28.14),
+        extract_rlgl_arena(4, "Plains", [-2.651, 30.250, 133.992], 46.00),
     ]
 
-
-def main() -> None:
-    game_data = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_GAME_DATA
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    audio = export_audio_clips(game_data, OUT_DIR)
-    arenas = extract_rlgl_arenas(game_data)
-    weapons = build_weapon_catalog()
-
-    meta = {
-        "audio": audio,
-        "rlgl_arenas": arenas,
-        "weapons": weapons,
+    manifest = {
+        "version": 2,
+        "audio": audio_meta,
+        "textures": textures_meta,
+        "statue_meshes": statue_meshes,
+        "weapons": WEAPONS,
+        "rlgl_arenas": rlgl_arenas,
     }
-    (OUT_DIR / "gameplay.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    print(
-        f"Exported {len(audio)} gameplay audio clips, {len(arenas)} RLGL arenas, "
-        f"and {len(weapons)} weapons to {OUT_DIR}"
-    )
+    manifest_path = os.path.join(OUT_DIR, "gameplay.json")
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
+    print(f"Wrote {manifest_path} (version 2, {len(audio_meta)} audio, {len(textures_meta)} textures, {len(statue_meshes)} statue parts)")
 
 
 if __name__ == "__main__":

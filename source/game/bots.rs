@@ -1,8 +1,13 @@
 //! Animated Crab Game bot participants built on the 26-bone GPU-skinned player rig (`world::models`).
 //!
-//! Each bot grounds cleanly against the active map's Avian static trimesh colliders, plays authentic
-//! Crab Game animations (`Idle2`, `Running`, `Walking`, `Hit 2`, `Shuffling`), takes punch/weapon
-//! damage & knockback, and follows either Red Light Green Light or Brawl arena AI.
+//! 1:1 Steam parity:
+//! - Player model forward axis in Bevy is `-Z` (measured from `Jaw_lower.z = -0.407` after Unity Z-mirror),
+//!   so `yaw_facing(dx, dz) = (-dx).atan2(-dz)` faces characters cleanly toward their movement direction!
+//! - Feet/shoes sit at `y = -0.97 m` below `spawn_animated_player`'s root, so `BOT_GROUND_OFFSET = 0.97`
+//!   grounds every bot's shoes flush on top of the terrain instead of sinking into the grass.
+//! - Every bot wears Steam's authentic blue tracksuit with crisp white stripes (`outfit_color = None`,
+//!   `Hair0`), matching `ss_01`, `ss_10`, `ss_13`, and `ref_08`.
+//! - Running bots kick up small white footstep dust puffs behind their feet just like `ss_10`.
 
 use crate::{
     effect::vfx::SpawnVfx,
@@ -10,10 +15,20 @@ use crate::{
     world::models::{HumanoidAnimPlayer, ModelsAssets, spawn_animated_player},
 };
 use avian3d::prelude::*;
-use bevy::{mesh::skinning::SkinnedMeshInverseBindposes, prelude::*};
+use bevy::{light::NotShadowCaster, mesh::skinning::SkinnedMeshInverseBindposes, prelude::*};
 use fps_controller::settings::GameSettings;
 
-/// Marker for all entities spawned by an active match (bots, doll, pickups, lasers, HUD).
+/// Vertical offset from ground surface to `spawn_animated_player` root so shoes sit flush on terrain.
+/// Derived from `models.json` rig: `model_root.y (0.39) + Foot/Shoes bottom (-1.36) = -0.97 m`.
+pub const BOT_GROUND_OFFSET: f32 = 0.97;
+
+/// Compute Y-rotation so a Crab Game character (whose local face/front is `-Z` in Bevy) faces `(dx, dz)`.
+#[inline]
+pub fn yaw_facing(dx: f32, dz: f32) -> f32 {
+    (-dx).atan2(-dz)
+}
+
+/// Marker for all entities spawned by an active match (bots, doll, scoreboards, pickups, lasers, HUD).
 #[derive(Component)]
 pub struct GameMatchEntity;
 
@@ -28,37 +43,29 @@ pub struct BotContestant {
     pub yaw: f32,
     pub lane_x: f32,
     pub base_speed: f32,
-    /// Reaction lag on Red Light (`0.08..0.68 s`) so most bots brake in time while a few slip up!
+    /// Reaction lag on Red Light (`0.12..0.72 s`) so most bots stop in time while a few slip up.
     pub reaction_delay: f32,
     pub red_timer: f32,
     pub hit_stun: f32,
     pub death_collapse: f32,
+    pub dust_timer: f32,
     pub wander_timer: f32,
     pub wander_dir: Vec2,
     pub current_anim: &'static str,
 }
 
-const BOT_ROSTER: [(&str, &str, [f32; 3]); 11] = [
-    ("Karlson", "Hair0", [0.16, 0.56, 0.96]),
-    ("Jeff", "Hair1", [0.92, 0.24, 0.24]),
-    ("Billy", "Hair2", [0.20, 0.80, 0.36]),
-    ("Muck", "Hair3", [0.95, 0.72, 0.16]),
-    ("Dani", "Hair4", [0.64, 0.28, 0.94]),
-    ("Milkman", "Hair0", [0.92, 0.94, 0.96]),
-    ("Bean", "Hair2", [0.96, 0.48, 0.18]),
-    ("Bonk", "Hair1", [0.16, 0.82, 0.82]),
-    ("Crab", "Hair3", [0.94, 0.32, 0.62]),
-    ("Pogchamp", "Hair4", [0.34, 0.68, 0.96]),
-    ("Sussy", "Hair0", [0.86, 0.16, 0.30]),
+const BOT_NAMES: [&str; 11] = [
+    "Karlson", "Jeff", "Billy", "Muck", "Dani", "Milkman", "Bean", "Bonk", "Crab", "Pogchamp",
+    "Sussy",
 ];
 
 /// Raycast downward against the map's static colliders to place a bot cleanly on the ground.
 pub fn sample_ground_y(spatial: &SpatialQuery, x: f32, start_y: f32, z: f32) -> f32 {
-    let origin = Vec3::new(x, start_y + 16.0, z);
+    let origin = Vec3::new(x, start_y + 18.0, z);
     if let Some(hit) = spatial.cast_ray(
         origin,
         Dir3::NEG_Y,
-        48.0,
+        64.0,
         true,
         &SpatialQueryFilter::default(),
     ) {
@@ -68,7 +75,29 @@ pub fn sample_ground_y(spatial: &SpatialQuery, x: f32, start_y: f32, z: f32) -> 
     }
 }
 
-/// Spawn all 11 Crab Game bots arranged across the starting zone (or around `spawn_center`).
+/// Line-of-sight check from the Giant Doll's eyes to a contestant's chest (rocks/walls block sight, 1:1!).
+pub fn has_doll_line_of_sight(spatial: &SpatialQuery, doll_eye: Vec3, target_chest: Vec3) -> bool {
+    let delta = target_chest - doll_eye;
+    let dist = delta.length();
+    if dist < 1.0 {
+        return true;
+    }
+    let Ok(dir) = Dir3::new(delta / dist) else {
+        return true;
+    };
+    match spatial.cast_ray(
+        doll_eye,
+        dir,
+        dist - 0.85,
+        true,
+        &SpatialQueryFilter::default(),
+    ) {
+        Some(hit) => hit.distance >= dist - 1.2,
+        None => true,
+    }
+}
+
+/// Spawn all 11 Crab Game bots in authentic 1:1 blue tracksuits facing forward down the field!
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_match_bots(
     commands: &mut Commands,
@@ -82,32 +111,52 @@ pub fn spawn_match_bots(
     is_rlgl: bool,
     preview_spread: bool,
 ) -> u32 {
-    let count = BOT_ROSTER.len();
-    for (idx, (name, hair, color)) in BOT_ROSTER.iter().enumerate() {
+    let count = BOT_NAMES.len();
+    for (idx, name) in BOT_NAMES.iter().enumerate() {
         let col = (idx % 6) as f32 - 2.5;
         let row = (idx / 6) as f32;
         let (x, z, yaw) = if is_rlgl {
-            let x = spawn_center.x + col * 5.2 + (fastrand::f32() - 0.5) * 1.6;
-            // In `--rlgl-preview`, scatter bots forward across the grass field just like a live match!
-            let z_offset = if preview_spread {
-                -10.0 - (idx as f32) * 5.4 - fastrand::f32() * 3.5
+            if preview_spread {
+                // Arrange bots across the Plains grass ahead of the camera, just like Steam's `ss_10`!
+                const PREVIEW_POSITIONS: [(f32, f32); 11] = [
+                    (-0.6, -9.5),
+                    (2.8, -8.5),
+                    (-5.8, -19.0),
+                    (4.5, -24.0),
+                    (-2.5, -30.0),
+                    (14.0, -26.0),
+                    (-10.5, -38.0),
+                    (7.5, -42.0),
+                    (-1.5, -52.0),
+                    (11.0, -56.0),
+                    (-8.0, -64.0),
+                ];
+                let (ox, oz) = PREVIEW_POSITIONS[idx % PREVIEW_POSITIONS.len()];
+                // Facing -Z (toward the Giant Doll on the hill): yaw = yaw_facing(0.0, -1.0) = 0.0!
+                (
+                    spawn_center.x + ox,
+                    spawn_center.z - 18.0 + oz,
+                    yaw_facing(0.0, -1.0),
+                )
             } else {
-                -3.0 - row * 3.8 + (fastrand::f32() - 0.5) * 1.2
-            };
-            (x, spawn_center.z + z_offset, std::f32::consts::PI)
+                let x = spawn_center.x + col * 5.0 + (fastrand::f32() - 0.5) * 1.4;
+                let z = spawn_center.z - 3.5 - row * 3.8 + (fastrand::f32() - 0.5) * 1.2;
+                (x, z, yaw_facing(0.0, -1.0))
+            }
         } else {
             let ang = (idx as f32 / count as f32) * std::f32::consts::TAU;
             let rad = 5.5 + (idx % 3) as f32 * 2.2;
             (
                 spawn_center.x + ang.cos() * rad,
                 spawn_center.z + ang.sin() * rad,
-                ang + std::f32::consts::PI,
+                yaw_facing(-ang.cos(), -ang.sin()),
             )
         };
         let ground_y = sample_ground_y(spatial, x, spawn_center.y, z);
-        let pos = Vec3::new(x, ground_y + 0.05, z);
+        let pos = Vec3::new(x, ground_y + BOT_GROUND_OFFSET, z);
         let initial_clip = if preview_spread { "Running" } else { "Idle2" };
 
+        // Authentic Crab Game blue tracksuit with crisp white stripes (`outfit_color = None`, `Hair0`)!
         let root = spawn_animated_player(
             commands,
             models,
@@ -118,12 +167,10 @@ pub fn spawn_match_bots(
             pos,
             Quat::from_rotation_y(yaw),
             initial_clip,
-            hair,
-            Some(*color),
+            "Hair0",
+            None,
         );
 
-        // Reaction lag: most bots stop cleanly on Red Light, ~3 bots have slower reactions so
-        // real sniper eliminations happen dynamically during a round!
         let reaction_delay = if idx % 4 == 1 {
             0.48 + fastrand::f32() * 0.24
         } else {
@@ -140,13 +187,14 @@ pub fn spawn_match_bots(
                 velocity: Vec3::ZERO,
                 yaw,
                 lane_x: x,
-                base_speed: 8.6 + fastrand::f32() * 3.4,
+                base_speed: 8.6 + fastrand::f32() * 3.2,
                 reaction_delay,
                 red_timer: 0.0,
                 hit_stun: 0.0,
                 death_collapse: 0.0,
+                dust_timer: fastrand::f32() * 0.14,
                 wander_timer: 0.5 + fastrand::f32() * 1.5,
-                wander_dir: Vec2::new(yaw.sin(), yaw.cos()),
+                wander_dir: Vec2::new(-yaw.sin(), -yaw.cos()),
                 current_anim: initial_clip,
             },
         ));
@@ -173,19 +221,33 @@ pub fn damage_bot(
     if bot.hp <= 0.0 {
         bot.alive = false;
         bot.death_collapse = 0.01;
-        vfx.write(SpawnVfx::at("ExplodedPlayer", pos + Vec3::Y * 1.1));
+        vfx.write(SpawnVfx::at("ExplodedPlayer", pos + Vec3::Y * 0.4));
         match_state.push_chat(
             format!("{} was eliminated by {}", bot.name, attacker_label),
             [0.98, 0.34, 0.34],
         );
         true
     } else {
-        vfx.write(SpawnVfx::at("BulletHitPlayer", pos + Vec3::Y * 1.1));
+        vfx.write(SpawnVfx::at("BulletHitPlayer", pos + Vec3::Y * 0.4));
         false
     }
 }
 
-/// Simulate all active bots (movement, terrain grounding, RLGL braking, Brawl wandering, animations).
+/// Small white footstep dust puff kicked up by running players (matching Steam `ss_10`).
+#[derive(Component)]
+pub struct FootstepDustPuff {
+    pub vel: Vec3,
+    pub age: f32,
+    pub lifetime: f32,
+}
+
+#[derive(Resource, Default)]
+pub struct DustPuffAssets {
+    pub mesh: Option<Handle<Mesh>>,
+    pub mat: Option<Handle<StandardMaterial>>,
+}
+
+/// Simulate all active bots (movement, terrain grounding, RLGL braking + LOS cover, animations, dust).
 #[allow(clippy::too_many_arguments)]
 pub fn tick_match_bots(
     time: Res<Time>,
@@ -195,6 +257,9 @@ pub fn tick_match_bots(
     settings: Res<GameSettings>,
     mut match_state: ResMut<MatchState>,
     mut commands: Commands,
+    mut dust_assets: Local<DustPuffAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
     mut vfx: MessageWriter<SpawnVfx>,
     mut bots: Query<(&mut Transform, &mut BotContestant, &mut HumanoidAnimPlayer)>,
 ) {
@@ -208,8 +273,23 @@ pub fn tick_match_bots(
         _ => None,
     };
 
+    let dust_mesh = dust_assets
+        .mesh
+        .get_or_insert_with(|| meshes.add(Sphere::new(0.11)))
+        .clone();
+    let dust_mat = dust_assets
+        .mat
+        .get_or_insert_with(|| {
+            mats.add(StandardMaterial {
+                base_color: Color::srgba(0.96, 0.97, 0.98, 0.92),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })
+        })
+        .clone();
+
     for (mut tf, mut bot, mut anim) in &mut bots {
-        // Dead bots smoothly collapse onto the ground and stay visible as fallen players
         if !bot.alive {
             bot.death_collapse = (bot.death_collapse + dt * 3.4).min(1.0);
             let fall = bot.death_collapse * bot.death_collapse;
@@ -221,7 +301,7 @@ pub fn tick_match_bots(
                 tf.translation.y,
                 tf.translation.z,
             );
-            tf.translation.y = tf.translation.y.lerp(ground + 0.18, (dt * 8.0).min(1.0));
+            tf.translation.y = tf.translation.y.lerp(ground + 0.25, (dt * 8.0).min(1.0));
             anim.speed = 0.0;
             continue;
         }
@@ -232,19 +312,18 @@ pub fn tick_match_bots(
         let mut target_anim: &'static str = "Idle2";
 
         if !playing {
-            // Freeze countdown or RoundOver: stand idle or dance if safe
             target_anim = if bot.safe { "Shuffling" } else { "Idle2" };
         } else if let Some(rl) = &rl_snapshot {
-            // Red Light Green Light AI
             if rl.is_pos_safe(tf.translation) && !bot.safe {
                 bot.safe = true;
-                vfx.write(SpawnVfx::at("ScoreVisuals", tf.translation + Vec3::Y * 1.6));
+                vfx.write(SpawnVfx::at("ScoreVisuals", tf.translation + Vec3::Y * 0.8));
                 match_state.push_chat(format!("{} reached safety!", bot.name), [0.32, 0.96, 0.56]);
             }
 
             if bot.safe {
                 target_anim = "Shuffling";
-                bot.yaw = 0.0; // Face back toward the arena while celebrating
+                // Face back toward the players (+Z) while celebrating behind the finish line
+                bot.yaw = yaw_facing(0.0, 1.0);
             } else {
                 let red_visual = rl.is_red_visual();
                 if red_visual {
@@ -253,7 +332,6 @@ pub fn tick_match_bots(
                     bot.red_timer = 0.0;
                 }
 
-                // Bots brake once their personal reaction_delay elapses after Red Light starts
                 let should_run = !red_visual || bot.red_timer < bot.reaction_delay;
                 if should_run && bot.hit_stun <= 0.0 {
                     let goal = Vec3::new(bot.lane_x, tf.translation.y, rl.finish_z - 5.0);
@@ -261,7 +339,7 @@ pub fn tick_match_bots(
                         Vec3::new(goal.x - tf.translation.x, 0.0, goal.z - tf.translation.z);
                     if let Some(dir) = to_goal.try_normalize() {
                         desired_vel = dir * bot.base_speed;
-                        bot.yaw = dir.x.atan2(dir.z);
+                        bot.yaw = yaw_facing(dir.x, dir.z);
                         target_anim = "Running";
                     }
                 } else {
@@ -279,12 +357,11 @@ pub fn tick_match_bots(
             if bot.hit_stun <= 0.0 {
                 let spd = bot.base_speed * 0.72;
                 desired_vel = Vec3::new(bot.wander_dir.x * spd, 0.0, bot.wander_dir.y * spd);
-                bot.yaw = bot.wander_dir.x.atan2(bot.wander_dir.y);
+                bot.yaw = yaw_facing(bot.wander_dir.x, bot.wander_dir.y);
                 target_anim = "Running";
             }
         }
 
-        // Blend horizontal velocity smoothly (snappy brake during Red Light)
         let accel = if bot.hit_stun > 0.0 {
             3.0
         } else if desired_vel.length_squared() < 0.01 {
@@ -295,20 +372,49 @@ pub fn tick_match_bots(
         bot.velocity.x = bot.velocity.x.lerp(desired_vel.x, (dt * accel).min(1.0));
         bot.velocity.z = bot.velocity.z.lerp(desired_vel.z, (dt * accel).min(1.0));
 
-        // Vertical gravity + terrain ground snap
         bot.velocity.y -= 18.0 * dt;
         let next_x = tf.translation.x + bot.velocity.x * dt;
         let next_z = tf.translation.z + bot.velocity.z * dt;
         let ground_y = sample_ground_y(&spatial, next_x, tf.translation.y, next_z);
         let mut next_y = tf.translation.y + bot.velocity.y * dt;
-        if next_y <= ground_y + 0.05 {
-            next_y = ground_y + 0.05;
+        if next_y <= ground_y + BOT_GROUND_OFFSET {
+            next_y = ground_y + BOT_GROUND_OFFSET;
             bot.velocity.y = 0.0;
         }
         tf.translation = Vec3::new(next_x, next_y, next_z);
         tf.rotation = Quat::from_rotation_y(bot.yaw);
 
-        // Void out-of-bounds elimination
+        // Emit crisp white footstep dust puffs behind running bots (1:1 with Steam `ss_10`)
+        let hspeed = Vec2::new(bot.velocity.x, bot.velocity.z).length();
+        if hspeed > 3.5 && (next_y - (ground_y + BOT_GROUND_OFFSET)).abs() < 0.25 {
+            bot.dust_timer -= dt;
+            if bot.dust_timer <= 0.0 {
+                bot.dust_timer = 0.075 + fastrand::f32() * 0.055;
+                let foot_pos = Vec3::new(
+                    next_x + (fastrand::f32() - 0.5) * 0.55,
+                    ground_y + 0.16,
+                    next_z + (fastrand::f32() - 0.5) * 0.55,
+                );
+                let scl = 0.65 + fastrand::f32() * 0.75;
+                commands.spawn((
+                    GameMatchEntity,
+                    NotShadowCaster,
+                    FootstepDustPuff {
+                        vel: Vec3::new(
+                            (fastrand::f32() - 0.5) * 0.6,
+                            0.65 + fastrand::f32() * 0.6,
+                            (fastrand::f32() - 0.5) * 0.6,
+                        ),
+                        age: 0.0,
+                        lifetime: 0.55,
+                    },
+                    Mesh3d(dust_mesh.clone()),
+                    MeshMaterial3d(dust_mat.clone()),
+                    Transform::from_translation(foot_pos).with_scale(Vec3::splat(scl)),
+                ));
+            }
+        }
+
         if tf.translation.y < -45.0 {
             let pos = tf.translation;
             damage_bot(
@@ -323,25 +429,26 @@ pub fn tick_match_bots(
             continue;
         }
 
-        // Red Light movement violation check -> Doll snipes moving bot!
+        // Red Light movement violation check with Doll Line-of-Sight cover!
         if let Some(rl) = &rl_snapshot {
-            let hspeed = Vec2::new(bot.velocity.x, bot.velocity.z).length();
-            if playing && is_red_light_violation(rl, hspeed, tf.translation) {
-                let pos = tf.translation;
-                let eye = rl.statue_pos + Vec3::new(0.0, 9.8, 0.0);
-                spawn_sniper_tracer(&mut commands, eye, pos + Vec3::Y * 1.1);
-                audio.play(&mut commands, "ar_shot", 0.38, settings.master_volume());
-                audio.play(&mut commands, "bullet_hit", 0.45, settings.master_volume());
-                damage_bot(
-                    &mut bot,
-                    999.0,
-                    Vec3::new(0.0, 4.5, 6.0),
-                    "Red Light",
-                    &mut match_state,
-                    pos,
-                    &mut vfx,
-                );
-                continue;
+            if playing && is_red_light_violation(rl, hspeed, 0.0, tf.translation) {
+                let doll_eye = rl.statue_pos + Vec3::new(0.0, 6.4, 0.0);
+                if has_doll_line_of_sight(&spatial, doll_eye, tf.translation + Vec3::Y * 0.35) {
+                    let pos = tf.translation;
+                    spawn_sniper_tracer(&mut commands, doll_eye, pos + Vec3::Y * 0.4);
+                    audio.play(&mut commands, "ar_shot", 0.38, settings.master_volume());
+                    audio.play(&mut commands, "bullet_hit", 0.45, settings.master_volume());
+                    damage_bot(
+                        &mut bot,
+                        999.0,
+                        Vec3::new(0.0, 4.5, 6.0),
+                        "Red Light",
+                        &mut match_state,
+                        pos,
+                        &mut vfx,
+                    );
+                    continue;
+                }
             }
         }
 
@@ -357,6 +464,26 @@ pub fn tick_match_bots(
                 anim.looping = target_anim != "Hit 2";
             }
         }
+    }
+}
+
+/// Animate & despawn white footstep dust puffs.
+pub fn tick_footstep_dust(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut puffs: Query<(Entity, &mut Transform, &mut FootstepDustPuff)>,
+) {
+    let dt = time.delta_secs();
+    for (ent, mut tf, mut p) in &mut puffs {
+        p.age += dt;
+        if p.age >= p.lifetime {
+            commands.entity(ent).despawn();
+            continue;
+        }
+        tf.translation += p.vel * dt;
+        p.vel *= (1.0 - dt * 3.0).max(0.0);
+        let frac = 1.0 - (p.age / p.lifetime);
+        tf.scale = Vec3::splat((frac * 1.1).max(0.05));
     }
 }
 

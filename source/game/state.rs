@@ -4,7 +4,12 @@
 //! the exact same state transitions without rewriting game modes.
 
 use crate::sound::PcmClip;
-use bevy::{audio::Volume, prelude::*};
+use bevy::{
+    asset::RenderAssetUsages,
+    audio::Volume,
+    image::{CompressedImageFormats, ImageSampler, ImageType},
+    prelude::*,
+};
 use rodio::buffer::SamplesBuffer;
 use serde::Deserialize;
 use std::{collections::HashMap, fs, io, num::NonZero, path::PathBuf, process::Command};
@@ -18,13 +23,15 @@ pub const PUNCH_COOLDOWN: f32 = 0.52;
 pub const PUNCH_RANGE: f32 = 2.8;
 /// Horizontal speed threshold above which a player is caught moving during Red Light (`m/s`).
 pub const RLGL_MOVE_SPEED_THRESHOLD: f32 = 0.45;
+/// Camera angular speed threshold during Red Light (`deg/s`) — turning camera counts as movement in Crab Game!
+pub const RLGL_LOOK_SPEED_THRESHOLD_DEG: f32 = 24.0;
 /// Grace period right after Red Light triggers so human players can react (`s`).
 pub const RLGL_RED_GRACE_SECS: f32 = 0.42;
-/// Duration of the Giant Doll's 180-degree head turn (`StatueTurn` cue).
-pub const RLGL_TURN_SECS: f32 = 0.65;
+/// Duration of the Giant Doll's 180-degree turn (`StatueTurn` cue).
+pub const RLGL_TURN_SECS: f32 = 0.72;
 
 // ---------------------------------------------------------------------------
-// Imported Gameplay Manifest (`target/gameplay/gameplay.json`)
+// Imported Gameplay Manifest (`target/gameplay/gameplay.json`, version 2)
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize, Clone, Debug)]
@@ -33,51 +40,72 @@ pub struct AudioEntrySpec {
     pub sample_rate: u32,
     pub channels: u16,
     #[allow(dead_code)]
-    pub source: String,
-    #[allow(dead_code)]
-    pub unity_name: String,
+    pub duration: f32,
 }
 
 #[derive(Deserialize, Clone, Debug)]
-#[allow(dead_code)]
+pub struct StatueSubmeshSpec {
+    #[allow(dead_code)]
+    pub material_name: String,
+    pub color: [f32; 3],
+    pub texture: Option<String>,
+    pub byte_offset: usize,
+    pub vert_count: usize,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct StatuePartSpec {
+    #[allow(dead_code)]
+    pub name: String,
+    pub submeshes: Vec<StatueSubmeshSpec>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
 pub struct RlglArenaSpec {
     pub level_id: u32,
+    #[allow(dead_code)]
     pub name: String,
+    pub spawn_center: [f32; 3],
     pub statue_pos: [f32; 3],
     pub statue_scale: f32,
-    pub spawn_center: [f32; 3],
-    pub spawn_half_extents: [f32; 2],
-    pub safe_zone_min: [f32; 3],
-    pub safe_zone_max: [f32; 3],
     pub finish_z: f32,
-    pub round_seconds: f32,
     pub freeze_seconds: f32,
+    pub round_seconds: f32,
+    pub timer_boards: Vec<[f32; 3]>,
+    pub intro_description: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct WeaponSpec {
     pub id: String,
     pub name: String,
+    pub mesh_name: String,
+    pub icon: String,
     pub kind: String, // "melee" | "ranged"
-    pub mesh_hint: String,
     pub damage: f32,
     pub knockback: f32,
-    pub cooldown: f32,
     pub range: f32,
+    pub cooldown: f32,
     pub max_ammo: u32,
     pub reserve_ammo: u32,
     pub reload_time: f32,
-    pub viewmodel_offset: [f32; 3],
-    pub viewmodel_scale: f32,
     #[allow(dead_code)]
-    pub source: String,
+    pub use_sfx: String,
+    #[allow(dead_code)]
+    pub hit_sfx: String,
 }
 
 #[derive(Deserialize, Clone, Debug, Resource)]
 pub struct GameplayManifest {
+    pub version: u32,
     pub audio: HashMap<String, AudioEntrySpec>,
-    pub rlgl_arenas: HashMap<String, RlglArenaSpec>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub textures: HashMap<String, String>,
+    #[serde(default)]
+    pub statue_meshes: Vec<StatuePartSpec>,
     pub weapons: Vec<WeaponSpec>,
+    pub rlgl_arenas: Vec<RlglArenaSpec>,
 }
 
 impl GameplayManifest {
@@ -86,7 +114,7 @@ impl GameplayManifest {
     }
 
     pub fn rlgl_for_level(&self, level_id: u32) -> Option<&RlglArenaSpec> {
-        self.rlgl_arenas.get(&level_id.to_string())
+        self.rlgl_arenas.iter().find(|a| a.level_id == level_id)
     }
 }
 
@@ -110,15 +138,38 @@ impl GameplayAudio {
     }
 }
 
+/// Loaded Steam UI sprites, StatueFinal Face/Denim textures, and StatueFinal raw skinned mesh buffer.
+#[derive(Resource, Default)]
+pub struct GameplayVisualAssets {
+    pub jeff_icon: Option<Handle<Image>>,
+    pub hollow_circle: Option<Handle<Image>>,
+    pub solid_circle: Option<Handle<Image>>,
+    pub statue_face: Option<Handle<Image>>,
+    pub statue_denim: Option<Handle<Image>>,
+    pub weapon_icons: HashMap<String, Handle<Image>>,
+    pub statue_bin: Vec<u8>,
+}
+
 pub fn gameplay_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/gameplay")
 }
 
-/// Ensure `target/gameplay/gameplay.json` exists, invoking `importers/import_gameplay.py` if needed.
+/// Ensure `target/gameplay/gameplay.json` (version 2) exists, running `importers/import_gameplay.py` if needed.
 pub fn ensure_gameplay_imported() -> io::Result<GameplayManifest> {
     let dir = gameplay_dir();
     let json_path = dir.join("gameplay.json");
-    if !json_path.is_file() {
+    let mut needs_import = !json_path.is_file() || !dir.join("statue_meshes.bin").is_file();
+    if !needs_import {
+        if let Ok(text) = fs::read_to_string(&json_path) {
+            if let Ok(m) = serde_json::from_str::<GameplayManifest>(&text) {
+                if m.version >= 2 {
+                    return Ok(m);
+                }
+            }
+        }
+        needs_import = true;
+    }
+    if needs_import {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("importers/import_gameplay.py");
         let status = Command::new("uv")
             .args([
@@ -128,6 +179,8 @@ pub fn ensure_gameplay_imported() -> io::Result<GameplayManifest> {
                 "UnityPy",
                 "--with",
                 "numpy",
+                "--with",
+                "Pillow",
                 "python",
             ])
             .arg(&script)
@@ -153,22 +206,75 @@ pub fn load_gameplay_audio(
     for (key, spec) in &manifest.audio {
         let path = dir.join(&spec.file);
         if let Ok(raw) = fs::read(&path) {
+            // Format from import_gameplay.py v2: <II (channels:u32, sample_rate:u32) + f32 PCM samples
+            if raw.len() >= 12 {
+                let ch = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as u16;
+                let sr = u32::from_le_bytes(raw[4..8].try_into().unwrap());
+                let pcm_bytes = &raw[8..];
+                if pcm_bytes.len() % 4 == 0 && ch > 0 && sr > 0 {
+                    let samples: Vec<f32> = pcm_bytes
+                        .chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect();
+                    if let (Some(ch_nz), Some(sr_nz)) = (NonZero::new(ch), NonZero::new(sr)) {
+                        let buf = SamplesBuffer::new(ch_nz, sr_nz, samples);
+                        map.insert(key.clone(), clips.add(PcmClip(buf)));
+                        continue;
+                    }
+                }
+            }
+            // Fallback legacy raw i16 format
             if raw.len() >= 2 && raw.len() % 2 == 0 {
                 let samples: Vec<f32> = raw
                     .chunks_exact(2)
                     .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
                     .collect();
-                let (Some(ch), Some(sr)) =
+                if let (Some(ch), Some(sr)) =
                     (NonZero::new(spec.channels), NonZero::new(spec.sample_rate))
-                else {
-                    continue;
-                };
-                let buf = SamplesBuffer::new(ch, sr, samples);
-                map.insert(key.clone(), clips.add(PcmClip(buf)));
+                {
+                    let buf = SamplesBuffer::new(ch, sr, samples);
+                    map.insert(key.clone(), clips.add(PcmClip(buf)));
+                }
             }
         }
     }
     GameplayAudio { clips: map }
+}
+
+fn load_ui_png(rel: &str, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    let bytes = fs::read(gameplay_dir().join(rel)).ok()?;
+    let img = Image::from_buffer(
+        &bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::Default,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .ok()?;
+    Some(images.add(img))
+}
+
+pub fn load_gameplay_visuals(
+    manifest: &GameplayManifest,
+    images: &mut Assets<Image>,
+) -> GameplayVisualAssets {
+    let mut weapon_icons = HashMap::new();
+    for w in &manifest.weapons {
+        if let Some(h) = load_ui_png(&w.icon, images) {
+            weapon_icons.insert(w.id.clone(), h);
+        }
+    }
+    let statue_bin = fs::read(gameplay_dir().join("statue_meshes.bin")).unwrap_or_default();
+    GameplayVisualAssets {
+        jeff_icon: load_ui_png("ui/Jeff_icon.png", images),
+        hollow_circle: load_ui_png("ui/HollowCircle.png", images),
+        solid_circle: load_ui_png("ui/Circle.png", images),
+        statue_face: load_ui_png("ui/StatueFace.png", images),
+        statue_denim: load_ui_png("ui/StatueDenim.png", images),
+        weapon_icons,
+        statue_bin,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -179,11 +285,11 @@ pub fn load_gameplay_audio(
 pub enum MatchPhase {
     /// Free exploration / noclip sandbox (no active round).
     Inactive,
-    /// Pre-round freeze countdown at spawn (`5.0 s`).
+    /// Pre-round freeze countdown at spawn (`5.0 s`), displaying Steam's left-side `IntroUI`.
     Freeze { remaining: f32 },
     /// Active gameplay round (`120.0 s` for RLGL / `90.0 s` for Brawl).
     Playing { remaining: f32 },
-    /// Post-round banner hold before transitioning to Victory Screen or restarting.
+    /// Post-round hold before transitioning to Victory Screen or restarting.
     RoundOver {
         remaining: f32,
         winner_name: String,
@@ -200,16 +306,14 @@ pub enum LightPhase {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct RedLightState {
     pub light: LightPhase,
-    /// Visual head yaw in radians (`0.0` = facing tree away from runners, `PI` = facing runners).
-    pub doll_head_yaw: f32,
+    /// Doll facing yaw in radians (`0.0` = facing `-Z` tree away from players, `PI` = facing `+Z` players).
+    pub doll_yaw: f32,
     pub finish_z: f32,
     pub statue_pos: Vec3,
+    #[allow(dead_code)]
     pub statue_scale: f32,
-    pub safe_min: Vec3,
-    pub safe_max: Vec3,
     pub cycles: u32,
 }
 
@@ -217,18 +321,16 @@ impl RedLightState {
     pub fn from_arena(arena: &RlglArenaSpec) -> Self {
         Self {
             light: LightPhase::Green { remaining: 4.5 },
-            doll_head_yaw: 0.0,
+            doll_yaw: 0.0,
             finish_z: arena.finish_z,
             statue_pos: Vec3::from_array(arena.statue_pos),
             statue_scale: arena.statue_scale,
-            safe_min: Vec3::from_array(arena.safe_zone_min),
-            safe_max: Vec3::from_array(arena.safe_zone_max),
             cycles: 0,
         }
     }
 
     pub fn is_pos_safe(&self, pos: Vec3) -> bool {
-        pos.z <= self.finish_z && pos.x >= self.safe_min.x - 4.0 && pos.x <= self.safe_max.x + 4.0
+        pos.z <= self.finish_z
     }
 
     pub fn is_red_scanning(&self) -> bool {
@@ -274,10 +376,13 @@ pub struct MatchState {
     pub round_number: u32,
     pub map_id: u32,
     pub map_name: String,
+    pub mode_title: String,
+    pub mode_description: String,
     /// When set before entering `AppMode::Map`, auto-starts a playable match immediately.
     pub pending_auto_start: bool,
     /// True during automated `--rlgl-preview` capture (starts mid-round with bots running).
     pub preview_capture: bool,
+    pub intro_dismissed: bool,
     pub alert: Option<HudAlert>,
     pub chat_log: Vec<ChatEntry>,
     pub alive_count: u32,
@@ -294,8 +399,11 @@ impl Default for MatchState {
             round_number: 0,
             map_id: 4,
             map_name: "Plains".into(),
+            mode_title: "Red Light Green Light".into(),
+            mode_description: String::new(),
             pending_auto_start: false,
             preview_capture: false,
+            intro_dismissed: false,
             alert: None,
             chat_log: Vec::new(),
             alive_count: 1,
@@ -332,7 +440,7 @@ impl MatchState {
             color,
             age: 0.0,
         });
-        if self.chat_log.len() > 8 {
+        if self.chat_log.len() > 7 {
             self.chat_log.remove(0);
         }
     }
@@ -343,6 +451,13 @@ impl MatchState {
             | MatchPhase::Playing { remaining }
             | MatchPhase::RoundOver { remaining, .. } => remaining.max(0.0),
             MatchPhase::Inactive => 0.0,
+        }
+    }
+
+    pub fn freeze_remaining(&self) -> f32 {
+        match self.phase {
+            MatchPhase::Freeze { remaining } => remaining.max(0.0),
+            _ => 0.0,
         }
     }
 }
@@ -361,6 +476,8 @@ pub struct PlayerVitals {
     pub hitmarker_flash: f32,
     pub eliminated_reason: Option<String>,
     pub kills: u32,
+    pub last_look_yaw: f32,
+    pub last_look_pitch: f32,
 }
 
 impl Default for PlayerVitals {
@@ -374,6 +491,8 @@ impl Default for PlayerVitals {
             hitmarker_flash: 0.0,
             eliminated_reason: None,
             kills: 0,
+            last_look_yaw: 0.0,
+            last_look_pitch: 0.0,
         }
     }
 }
@@ -408,6 +527,7 @@ impl PlayerVitals {
 #[derive(Clone, Debug)]
 pub struct ItemSlot {
     pub weapon_id: String,
+    #[allow(dead_code)]
     pub name: String,
     pub ammo: u32,
     pub reserve: u32,
@@ -554,7 +674,7 @@ pub fn step_red_light_cycle(
 ) -> Option<RlglTransition> {
     match &mut rl.light {
         LightPhase::Green { remaining } => {
-            rl.doll_head_yaw = 0.0;
+            rl.doll_yaw = 0.0;
             *remaining -= dt;
             if *remaining <= 0.0 {
                 rl.light = LightPhase::TurningToRed { progress: 0.0 };
@@ -564,9 +684,9 @@ pub fn step_red_light_cycle(
         LightPhase::TurningToRed { progress } => {
             *progress += dt / RLGL_TURN_SECS;
             let t = progress.clamp(0.0, 1.0);
-            rl.doll_head_yaw = std::f32::consts::PI * (t * t * (3.0 - 2.0 * t));
+            rl.doll_yaw = std::f32::consts::PI * (t * t * (3.0 - 2.0 * t));
             if *progress >= 1.0 {
-                rl.doll_head_yaw = std::f32::consts::PI;
+                rl.doll_yaw = std::f32::consts::PI;
                 rl.light = LightPhase::Red {
                     remaining: next_red_secs.clamp(1.8, 4.2),
                     grace: RLGL_RED_GRACE_SECS,
@@ -575,7 +695,7 @@ pub fn step_red_light_cycle(
             }
         }
         LightPhase::Red { remaining, grace } => {
-            rl.doll_head_yaw = std::f32::consts::PI;
+            rl.doll_yaw = std::f32::consts::PI;
             *grace = (*grace - dt).max(0.0);
             *remaining -= dt;
             if *remaining <= 0.0 {
@@ -586,9 +706,9 @@ pub fn step_red_light_cycle(
         LightPhase::TurningToGreen { progress } => {
             *progress += dt / (RLGL_TURN_SECS * 0.85);
             let t = progress.clamp(0.0, 1.0);
-            rl.doll_head_yaw = std::f32::consts::PI * (1.0 - (t * t * (3.0 - 2.0 * t)));
+            rl.doll_yaw = std::f32::consts::PI * (1.0 - (t * t * (3.0 - 2.0 * t)));
             if *progress >= 1.0 {
-                rl.doll_head_yaw = 0.0;
+                rl.doll_yaw = 0.0;
                 rl.cycles += 1;
                 rl.light = LightPhase::Green {
                     remaining: next_green_secs.clamp(2.4, 5.8),
@@ -600,9 +720,17 @@ pub fn step_red_light_cycle(
     None
 }
 
-/// Returns true if a non-safe runner violated Red Light movement rules.
-pub fn is_red_light_violation(rl: &RedLightState, horiz_speed: f32, pos: Vec3) -> bool {
-    rl.is_red_scanning() && !rl.is_pos_safe(pos) && horiz_speed > RLGL_MOVE_SPEED_THRESHOLD
+/// Returns true if a non-safe runner violated Red Light movement (or camera rotation) rules.
+pub fn is_red_light_violation(
+    rl: &RedLightState,
+    horiz_speed: f32,
+    look_speed_deg: f32,
+    pos: Vec3,
+) -> bool {
+    rl.is_red_scanning()
+        && !rl.is_pos_safe(pos)
+        && (horiz_speed > RLGL_MOVE_SPEED_THRESHOLD
+            || look_speed_deg > RLGL_LOOK_SPEED_THRESHOLD_DEG)
 }
 
 /// Request message to start or restart a playable match on the currently loaded map.
@@ -619,15 +747,14 @@ mod tests {
         RlglArenaSpec {
             level_id: 4,
             name: "Plains".into(),
-            statue_pos: [-2.9, 30.25, -134.5],
-            statue_scale: 5.2,
-            spawn_center: [-2.5, 14.5, 60.75],
-            spawn_half_extents: [22.0, 6.0],
-            safe_zone_min: [-64.0, 1.0, -169.0],
-            safe_zone_max: [53.0, 46.0, -132.0],
+            spawn_center: [0.0, 18.0, 52.0],
+            statue_pos: [-2.651, 30.25, -133.992],
+            statue_scale: 2.9325,
             finish_z: -132.0,
-            round_seconds: 120.0,
             freeze_seconds: 5.0,
+            round_seconds: 120.0,
+            timer_boards: vec![[-29.0, 46.0, -150.7], [20.0, 46.0, -150.7]],
+            intro_description: "Test".into(),
         }
     }
 
@@ -641,7 +768,6 @@ mod tests {
         assert!(v.apply_damage(70.0, "Doll Sniper"));
         assert!(!v.alive && v.hp == 0.0);
         assert_eq!(v.eliminated_reason.as_deref(), Some("Doll Sniper"));
-        // Subsequent damage on dead player is ignored
         assert!(!v.apply_damage(50.0, "Extra"));
     }
 
@@ -649,26 +775,43 @@ mod tests {
     fn red_light_cycle_and_violation_rules() {
         let mut rl = RedLightState::from_arena(&sample_arena());
         assert!(!rl.is_red_scanning());
-        // Advance past initial 4.5s green phase -> TurnToRed
         assert_eq!(
             step_red_light_cycle(&mut rl, 4.6, 4.0, 2.5),
             Some(RlglTransition::TurnToRed)
         );
-        // Complete 0.65s head turn -> RedActive (still in grace window)
         assert_eq!(
-            step_red_light_cycle(&mut rl, 0.7, 4.0, 2.5),
+            step_red_light_cycle(&mut rl, 0.8, 4.0, 2.5),
             Some(RlglTransition::RedActive)
         );
         assert!(!rl.is_red_scanning());
-        // After grace window expires -> scanning active!
         step_red_light_cycle(&mut rl, RLGL_RED_GRACE_SECS + 0.05, 4.0, 2.5);
         assert!(rl.is_red_scanning());
-        assert!(is_red_light_violation(&rl, 3.2, Vec3::new(0.0, 15.0, 0.0)));
-        assert!(!is_red_light_violation(&rl, 0.1, Vec3::new(0.0, 15.0, 0.0)));
-        // Safe behind finish line (-135 <= -132) is never eliminated
+        // Position movement violation
+        assert!(is_red_light_violation(
+            &rl,
+            3.2,
+            0.0,
+            Vec3::new(0.0, 15.0, 0.0)
+        ));
+        // Camera turn violation (1:1 Crab Game rule)
+        assert!(is_red_light_violation(
+            &rl,
+            0.0,
+            45.0,
+            Vec3::new(0.0, 15.0, 0.0)
+        ));
+        // Still player survives
+        assert!(!is_red_light_violation(
+            &rl,
+            0.1,
+            2.0,
+            Vec3::new(0.0, 15.0, 0.0)
+        ));
+        // Safe behind finish line (-135 <= -132) survives even while moving
         assert!(!is_red_light_violation(
             &rl,
             8.0,
+            90.0,
             Vec3::new(0.0, 30.0, -135.0)
         ));
     }
@@ -678,23 +821,26 @@ mod tests {
         let pistol = WeaponSpec {
             id: "pistol".into(),
             name: "Pistol".into(),
+            mesh_name: "Pistol_02_Cube".into(),
+            icon: "ui/Pistol_Icon.png".into(),
             kind: "ranged".into(),
-            mesh_hint: "Pistol".into(),
-            damage: 28.0,
-            knockback: 12.0,
-            cooldown: 0.28,
-            range: 140.0,
+            damage: 15.0,
+            knockback: 5.5,
+            range: 120.0,
+            cooldown: 0.24,
             max_ammo: 12,
             reserve_ammo: 24,
             reload_time: 1.0,
-            viewmodel_offset: [0.0; 3],
-            viewmodel_scale: 0.5,
-            source: "test".into(),
+            use_sfx: "pistol_shot".into(),
+            hit_sfx: "bullet_hit".into(),
         };
         let manifest = GameplayManifest {
+            version: 2,
             audio: HashMap::new(),
-            rlgl_arenas: HashMap::new(),
+            textures: HashMap::new(),
+            statue_meshes: Vec::new(),
             weapons: vec![pistol.clone()],
+            rlgl_arenas: Vec::new(),
         };
         let mut inv = InventoryState::default();
         assert_eq!(inv.pickup(&pistol), Some(0));

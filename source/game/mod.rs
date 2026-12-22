@@ -1,9 +1,9 @@
 //! Core playable gameplay loop (`source/game/`):
-//! - `state`     - Authoritative match/round state machine, vitals, 4-slot inventory, RLGL rules
-//! - `bots`      - 11 GPU-skinned animated Crab Game bots with terrain grounding & AI
-//! - `red_light` - 1:1 Red Light Green Light (Giant Doll, Green/Red cycles, sniper eliminations, SafeZone)
-//! - `combat`    - First-person hands/weapon viewmodel, punching/shoving, pickups, fall damage, spectator
-//! - `hud`       - 1:1 `GameUI` HUD (timer, alive/safe, HP/Ammo rings, 4-slot hotbar, crosshair, chat)
+//! - `state`     - Authoritative match/round state machine, vitals, 4-slot inventory, RLGL rules, Steam assets
+//! - `bots`      - 11 GPU-skinned animated Crab Game bots in 1:1 blue tracksuits facing forward (`-Z`)
+//! - `red_light` - 1:1 Red Light Green Light (real `StatueFinal` overalls doll, 3D wall `RoundTimer` boards, sniper + LOS)
+//! - `combat`    - First-person weapon viewmodels, punching/shoving, pickups, fall damage, spectator camera
+//! - `hud`       - 1:1 `GameUI` HUD (top-center hotbar + real Steam icons, top-right `Jeff_icon`, bottom-right `HollowCircle` HP, left `IntroUI`)
 
 pub mod bots;
 pub mod combat;
@@ -11,23 +11,19 @@ pub mod hud;
 pub mod red_light;
 pub mod state;
 
-use crate::{
-    AppMode,
-    map::explorer::ActiveMap,
-    sound::PcmClip,
-    world::models::{ModelsAssets, tick_humanoid_animations},
-};
+use crate::{AppMode, map::explorer::ActiveMap, sound::PcmClip, world::models::ModelsAssets};
 use avian3d::prelude::*;
 use bevy::{
+    ecs::system::SystemParam,
     mesh::skinning::SkinnedMeshInverseBindposes,
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
 use fps_controller::player::controller::{FpsController, FpsInput, FpsLook, reset_player};
 use state::{
-    ActiveModeRules, GameplayAudio, GameplayManifest, InventoryState, MatchPhase, MatchState,
-    PlayerVitals, RedLightState, SpectatorState, StartMatchRequest, ensure_gameplay_imported,
-    load_gameplay_audio,
+    ActiveModeRules, GameplayAudio, GameplayManifest, GameplayVisualAssets, InventoryState,
+    MatchPhase, MatchState, PlayerVitals, RedLightState, SpectatorState, StartMatchRequest,
+    ensure_gameplay_imported, load_gameplay_audio, load_gameplay_visuals,
 };
 use std::io;
 
@@ -49,6 +45,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
 
     app.insert_resource(manifest)
         .init_resource::<GameplayAudio>()
+        .init_resource::<GameplayVisualAssets>()
         .insert_resource(MatchState {
             pending_auto_start: auto_play,
             preview_capture: preview,
@@ -58,16 +55,18 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .init_resource::<InventoryState>()
         .init_resource::<SpectatorState>()
         .add_message::<StartMatchRequest>()
-        .add_systems(Startup, init_gameplay_audio)
+        .add_systems(Startup, init_gameplay_assets)
         .add_systems(OnExit(AppMode::Map), cleanup_match_on_exit)
         .add_systems(
             Update,
             (
                 handle_match_hotkeys_and_autostart,
                 handle_start_match_requests,
-                red_light::finalize_giant_doll,
                 red_light::tick_match_loop,
+                red_light::animate_giant_doll,
+                red_light::update_wall_scoreboards,
                 bots::tick_match_bots,
+                bots::tick_footstep_dust,
                 bots::tick_tracer_beams,
             )
                 .run_if(in_state(AppMode::Map)),
@@ -87,23 +86,19 @@ pub fn install(app: &mut App) -> io::Result<()> {
                 tick_rlgl_preview_capture,
             )
                 .run_if(in_state(AppMode::Map)),
-        )
-        // Ensure Giant Doll head turn runs AFTER `tick_humanoid_animations` overrides bone poses
-        .add_systems(
-            Update,
-            red_light::animate_giant_doll_head
-                .after(tick_humanoid_animations)
-                .run_if(in_state(AppMode::Map)),
         );
     Ok(())
 }
 
-fn init_gameplay_audio(
+fn init_gameplay_assets(
     manifest: Res<GameplayManifest>,
     mut clips: ResMut<Assets<PcmClip>>,
+    mut images: ResMut<Assets<Image>>,
     mut audio: ResMut<GameplayAudio>,
+    mut visuals: ResMut<GameplayVisualAssets>,
 ) {
     *audio = load_gameplay_audio(&manifest, &mut clips);
+    *visuals = load_gameplay_visuals(&manifest, &mut images);
 }
 
 fn cleanup_match_on_exit(
@@ -135,7 +130,6 @@ fn handle_match_hotkeys_and_autostart(
     mut start_req: MessageWriter<StartMatchRequest>,
     player_q: Query<Entity, With<FpsController>>,
 ) {
-    // Wait until the map player has been spawned by `map::explorer`
     if player_q.is_empty() || active_map.reload {
         return;
     }
@@ -155,6 +149,15 @@ fn handle_match_hotkeys_and_autostart(
     }
 }
 
+#[derive(SystemParam)]
+struct MatchSpawnAssets<'w> {
+    models: ResMut<'w, ModelsAssets>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    mats: ResMut<'w, Assets<StandardMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
+    inv_binds: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+}
+
 /// Cleanly teardown any prior match entities and spawn a fresh playable round on the active map.
 #[allow(clippy::too_many_arguments)]
 fn handle_start_match_requests(
@@ -162,12 +165,9 @@ fn handle_start_match_requests(
     mut commands: Commands,
     active_map: Res<ActiveMap>,
     manifest: Res<GameplayManifest>,
+    visuals: Res<GameplayVisualAssets>,
     spatial: SpatialQuery,
-    mut models: ResMut<ModelsAssets>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut inv_binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut assets: MatchSpawnAssets,
     mut match_state: ResMut<MatchState>,
     mut vitals: ResMut<PlayerVitals>,
     mut inv: ResMut<InventoryState>,
@@ -186,7 +186,6 @@ fn handle_start_match_requests(
         return;
     };
 
-    // Despawn previous match entities (bots, doll, pickups, HUD)
     for ent in &existing {
         commands.entity(ent).despawn();
     }
@@ -202,11 +201,9 @@ fn handle_start_match_requests(
         .map(|a| Vec3::from_array(a.spawn_center))
         .unwrap_or(active_map.spawn);
 
-    // Position the local player cleanly at spawn facing downfield (-Z on Plains/Desert)
     if let Ok((p_ent, mut ptf, mut pvel, mut pctrl, mut pinp, mut plook)) = player_q.single_mut() {
         let px = spawn_center.x;
         let pz = if match_state.preview_capture && is_rlgl {
-            // Stand just past the back wall shadow so the full Plains grass + running bots + Giant Doll shine!
             spawn_center.z - 18.0
         } else {
             spawn_center.z
@@ -218,80 +215,78 @@ fn handle_start_match_requests(
         reset_player(&mut pvel, &mut pctrl);
         pctrl.noclip = false;
         pinp.frozen = !req.immediate_play;
-        plook.yaw = 0.0; // Facing -Z (straight down the Red Light Green Light field toward the Giant Doll!)
+        plook.yaw = 0.0; // Facing -Z straight downfield toward the Giant Doll!
         plook.pitch = -3.0;
+        vitals.last_look_yaw = plook.yaw;
+        vitals.last_look_pitch = plook.pitch;
     }
 
-    // Spawn Giant Doll if on Plains (level4) or Desert (level3)
+    // Spawn real 1:1 StatueFinal overalls doll + live 3D wall RoundTimer scoreboards!
     if let Some(arena) = &rlgl_arena {
         red_light::spawn_giant_doll(
             &mut commands,
-            &mut models,
-            &mut meshes,
-            &mut mats,
-            &mut images,
-            &mut inv_binds,
+            &manifest,
+            &visuals,
+            &mut assets.models,
+            &mut assets.meshes,
+            &mut assets.mats,
+            &mut assets.images,
+            &mut assets.inv_binds,
             &spatial,
+            arena,
+        );
+        red_light::spawn_wall_scoreboards(
+            &mut commands,
+            &mut assets.meshes,
+            &mut assets.mats,
+            &mut assets.images,
             arena,
         );
     }
 
-    // Spawn 11 animated GPU-skinned Crab Game bots
     let bot_count = bots::spawn_match_bots(
         &mut commands,
-        &mut models,
-        &mut meshes,
-        &mut mats,
-        &mut images,
-        &mut inv_binds,
+        &mut assets.models,
+        &mut assets.meshes,
+        &mut assets.mats,
+        &mut assets.images,
+        &mut assets.inv_binds,
         &spatial,
         spawn_center,
         is_rlgl,
         match_state.preview_capture,
     );
 
-    // Spawn interactive world weapon pickups (`Stick`, `Bat`, `Knife`, `Pistol`)
+    // Spawn world weapon pickups only on Arena Brawl maps (RLGL is 1:1 empty-handed!)
     combat::spawn_arena_pickups(
         &mut commands,
         &manifest,
-        &mut models,
-        &mut meshes,
-        &mut mats,
-        &mut images,
+        &mut assets.models,
+        &mut assets.meshes,
+        &mut assets.mats,
+        &mut assets.images,
         &spatial,
         spawn_center,
         is_rlgl,
     );
 
-    // Give the local player a Bat in slot 2 during `--rlgl-preview` so the 4-slot hotbar & viewmodel show off
-    if match_state.preview_capture {
-        if let Some(bat) = manifest.weapon_by_id("bat") {
-            inv.pickup(bat);
-        }
-        if let Some(pistol) = manifest.weapon_by_id("pistol") {
-            inv.slots[1] = Some(state::ItemSlot {
-                weapon_id: pistol.id.clone(),
-                name: pistol.name.clone(),
-                ammo: pistol.max_ammo,
-                reserve: pistol.reserve_ammo,
-            });
-        }
-        inv.selected = 0;
-    }
-
-    // Spawn 1:1 `GameUI` HUD
-    hud::spawn_game_hud(&mut commands);
+    // Spawn 1:1 `GameUI` HUD using Steam's exact sprites (`Jeff_icon`, `HollowCircle`, weapon icons)
+    hud::spawn_game_hud(&mut commands, &visuals);
 
     match_state.round_number += 1;
     match_state.map_id = active_map.id;
     match_state.map_name = active_map.name.clone();
     match_state.transitioned_to_win = false;
+    match_state.intro_dismissed = req.immediate_play;
+    match_state.alert = None;
     match_state.total_count = bot_count + 1;
     match_state.alive_count = bot_count + 1;
     match_state.safe_count = 0;
     match_state.chat_log.clear();
 
     if let Some(arena) = rlgl_arena {
+        match_state.mode_title = "Red Light Green Light".into();
+        match_state.mode_description = arena.intro_description.clone();
         match_state.rules = ActiveModeRules::RedLightGreenLight(RedLightState::from_arena(&arena));
         match_state.phase = if req.immediate_play {
             MatchPhase::Playing {
@@ -302,37 +297,17 @@ fn handle_start_match_requests(
                 remaining: arena.freeze_seconds,
             }
         };
-        match_state.push_chat(
-            format!(
-                "Red Light, Green Light on {} - {} players!",
-                arena.name,
-                bot_count + 1
-            ),
-            [0.36, 0.96, 0.56],
-        );
-        if req.immediate_play {
-            match_state.push_alert(
-                "GREEN LIGHT!",
-                "Run to the finish line behind the Giant Doll",
-                [0.24, 0.96, 0.44],
-                4.0,
-            );
-        }
     } else {
+        match_state.mode_title = "Arena Brawl".into();
+        match_state.mode_description =
+            "Pick up weapons around the arena [E], shove players with LMB, and be the last one standing!"
+                .into();
         match_state.rules = ActiveModeRules::Brawl;
         match_state.phase = if req.immediate_play {
             MatchPhase::Playing { remaining: 90.0 }
         } else {
             MatchPhase::Freeze { remaining: 4.0 }
         };
-        match_state.push_chat(
-            format!(
-                "Arena Brawl on {} - {} players!",
-                active_map.name,
-                bot_count + 1
-            ),
-            [0.36, 0.84, 1.0],
-        );
     }
 }
 
@@ -354,7 +329,7 @@ fn tick_rlgl_preview_capture(
         .nth(1)
         .unwrap_or_else(|| "target/rlgl-preview.png".into());
     match *stage {
-        0 if *timer >= 2.6 => {
+        0 if *timer >= 1.8 => {
             let _ = std::fs::remove_file(&out);
             commands
                 .spawn(Screenshot::primary_window())

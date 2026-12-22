@@ -1,15 +1,16 @@
-//! 1:1 Crab Game in-game HUD (`GameUI` from `level4`):
-//! - Top-Right `PlayersLeft` (`Timer`, `Alive`, `Safe`, and Red/Green Light indicator)
-//! - Bottom-Right `Status` (`85x85` circular HP gauge + `85x85` Ammo gauge)
-//! - Bottom-Center `InventoryRow` (4 `110x110` hotbar slots `1..4` + pickup prompt)
-//! - Center `Crosshair` (4 `4x10` ticks + hitmarker flash + `45x6` reload progress bar)
-//! - Top-Center `Alerts` banner, Bottom-Left `ChatBox` (`450x230`), `DamageVignette`, & Spectator bar
+//! 1:1 Crab Game in-game HUD (`GameUI` extracted from `level4` & verified against real Steam `ref_08.jpg`):
+//! - Top-Center `InventoryRow` (4 x `104x104` slots `1..4` with real Steam weapon icons; selected slot `rgba(0,0,0,0.48)`)
+//! - Top-Right `PlayersLeft` (minimal white `Timer` + Steam `Jeff_icon.png` with alive count underneath)
+//! - Bottom-Right `Status` (`85x85` `HollowCircle.png` neon-green HP ring with centered `100` + `85x85` Ammo ring)
+//! - Center `Crosshair` (4 x `4x10` white ticks, 6px gap + `45x6` reload bar)
+//! - Left-Side `IntroUI` card during Freeze countdown (map name, mode, cyan divider, rules, blue Continue button)
+//! - Auto-fading Bottom-Left `ChatBox` (`450x210`), `DamageVignette`, subtle round-end alerts, and Spectator bar
 
 use crate::game::{
     bots::GameMatchEntity,
     state::{
-        ActiveModeRules, GameplayManifest, InventoryState, MatchPhase, MatchState, PlayerVitals,
-        SpectatorState,
+        GameplayManifest, GameplayVisualAssets, InventoryState, MatchPhase, MatchState,
+        PlayerVitals, SpectatorState,
     },
 };
 use bevy::{picking::Pickable, prelude::*};
@@ -27,31 +28,28 @@ pub struct HudTimerText;
 pub struct HudAliveText;
 
 #[derive(Component)]
-pub struct HudSafeText;
-
-#[derive(Component)]
-pub struct HudLightBadge;
-
-#[derive(Component)]
-pub struct HudLightBadgeText;
-
-#[derive(Component)]
 pub struct HudHpText;
 
 #[derive(Component)]
-pub struct HudHpRing;
+pub struct HudHpRingImg;
 
 #[derive(Component)]
 pub struct HudAmmoBox;
 
 #[derive(Component)]
-pub struct HudAmmoText;
+pub struct HudAmmoMagText;
+
+#[derive(Component)]
+pub struct HudAmmoReserveText;
 
 #[derive(Component)]
 pub struct HudHotbarSlot(pub usize);
 
 #[derive(Component)]
-pub struct HudHotbarLabel(pub usize);
+pub struct HudHotbarIcon(pub usize);
+
+#[derive(Component)]
+pub struct HudHotbarNum(pub usize);
 
 #[derive(Component)]
 pub struct HudPickupPrompt;
@@ -69,6 +67,18 @@ pub struct HudReloadBg;
 pub struct HudReloadFill;
 
 #[derive(Component)]
+pub struct HudIntroCard;
+
+#[derive(Component)]
+pub struct HudIntroMapTitle;
+
+#[derive(Component)]
+pub struct HudIntroModeSub;
+
+#[derive(Component)]
+pub struct HudIntroDesc;
+
+#[derive(Component)]
 pub struct HudAlertBox;
 
 #[derive(Component)]
@@ -76,6 +86,9 @@ pub struct HudAlertTitle;
 
 #[derive(Component)]
 pub struct HudAlertSub;
+
+#[derive(Component)]
+pub struct HudChatBox;
 
 #[derive(Component)]
 pub struct HudChatText;
@@ -86,7 +99,11 @@ pub struct HudSpectatorBar;
 #[derive(Component)]
 pub struct HudSpectatorText;
 
-pub fn spawn_game_hud(commands: &mut Commands) {
+pub fn spawn_game_hud(commands: &mut Commands, visuals: &GameplayVisualAssets) {
+    let jeff_h = visuals.jeff_icon.clone();
+    let hollow_h = visuals.hollow_circle.clone();
+    let solid_h = visuals.solid_circle.clone();
+
     commands
         .spawn((
             GameMatchEntity,
@@ -116,7 +133,7 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                 BorderColor::all(Color::srgba(0.95, 0.08, 0.08, 0.0)),
             ));
 
-            // 2. Center 4-tick Crosshair (4x10 ticks, 6px gap) + 45x6 ReloadProgress bar
+            // 2. Center 4-tick Crosshair (4x10 ticks, 6px gap) + 45x6 ReloadProgress bar (`GameUI/Crosshair`)
             root.spawn((
                 Pickable::IGNORE,
                 Node {
@@ -129,7 +146,6 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                 },
             ))
             .with_children(|ch| {
-                // Top, Bot, Left, Right ticks
                 for (l, t, w, h) in [
                     (-2.0, -16.0, 4.0, 10.0),
                     (-2.0, 6.0, 4.0, 10.0),
@@ -147,19 +163,18 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                             height: px(h),
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.92)),
+                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.95)),
                     ));
                 }
-                // ReloadProgress bar (-24px below center -> +24px in top-down UI)
                 ch.spawn((
                     HudReloadBg,
                     Pickable::IGNORE,
                     Visibility::Hidden,
                     Node {
                         position_type: PositionType::Absolute,
-                        left: px(-24.0),
+                        left: px(-23.0),
                         top: px(24.0),
-                        width: px(48.0),
+                        width: px(46.0),
                         height: px(6.0),
                         ..default()
                     },
@@ -174,94 +189,212 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                             height: percent(100),
                             ..default()
                         },
-                        BackgroundColor(Color::srgb(0.28, 0.85, 1.0)),
+                        BackgroundColor(Color::WHITE),
                     ));
                 });
             });
 
-            // 3. Top-Right `PlayersLeft` + Timer + Red/Green Light Pill
+            // 3. Top-Center 4-slot `InventoryRow` (`a=(0.50,1.00) pos=(0,-20) sz=(550,120)` matching `ref_08.jpg`!)
             root.spawn((
                 Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
-                    right: px(20.0),
-                    top: px(18.0),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::FlexEnd,
-                    row_gap: px(8.0),
+                    left: percent(50),
+                    top: px(16.0),
+                    width: px(452.0),
+                    margin: UiRect::left(px(-226.0)),
+                    flex_direction: FlexDirection::Row,
+                    justify_content: JustifyContent::Center,
+                    column_gap: px(8.0),
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                for idx in 0..4usize {
+                    row.spawn((
+                        HudHotbarSlot(idx),
+                        Pickable::IGNORE,
+                        Node {
+                            width: px(104.0),
+                            height: px(104.0),
+                            position_type: PositionType::Relative,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+                    ))
+                    .with_children(|slot| {
+                        // Top-right slot number (`1..4`, matching `GameUI/Inventory (1)/InventoryRow/InventoryItemUI/Nr`)
+                        slot.spawn((
+                            HudHotbarNum(idx),
+                            Pickable::IGNORE,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: px(8.0),
+                                top: px(5.0),
+                                ..default()
+                            },
+                            Text::new(format!("{}", idx + 1)),
+                            TextFont::from_font_size(18.0),
+                            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.72)),
+                        ));
+                        // Real Steam weapon icon (`Bat_Icon.png`, `StickIcon.png`, `Knife_Icon.png`, `Pistol_Icon.png`)
+                        slot.spawn((
+                            HudHotbarIcon(idx),
+                            Pickable::IGNORE,
+                            Visibility::Hidden,
+                            Node {
+                                width: px(82.0),
+                                height: px(82.0),
+                                ..default()
+                            },
+                            ImageNode::default(),
+                        ));
+                    });
+                }
+            });
+
+            // 4. Top-Right minimal `PlayersLeft` (`Timer` + `Jeff_icon.png` + alive count, matching `ref_08.jpg`!)
+            root.spawn((
+                Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(22.0),
+                    top: px(14.0),
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: px(14.0),
                     ..default()
                 },
             ))
             .with_children(|tr| {
-                // PlayersLeft row (Timer + Alive + Safe)
+                tr.spawn((
+                    HudTimerText,
+                    Pickable::IGNORE,
+                    Text::new("02:00"),
+                    TextFont::from_font_size(28.0),
+                    TextColor(Color::WHITE),
+                ));
+
+                // `PlayersLeft/Good`: Steam `Jeff_icon.png` (`50x50`) with alive count centered right at its bottom!
                 tr.spawn((
                     Pickable::IGNORE,
                     Node {
-                        flex_direction: FlexDirection::Row,
-                        column_gap: px(10.0),
-                        padding: UiRect::axes(px(14.0), px(10.0)),
+                        width: px(52.0),
+                        height: px(56.0),
+                        position_type: PositionType::Relative,
                         align_items: AlignItems::Center,
-                        border_radius: BorderRadius::all(px(10.0)),
+                        justify_content: JustifyContent::FlexStart,
+                        flex_direction: FlexDirection::Column,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.06, 0.08, 0.12, 0.78)),
                 ))
-                .with_children(|row| {
-                    row.spawn((
-                        HudTimerText,
-                        Pickable::IGNORE,
-                        Text::new("02:00"),
-                        TextFont::from_font_size(28.0),
-                        TextColor(Color::WHITE),
-                    ));
-                    row.spawn((
-                        Pickable::IGNORE,
-                        Node {
-                            width: px(2.0),
-                            height: px(28.0),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.2)),
-                    ));
-                    row.spawn((
+                .with_children(|good| {
+                    if let Some(h) = jeff_h.clone() {
+                        good.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                width: px(46.0),
+                                height: px(46.0),
+                                ..default()
+                            },
+                            ImageNode::new(h),
+                        ));
+                    }
+                    good.spawn((
                         HudAliveText,
                         Pickable::IGNORE,
-                        Text::new("ALIVE 12"),
-                        TextFont::from_font_size(20.0),
-                        TextColor(Color::srgb(0.32, 0.96, 0.50)),
-                    ));
-                    row.spawn((
-                        HudSafeText,
-                        Pickable::IGNORE,
-                        Text::new("SAFE 0"),
-                        TextFont::from_font_size(20.0),
-                        TextColor(Color::srgb(0.32, 0.86, 1.0)),
-                    ));
-                });
-
-                // Red Light / Green Light Status Pill
-                tr.spawn((
-                    HudLightBadge,
-                    Pickable::IGNORE,
-                    Node {
-                        padding: UiRect::axes(px(16.0), px(7.0)),
-                        border_radius: BorderRadius::all(px(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.10, 0.70, 0.25, 0.90)),
-                ))
-                .with_children(|badge| {
-                    badge.spawn((
-                        HudLightBadgeText,
-                        Pickable::IGNORE,
-                        Text::new("GREEN LIGHT"),
-                        TextFont::from_font_size(20.0),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            bottom: px(-2.0),
+                            ..default()
+                        },
+                        Text::new("12"),
+                        TextFont::from_font_size(22.0),
                         TextColor(Color::WHITE),
                     ));
                 });
             });
 
-            // 4. Top-Center `Alerts` Banner
+            // 5. Left-Side `IntroUI` card (shown during Freeze countdown, matching `ref_08.jpg` 1:1!)
+            root.spawn((
+                HudIntroCard,
+                Pickable::IGNORE,
+                Visibility::Hidden,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(48.0),
+                    top: px(56.0),
+                    width: px(420.0),
+                    min_height: px(440.0),
+                    padding: UiRect::axes(px(34.0), px(38.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(12.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.54)),
+            ))
+            .with_children(|card| {
+                card.spawn((
+                    HudIntroMapTitle,
+                    Pickable::IGNORE,
+                    Text::new("Plains"),
+                    TextFont::from_font_size(34.0),
+                    TextColor(Color::WHITE),
+                ));
+                card.spawn((
+                    HudIntroModeSub,
+                    Pickable::IGNORE,
+                    Text::new("Red Light Green Light"),
+                    TextFont::from_font_size(20.0),
+                    TextColor(Color::srgba(0.92, 0.94, 0.98, 0.90)),
+                ));
+                // Iconic cyan-blue divider line (`GameUI/IntroUI/IntroUI/Meta/Overlay/Line`)
+                card.spawn((
+                    Pickable::IGNORE,
+                    Node {
+                        width: percent(100),
+                        height: px(3.0),
+                        margin: UiRect::vertical(px(4.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.22, 0.72, 1.0)),
+                ));
+                card.spawn((
+                    HudIntroDesc,
+                    Pickable::IGNORE,
+                    Node {
+                        margin: UiRect::top(px(6.0)),
+                        ..default()
+                    },
+                    Text::new(""),
+                    TextFont::from_font_size(18.0),
+                    TextColor(Color::srgb(0.95, 0.96, 0.98)),
+                ));
+                // Blue `Continue` visual badge at bottom (`UiButtonKids`)
+                card.spawn((
+                    Pickable::IGNORE,
+                    Node {
+                        margin: UiRect::top(px(28.0)),
+                        align_self: AlignSelf::Center,
+                        padding: UiRect::axes(px(24.0), px(8.0)),
+                        border_radius: BorderRadius::all(px(3.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.14, 0.44, 0.95)),
+                ))
+                .with_children(|btn| {
+                    btn.spawn((
+                        Pickable::IGNORE,
+                        Text::new("Starting Soon..."),
+                        TextFont::from_font_size(18.0),
+                        TextColor(Color::WHITE),
+                    ));
+                });
+            });
+
+            // 6. Subtle Event Alert Banner (used only for SAFE! / ELIMINATED! / ROUND WON!)
             root.spawn((
                 HudAlertBox,
                 Pickable::IGNORE,
@@ -269,212 +402,207 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                 Node {
                     position_type: PositionType::Absolute,
                     left: percent(50),
-                    top: px(78.0),
-                    width: px(560.0),
-                    margin: UiRect::left(px(-280.0)),
-                    padding: UiRect::axes(px(22.0), px(14.0)),
+                    top: px(140.0),
+                    width: px(460.0),
+                    margin: UiRect::left(px(-230.0)),
+                    padding: UiRect::axes(px(20.0), px(12.0)),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
                     row_gap: px(4.0),
-                    border_radius: BorderRadius::all(px(12.0)),
-                    border: UiRect::all(px(2.0)),
+                    border_radius: BorderRadius::all(px(6.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.05, 0.06, 0.09, 0.82)),
-                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.45)),
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.62)),
             ))
             .with_children(|alert| {
                 alert.spawn((
                     HudAlertTitle,
                     Pickable::IGNORE,
-                    Text::new("GREEN LIGHT!"),
-                    TextFont::from_font_size(36.0),
-                    TextColor(Color::srgb(0.24, 0.96, 0.44)),
+                    Text::new(""),
+                    TextFont::from_font_size(32.0),
+                    TextColor(Color::WHITE),
                 ));
                 alert.spawn((
                     HudAlertSub,
                     Pickable::IGNORE,
-                    Text::new("Run to the finish line"),
-                    TextFont::from_font_size(18.0),
+                    Text::new(""),
+                    TextFont::from_font_size(17.0),
                     TextColor(Color::srgb(0.92, 0.94, 0.98)),
                 ));
             });
 
-            // 5. Bottom-Left `ChatBox` (`450x210`, pos=(20,20))
+            // 7. Bottom-Left auto-hiding `ChatBox` (`450x230` at `(20,20)`, `rgba(0,0,0,0.50)`)
             root.spawn((
+                HudChatBox,
                 Pickable::IGNORE,
+                Visibility::Hidden,
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(20.0),
                     bottom: px(20.0),
                     width: px(440.0),
-                    min_height: px(120.0),
                     padding: UiRect::all(px(12.0)),
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::FlexEnd,
-                    border_radius: BorderRadius::all(px(10.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.04, 0.06, 0.09, 0.62)),
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.45)),
             ))
             .with_children(|chat| {
                 chat.spawn((
                     HudChatText,
                     Pickable::IGNORE,
-                    Text::new("F5: Start/Restart Round  |  LMB: Punch/Use  |  1-4: Hotbar  |  E: Pick up  |  N: Noclip"),
-                    TextFont::from_font_size(15.0),
-                    TextColor(Color::srgb(0.90, 0.93, 0.98)),
+                    Text::new(""),
+                    TextFont::from_font_size(16.0),
+                    TextColor(Color::WHITE),
                 ));
             });
 
-            // 6. Bottom-Center `InventoryRow` (4 x 96x96 slots `1..4`) + Pickup Prompt
+            // 8. Center-bottom Pickup Prompt (`[E] Pick up Bat`)
             root.spawn((
+                HudPickupPrompt,
                 Pickable::IGNORE,
+                Visibility::Hidden,
                 Node {
                     position_type: PositionType::Absolute,
                     left: percent(50),
-                    bottom: px(18.0),
-                    width: px(440.0),
-                    margin: UiRect::left(px(-220.0)),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: px(10.0),
+                    bottom: px(120.0),
+                    width: px(260.0),
+                    margin: UiRect::left(px(-130.0)),
+                    padding: UiRect::axes(px(14.0), px(7.0)),
+                    justify_content: JustifyContent::Center,
                     ..default()
                 },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.62)),
             ))
-            .with_children(|inv_col| {
-                inv_col
-                    .spawn((
-                        HudPickupPrompt,
-                        Pickable::IGNORE,
-                        Visibility::Hidden,
-                        Node {
-                            padding: UiRect::axes(px(14.0), px(6.0)),
-                            border_radius: BorderRadius::all(px(8.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::srgba(0.05, 0.07, 0.11, 0.84)),
-                    ))
-                    .with_children(|p| {
-                        p.spawn((
-                            HudPickupPromptText,
-                            Pickable::IGNORE,
-                            Text::new("[E] Pick up Bat"),
-                            TextFont::from_font_size(18.0),
-                            TextColor(Color::srgb(1.0, 0.94, 0.45)),
-                        ));
-                    });
-
-                inv_col
-                    .spawn((
-                        Pickable::IGNORE,
-                        Node {
-                            flex_direction: FlexDirection::Row,
-                            column_gap: px(10.0),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|row| {
-                        for idx in 0..4usize {
-                            row.spawn((
-                                HudHotbarSlot(idx),
-                                Pickable::IGNORE,
-                                Node {
-                                    width: px(96.0),
-                                    height: px(96.0),
-                                    padding: UiRect::all(px(6.0)),
-                                    flex_direction: FlexDirection::Column,
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    align_items: AlignItems::Center,
-                                    border: UiRect::all(px(3.0)),
-                                    border_radius: BorderRadius::all(px(10.0)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::srgba(0.06, 0.08, 0.12, 0.72)),
-                                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.25)),
-                            ))
-                            .with_children(|slot| {
-                                slot.spawn((
-                                    Pickable::IGNORE,
-                                    Node {
-                                        align_self: AlignSelf::FlexEnd,
-                                        ..default()
-                                    },
-                                    Text::new(format!("{}", idx + 1)),
-                                    TextFont::from_font_size(14.0),
-                                    TextColor(Color::srgba(0.85, 0.90, 0.96, 0.85)),
-                                ));
-                                slot.spawn((
-                                    HudHotbarLabel(idx),
-                                    Pickable::IGNORE,
-                                    Text::new(if idx == 0 { "Fists" } else { "Empty" }),
-                                    TextFont::from_font_size(15.0),
-                                    TextColor(Color::WHITE),
-                                ));
-                            });
-                        }
-                    });
+            .with_children(|p| {
+                p.spawn((
+                    HudPickupPromptText,
+                    Pickable::IGNORE,
+                    Text::new("[E] Pick up"),
+                    TextFont::from_font_size(18.0),
+                    TextColor(Color::WHITE),
+                ));
             });
 
-            // 7. Bottom-Right `Status` (85x85 Circular HP Ring + 85x85 Ammo Ring)
+            // 9. Bottom-Right `Status/BottomRight/Tab0`: `Ammo (1)` (85x85) + `Hp (1)` (85x85 `HollowCircle.png`!)
             root.spawn((
                 Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
                     right: px(22.0),
-                    bottom: px(20.0),
+                    bottom: px(18.0),
                     flex_direction: FlexDirection::Row,
-                    column_gap: px(12.0),
+                    column_gap: px(14.0),
                     align_items: AlignItems::Center,
                     ..default()
                 },
             ))
             .with_children(|br| {
-                // Ammo Circle (visible only when holding ranged weapon)
+                // Ammo Circle (`Ammo (1)`, visible only when holding ranged weapon)
                 br.spawn((
                     HudAmmoBox,
                     Pickable::IGNORE,
                     Visibility::Hidden,
                     Node {
-                        width: px(86.0),
-                        height: px(86.0),
+                        width: px(85.0),
+                        height: px(85.0),
+                        position_type: PositionType::Relative,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::Center,
-                        border: UiRect::all(px(5.0)),
-                        border_radius: BorderRadius::all(Val::Percent(50.0)),
+                        flex_direction: FlexDirection::Column,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.06, 0.08, 0.12, 0.82)),
-                    BorderColor::all(Color::srgb(0.32, 0.82, 1.0)),
                 ))
                 .with_children(|am| {
+                    if let Some(h) = solid_h.clone() {
+                        am.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(78.0),
+                                height: px(78.0),
+                                ..default()
+                            },
+                            ImageNode::new(h).with_color(Color::srgba(0.0, 0.0, 0.0, 0.52)),
+                        ));
+                    }
+                    if let Some(h) = hollow_h.clone() {
+                        am.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(85.0),
+                                height: px(85.0),
+                                ..default()
+                            },
+                            ImageNode::new(h).with_color(Color::srgb(0.73, 0.73, 0.73)),
+                        ));
+                    }
                     am.spawn((
-                        HudAmmoText,
+                        HudAmmoMagText,
                         Pickable::IGNORE,
-                        Text::new("12/24"),
-                        TextFont::from_font_size(20.0),
+                        Text::new("12"),
+                        TextFont::from_font_size(24.0),
                         TextColor(Color::WHITE),
+                    ));
+                    am.spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            width: px(46.0),
+                            height: px(1.5),
+                            margin: UiRect::vertical(px(2.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.8)),
+                    ));
+                    am.spawn((
+                        HudAmmoReserveText,
+                        Pickable::IGNORE,
+                        Text::new("24"),
+                        TextFont::from_font_size(16.0),
+                        TextColor(Color::srgba(0.88, 0.90, 0.94, 0.92)),
                     ));
                 });
 
-                // HP Circle (`Hp (1)`, 85x85)
+                // HP Circle (`Hp (1)`: 85x85 `HollowCircle.png` tinted `(0.25, 1.0, 0.0)` + `100` ONLY, matching `ref_08.jpg`!)
                 br.spawn((
-                    HudHpRing,
                     Pickable::IGNORE,
                     Node {
-                        width: px(88.0),
-                        height: px(88.0),
-                        flex_direction: FlexDirection::Column,
+                        width: px(85.0),
+                        height: px(85.0),
+                        position_type: PositionType::Relative,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::Center,
-                        border: UiRect::all(px(6.0)),
-                        border_radius: BorderRadius::all(Val::Percent(50.0)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.06, 0.08, 0.12, 0.84)),
-                    BorderColor::all(Color::srgb(0.24, 0.92, 0.44)),
                 ))
                 .with_children(|hp| {
+                    if let Some(h) = solid_h {
+                        hp.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(78.0),
+                                height: px(78.0),
+                                ..default()
+                            },
+                            ImageNode::new(h).with_color(Color::srgba(0.32, 0.24, 0.24, 0.56)),
+                        ));
+                    }
+                    if let Some(h) = hollow_h {
+                        hp.spawn((
+                            HudHpRingImg,
+                            Pickable::IGNORE,
+                            Node {
+                                position_type: PositionType::Absolute,
+                                width: px(85.0),
+                                height: px(85.0),
+                                ..default()
+                            },
+                            ImageNode::new(h).with_color(Color::srgb(0.25, 1.0, 0.0)),
+                        ));
+                    }
                     hp.spawn((
                         HudHpText,
                         Pickable::IGNORE,
@@ -482,16 +610,10 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                         TextFont::from_font_size(28.0),
                         TextColor(Color::WHITE),
                     ));
-                    hp.spawn((
-                        Pickable::IGNORE,
-                        Text::new("HP"),
-                        TextFont::from_font_size(12.0),
-                        TextColor(Color::srgba(0.85, 0.90, 0.95, 0.8)),
-                    ));
                 });
             });
 
-            // 8. Spectator Controls Bar (shown when eliminated)
+            // 10. Spectator Controls Bar (shown when eliminated)
             root.spawn((
                 HudSpectatorBar,
                 Pickable::IGNORE,
@@ -499,29 +621,28 @@ pub fn spawn_game_hud(commands: &mut Commands) {
                 Node {
                     position_type: PositionType::Absolute,
                     left: percent(50),
-                    bottom: px(128.0),
-                    width: px(520.0),
-                    margin: UiRect::left(px(-260.0)),
+                    bottom: px(28.0),
+                    width: px(500.0),
+                    margin: UiRect::left(px(-250.0)),
                     padding: UiRect::axes(px(18.0), px(10.0)),
                     justify_content: JustifyContent::Center,
-                    border_radius: BorderRadius::all(px(10.0)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.08, 0.04, 0.06, 0.86)),
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.68)),
             ))
             .with_children(|spec| {
                 spec.spawn((
                     HudSpectatorText,
                     Pickable::IGNORE,
-                    Text::new("SPECTATING: Karlson  |  [LMB/RMB] Next  |  [R] Restart"),
-                    TextFont::from_font_size(18.0),
-                    TextColor(Color::srgb(1.0, 0.86, 0.36)),
+                    Text::new("SPECTATING: Karlson  |  [LMB/RMB] Cycle  |  [R] Restart"),
+                    TextFont::from_font_size(17.0),
+                    TextColor(Color::WHITE),
                 ));
             });
         });
 }
 
-/// Sync top-right status, damage vignette, HP/Ammo rings, and light pill from authoritative state.
+/// Sync top-right timer/alive, damage vignette, and bottom-right HP & Ammo rings.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_game_hud_status(
     match_state: Res<MatchState>,
@@ -534,10 +655,9 @@ pub fn update_game_hud_status(
         (
             With<HudTimerText>,
             Without<HudAliveText>,
-            Without<HudSafeText>,
-            Without<HudLightBadgeText>,
             Without<HudHpText>,
-            Without<HudAmmoText>,
+            Without<HudAmmoMagText>,
+            Without<HudAmmoReserveText>,
         ),
     >,
     mut alive_q: Query<
@@ -545,40 +665,9 @@ pub fn update_game_hud_status(
         (
             With<HudAliveText>,
             Without<HudTimerText>,
-            Without<HudSafeText>,
-            Without<HudLightBadgeText>,
             Without<HudHpText>,
-            Without<HudAmmoText>,
-        ),
-    >,
-    mut safe_q: Query<
-        &mut Text,
-        (
-            With<HudSafeText>,
-            Without<HudTimerText>,
-            Without<HudAliveText>,
-            Without<HudLightBadgeText>,
-            Without<HudHpText>,
-            Without<HudAmmoText>,
-        ),
-    >,
-    mut badge_q: Query<
-        (&mut BackgroundColor, &mut Visibility),
-        (
-            With<HudLightBadge>,
-            Without<HudDamageVignette>,
-            Without<HudAmmoBox>,
-        ),
-    >,
-    mut badge_txt_q: Query<
-        &mut Text,
-        (
-            With<HudLightBadgeText>,
-            Without<HudTimerText>,
-            Without<HudAliveText>,
-            Without<HudSafeText>,
-            Without<HudHpText>,
-            Without<HudAmmoText>,
+            Without<HudAmmoMagText>,
+            Without<HudAmmoReserveText>,
         ),
     >,
     mut hp_txt_q: Query<
@@ -587,22 +676,30 @@ pub fn update_game_hud_status(
             With<HudHpText>,
             Without<HudTimerText>,
             Without<HudAliveText>,
-            Without<HudSafeText>,
-            Without<HudLightBadgeText>,
-            Without<HudAmmoText>,
+            Without<HudAmmoMagText>,
+            Without<HudAmmoReserveText>,
         ),
     >,
-    mut hp_ring_q: Query<&mut BorderColor, (With<HudHpRing>, Without<HudDamageVignette>)>,
-    mut ammo_box_q: Query<&mut Visibility, (With<HudAmmoBox>, Without<HudLightBadge>)>,
-    mut ammo_txt_q: Query<
+    mut hp_ring_q: Query<&mut ImageNode, With<HudHpRingImg>>,
+    mut ammo_box_q: Query<&mut Visibility, With<HudAmmoBox>>,
+    mut ammo_mag_q: Query<
         &mut Text,
         (
-            With<HudAmmoText>,
+            With<HudAmmoMagText>,
             Without<HudTimerText>,
             Without<HudAliveText>,
-            Without<HudSafeText>,
-            Without<HudLightBadgeText>,
             Without<HudHpText>,
+            Without<HudAmmoReserveText>,
+        ),
+    >,
+    mut ammo_res_q: Query<
+        &mut Text,
+        (
+            With<HudAmmoReserveText>,
+            Without<HudTimerText>,
+            Without<HudAliveText>,
+            Without<HudHpText>,
+            Without<HudAmmoMagText>,
         ),
     >,
 ) {
@@ -610,74 +707,38 @@ pub fn update_game_hud_status(
         return;
     }
 
-    // 1. Damage vignette
     if let Ok((mut bg, mut border)) = vig_q.single_mut() {
         let a = vitals.damage_flash.clamp(0.0, 1.0);
         *bg = BackgroundColor(Color::srgba(0.85, 0.04, 0.04, a * 0.28));
         *border = BorderColor::all(Color::srgba(0.95, 0.06, 0.06, a * 0.72));
     }
 
-    // 2. Timer, Alive, Safe
     let secs = match_state.time_remaining().ceil() as u32;
     if let Ok(mut t) = timer_q.single_mut() {
-        t.0 = format!("{:02}:{:02}", secs / 60, secs % 60);
+        if matches!(match_state.phase, MatchPhase::Freeze { .. }) {
+            t.0 = format!("{}", secs);
+        } else {
+            t.0 = format!("{:02}:{:02}", secs / 60, secs % 60);
+        }
     }
     if let Ok(mut t) = alive_q.single_mut() {
-        t.0 = format!(
-            "ALIVE {}/{}",
-            match_state.alive_count, match_state.total_count
-        );
-    }
-    if let Ok(mut t) = safe_q.single_mut() {
-        if matches!(match_state.rules, ActiveModeRules::RedLightGreenLight(_)) {
-            t.0 = format!("SAFE {}", match_state.safe_count);
-        } else {
-            t.0 = format!("KILLS {}", vitals.kills);
-        }
+        t.0 = format!("{}", match_state.alive_count);
     }
 
-    // 3. Red Light / Green Light / Brawl pill
-    if let Ok((mut bg, mut vis)) = badge_q.single_mut() {
-        *vis = Visibility::Visible;
-        if let Ok(mut bt) = badge_txt_q.single_mut() {
-            match &match_state.rules {
-                ActiveModeRules::RedLightGreenLight(rl) => {
-                    if matches!(match_state.phase, MatchPhase::Freeze { .. }) {
-                        bt.0 = "GET READY".into();
-                        *bg = BackgroundColor(Color::srgba(0.86, 0.64, 0.10, 0.92));
-                    } else if rl.is_red_visual() {
-                        bt.0 = "RED LIGHT - STOP!".into();
-                        *bg = BackgroundColor(Color::srgba(0.88, 0.14, 0.14, 0.95));
-                    } else {
-                        bt.0 = "GREEN LIGHT - GO!".into();
-                        *bg = BackgroundColor(Color::srgba(0.10, 0.72, 0.26, 0.92));
-                    }
-                }
-                ActiveModeRules::Brawl => {
-                    bt.0 = "ARENA BRAWL".into();
-                    *bg = BackgroundColor(Color::srgba(0.18, 0.44, 0.92, 0.90));
-                }
-                ActiveModeRules::FreeRoam => {
-                    *vis = Visibility::Hidden;
-                }
-            }
-        }
-    }
-
-    // 4. HP & Ammo circles
     if let Ok(mut hp_t) = hp_txt_q.single_mut() {
         hp_t.0 = format!("{}", vitals.hp.ceil() as i32);
     }
-    if let Ok(mut ring) = hp_ring_q.single_mut() {
+    if let Ok(mut img) = hp_ring_q.single_mut() {
         let ratio = (vitals.hp / vitals.max_hp).clamp(0.0, 1.0);
-        *ring = BorderColor::all(if ratio > 0.55 {
-            Color::srgb(0.24, 0.92, 0.44)
+        img.color = if ratio > 0.55 {
+            Color::srgb(0.25, 1.0, 0.0)
         } else if ratio > 0.25 {
-            Color::srgb(0.98, 0.76, 0.16)
+            Color::srgb(1.0, 0.78, 0.05)
         } else {
-            Color::srgb(0.96, 0.20, 0.20)
-        });
+            Color::srgb(0.96, 0.16, 0.16)
+        };
     }
+
     if let Ok(mut av) = ammo_box_q.single_mut() {
         let ranged = inv.active_slot().and_then(|slot| {
             manifest
@@ -687,8 +748,11 @@ pub fn update_game_hud_status(
         });
         if let Some((mag, res)) = ranged {
             *av = Visibility::Visible;
-            if let Ok(mut at) = ammo_txt_q.single_mut() {
-                at.0 = format!("{}/{}", mag, res);
+            if let Ok(mut mt) = ammo_mag_q.single_mut() {
+                mt.0 = format!("{}", mag);
+            }
+            if let Ok(mut rt) = ammo_res_q.single_mut() {
+                rt.0 = format!("{}", res);
             }
         } else {
             *av = Visibility::Hidden;
@@ -696,52 +760,73 @@ pub fn update_game_hud_status(
     }
 }
 
-/// Sync 4-slot hotbar, pickup prompt, crosshair hitmarker tint, and reload progress bar.
+/// Sync top-center 4-slot hotbar (real Steam weapon icons), pickup prompt, crosshair, and reload bar.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_game_hud_hotbar(
     match_state: Res<MatchState>,
+    visuals: Res<GameplayVisualAssets>,
     vitals: Res<PlayerVitals>,
     inv: Res<InventoryState>,
-    mut slot_q: Query<
-        (&HudHotbarSlot, &mut BorderColor, &mut BackgroundColor),
-        Without<HudCrosshairTick>,
+    mut slot_q: Query<(&HudHotbarSlot, &mut BackgroundColor), Without<HudCrosshairTick>>,
+    mut num_q: Query<(&HudHotbarNum, &mut TextColor)>,
+    mut icon_q: Query<
+        (&HudHotbarIcon, &mut Visibility, &mut ImageNode),
+        (Without<HudPickupPrompt>, Without<HudReloadBg>),
     >,
-    mut slot_lbl_q: Query<(&HudHotbarLabel, &mut Text), Without<HudPickupPromptText>>,
-    mut pickup_vis_q: Query<&mut Visibility, (With<HudPickupPrompt>, Without<HudReloadBg>)>,
-    mut pickup_txt_q: Query<&mut Text, (With<HudPickupPromptText>, Without<HudHotbarLabel>)>,
+    mut pickup_vis_q: Query<
+        &mut Visibility,
+        (
+            With<HudPickupPrompt>,
+            Without<HudReloadBg>,
+            Without<HudHotbarIcon>,
+        ),
+    >,
+    mut pickup_txt_q: Query<&mut Text, With<HudPickupPromptText>>,
     mut ch_q: Query<&mut BackgroundColor, (With<HudCrosshairTick>, Without<HudHotbarSlot>)>,
-    mut reload_bg_q: Query<&mut Visibility, (With<HudReloadBg>, Without<HudPickupPrompt>)>,
+    mut reload_bg_q: Query<
+        &mut Visibility,
+        (
+            With<HudReloadBg>,
+            Without<HudPickupPrompt>,
+            Without<HudHotbarIcon>,
+        ),
+    >,
     mut reload_fill_q: Query<&mut Node, With<HudReloadFill>>,
 ) {
     if !match_state.is_active() {
         return;
     }
 
-    for (slot_id, mut border, mut bg) in &mut slot_q {
+    // Selected slot gets Steam's exact translucent black box `rgba(0,0,0,0.48)`, unselected is transparent!
+    for (slot_id, mut bg) in &mut slot_q {
         let sel = slot_id.0 == inv.selected;
-        *border = BorderColor::all(if sel {
-            Color::srgb(1.0, 0.94, 0.36)
-        } else {
-            Color::srgba(1.0, 1.0, 1.0, 0.24)
-        });
         *bg = BackgroundColor(if sel {
-            Color::srgba(0.14, 0.22, 0.34, 0.88)
+            Color::srgba(0.0, 0.0, 0.0, 0.48)
         } else {
-            Color::srgba(0.06, 0.08, 0.12, 0.70)
+            Color::srgba(0.0, 0.0, 0.0, 0.0)
         });
     }
-    for (lbl_id, mut text) in &mut slot_lbl_q {
-        text.0 = match &inv.slots[lbl_id.0] {
-            Some(item) => item.name.clone(),
-            None => {
-                if lbl_id.0 == inv.selected {
-                    "Fists".into()
-                } else {
-                    "-".into()
-                }
-            }
+    for (num_id, mut tc) in &mut num_q {
+        let sel = num_id.0 == inv.selected;
+        tc.0 = if sel {
+            Color::srgba(1.0, 1.0, 1.0, 0.96)
+        } else {
+            Color::srgba(1.0, 1.0, 1.0, 0.56)
         };
     }
+    for (icon_id, mut vis, mut img) in &mut icon_q {
+        if let Some(item) = &inv.slots[icon_id.0] {
+            if let Some(h) = visuals.weapon_icons.get(&item.weapon_id) {
+                img.image = h.clone();
+                *vis = Visibility::Visible;
+            } else {
+                *vis = Visibility::Hidden;
+            }
+        } else {
+            *vis = Visibility::Hidden;
+        }
+    }
+
     if let Ok(mut pv) = pickup_vis_q.single_mut() {
         if let Some(label) = &inv.nearby_pickup_label {
             *pv = Visibility::Visible;
@@ -756,7 +841,7 @@ pub fn update_game_hud_hotbar(
     let ch_col = if vitals.hitmarker_flash > 0.05 {
         Color::srgb(1.0, 0.22, 0.22)
     } else {
-        Color::srgba(1.0, 1.0, 1.0, 0.92)
+        Color::srgba(1.0, 1.0, 1.0, 0.95)
     };
     for mut bg in &mut ch_q {
         *bg = BackgroundColor(ch_col);
@@ -774,20 +859,73 @@ pub fn update_game_hud_hotbar(
     }
 }
 
-/// Sync top-center alert banner, bottom-left chat feed, and spectator controls bar.
+/// Sync left-side `IntroUI` card (during Freeze), subtle alerts, auto-fading chat, and spectator bar.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_game_hud_alerts_and_spectator(
     match_state: Res<MatchState>,
     vitals: Res<PlayerVitals>,
     spectator: Res<SpectatorState>,
+    mut intro_vis_q: Query<
+        &mut Visibility,
+        (
+            With<HudIntroCard>,
+            Without<HudAlertBox>,
+            Without<HudChatBox>,
+            Without<HudSpectatorBar>,
+        ),
+    >,
+    mut intro_map_q: Query<
+        &mut Text,
+        (
+            With<HudIntroMapTitle>,
+            Without<HudIntroModeSub>,
+            Without<HudIntroDesc>,
+            Without<HudAlertTitle>,
+            Without<HudAlertSub>,
+            Without<HudChatText>,
+            Without<HudSpectatorText>,
+        ),
+    >,
+    mut intro_mode_q: Query<
+        &mut Text,
+        (
+            With<HudIntroModeSub>,
+            Without<HudIntroMapTitle>,
+            Without<HudIntroDesc>,
+            Without<HudAlertTitle>,
+            Without<HudAlertSub>,
+            Without<HudChatText>,
+            Without<HudSpectatorText>,
+        ),
+    >,
+    mut intro_desc_q: Query<
+        &mut Text,
+        (
+            With<HudIntroDesc>,
+            Without<HudIntroMapTitle>,
+            Without<HudIntroModeSub>,
+            Without<HudAlertTitle>,
+            Without<HudAlertSub>,
+            Without<HudChatText>,
+            Without<HudSpectatorText>,
+        ),
+    >,
     mut alert_box_q: Query<
-        (&mut Visibility, &mut BorderColor),
-        (With<HudAlertBox>, Without<HudSpectatorBar>),
+        &mut Visibility,
+        (
+            With<HudAlertBox>,
+            Without<HudIntroCard>,
+            Without<HudChatBox>,
+            Without<HudSpectatorBar>,
+        ),
     >,
     mut alert_title_q: Query<
         (&mut Text, &mut TextColor),
         (
             With<HudAlertTitle>,
+            Without<HudIntroMapTitle>,
+            Without<HudIntroModeSub>,
+            Without<HudIntroDesc>,
             Without<HudAlertSub>,
             Without<HudChatText>,
             Without<HudSpectatorText>,
@@ -797,25 +935,51 @@ pub fn update_game_hud_alerts_and_spectator(
         &mut Text,
         (
             With<HudAlertSub>,
+            Without<HudIntroMapTitle>,
+            Without<HudIntroModeSub>,
+            Without<HudIntroDesc>,
             Without<HudAlertTitle>,
             Without<HudChatText>,
             Without<HudSpectatorText>,
+        ),
+    >,
+    mut chat_box_q: Query<
+        &mut Visibility,
+        (
+            With<HudChatBox>,
+            Without<HudIntroCard>,
+            Without<HudAlertBox>,
+            Without<HudSpectatorBar>,
         ),
     >,
     mut chat_q: Query<
         &mut Text,
         (
             With<HudChatText>,
+            Without<HudIntroMapTitle>,
+            Without<HudIntroModeSub>,
+            Without<HudIntroDesc>,
             Without<HudAlertTitle>,
             Without<HudAlertSub>,
             Without<HudSpectatorText>,
         ),
     >,
-    mut spec_vis_q: Query<&mut Visibility, (With<HudSpectatorBar>, Without<HudAlertBox>)>,
+    mut spec_vis_q: Query<
+        &mut Visibility,
+        (
+            With<HudSpectatorBar>,
+            Without<HudIntroCard>,
+            Without<HudAlertBox>,
+            Without<HudChatBox>,
+        ),
+    >,
     mut spec_txt_q: Query<
         &mut Text,
         (
             With<HudSpectatorText>,
+            Without<HudIntroMapTitle>,
+            Without<HudIntroModeSub>,
+            Without<HudIntroDesc>,
             Without<HudAlertTitle>,
             Without<HudAlertSub>,
             Without<HudChatText>,
@@ -826,10 +990,31 @@ pub fn update_game_hud_alerts_and_spectator(
         return;
     }
 
-    if let Ok((mut avis, mut aborder)) = alert_box_q.single_mut() {
+    // Left-side `IntroUI` card shown during Freeze countdown (auto-dismissed once active play begins)
+    if let Ok(mut iv) = intro_vis_q.single_mut() {
+        let show_intro =
+            matches!(match_state.phase, MatchPhase::Freeze { .. }) && !match_state.intro_dismissed;
+        *iv = if show_intro {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if show_intro {
+            if let Ok(mut t) = intro_map_q.single_mut() {
+                t.0 = match_state.map_name.clone();
+            }
+            if let Ok(mut t) = intro_mode_q.single_mut() {
+                t.0 = match_state.mode_title.clone();
+            }
+            if let Ok(mut t) = intro_desc_q.single_mut() {
+                t.0 = match_state.mode_description.clone();
+            }
+        }
+    }
+
+    if let Ok(mut avis) = alert_box_q.single_mut() {
         if let Some(al) = &match_state.alert {
             *avis = Visibility::Visible;
-            *aborder = BorderColor::all(Color::srgba(al.color[0], al.color[1], al.color[2], 0.85));
             if let Ok((mut tt, mut tc)) = alert_title_q.single_mut() {
                 tt.0 = al.title.clone();
                 tc.0 = Color::srgb(al.color[0], al.color[1], al.color[2]);
@@ -842,16 +1027,19 @@ pub fn update_game_hud_alerts_and_spectator(
         }
     }
 
-    if let Ok(mut ct) = chat_q.single_mut() {
+    if let Ok(mut cbv) = chat_box_q.single_mut() {
         if match_state.chat_log.is_empty() {
-            ct.0 = "F5: Restart Round  |  LMB: Punch/Use  |  E: Pick up  |  1-4: Hotbar".into();
+            *cbv = Visibility::Hidden;
         } else {
-            ct.0 = match_state
-                .chat_log
-                .iter()
-                .map(|e| e.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+            *cbv = Visibility::Visible;
+            if let Ok(mut ct) = chat_q.single_mut() {
+                ct.0 = match_state
+                    .chat_log
+                    .iter()
+                    .map(|e| e.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
         }
     }
 
@@ -860,7 +1048,7 @@ pub fn update_game_hud_alerts_and_spectator(
             *sv = Visibility::Visible;
             if let Ok(mut st) = spec_txt_q.single_mut() {
                 st.0 = format!(
-                    "SPECTATING: {}  |  [LMB/RMB] Cycle Player  |  [R] Restart Round",
+                    "SPECTATING: {}  |  [LMB/RMB] Cycle Player  |  [R] Restart",
                     spectator.target_name
                 );
             }

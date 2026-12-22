@@ -1,4 +1,4 @@
-//! First-person combat, hands/weapon viewmodel, world item pickups, fall/void damage, and spectator camera.
+//! First-person combat, weapon viewmodels, world item pickups, fall/void damage, and spectator camera.
 
 use crate::{
     effect::vfx::SpawnVfx,
@@ -33,18 +33,45 @@ pub struct WorldItemPickup {
     pub phase: f32,
 }
 
-/// First-person right hand / weapon viewmodel container attached as a child of the FPS camera.
+/// First-person right-hand weapon viewmodel container attached as a child of the FPS camera.
 #[derive(Component)]
 pub struct ViewmodelRoot {
     pub shown_weapon_id: Option<String>,
 }
 
-/// Helper: spawn a real imported weapon 3D mesh from `ModelsAssets::manifest.weapons` (fallback stylized box).
+/// Calibrated 1:1 first-person viewmodel `(offset, size_meters, euler_yxz)` matching Steam `ss_03` / `ss_05`.
+fn viewmodel_pose(weapon_id: &str) -> (Vec3, f32, Vec3) {
+    match weapon_id {
+        "bat" => (
+            Vec3::new(0.42, -0.18, -0.68),
+            0.96,
+            Vec3::new(0.0, 0.0, 0.06),
+        ),
+        "stick" => (
+            Vec3::new(0.38, -0.22, -0.64),
+            0.82,
+            Vec3::new(0.0, 0.0, 0.08),
+        ),
+        "knife" => (
+            Vec3::new(0.34, -0.24, -0.52),
+            0.42,
+            Vec3::new(0.1, -0.15, 0.12),
+        ),
+        "pistol" => (
+            Vec3::new(0.30, -0.22, -0.52),
+            0.34,
+            Vec3::new(std::f32::consts::PI, 0.0, 0.0),
+        ),
+        _ => (Vec3::new(0.34, -0.24, -0.56), 0.55, Vec3::ZERO),
+    }
+}
+
+/// Helper: spawn a real imported weapon 3D mesh from `ModelsAssets::manifest.weapons`.
 fn spawn_weapon_mesh_children(
     commands: &mut Commands,
     parent: Entity,
-    mesh_hint: &str,
-    scale: f32,
+    mesh_name: &str,
+    size_meters: f32,
     models: &mut ModelsAssets,
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
@@ -54,9 +81,9 @@ fn spawn_weapon_mesh_children(
         .manifest
         .weapons
         .iter()
-        .find(|w| w.name.eq_ignore_ascii_case(mesh_hint))
+        .find(|w| w.name.eq_ignore_ascii_case(mesh_name))
         .or_else(|| {
-            let low = mesh_hint.to_ascii_lowercase();
+            let low = mesh_name.to_ascii_lowercase();
             models
                 .manifest
                 .weapons
@@ -67,8 +94,6 @@ fn spawn_weapon_mesh_children(
 
     if let Some(wep) = found {
         let bin = models.static_bin.clone();
-        // Auto-normalize raw Unity/Blender mesh extents to `scale` meters so giant raw meshes
-        // (e.g. Bat = 21.7 raw units, Stick = 5.0, Pistol = 4.0) fit hand/pickup proportions cleanly.
         let mut min_p = Vec3::splat(f32::INFINITY);
         let mut max_p = Vec3::splat(f32::NEG_INFINITY);
         for sub in &wep.submeshes {
@@ -85,7 +110,7 @@ fn spawn_weapon_mesh_children(
         }
         let extent = (max_p - min_p).max(Vec3::splat(0.01));
         let max_dim = extent.x.max(extent.y).max(extent.z);
-        let norm_scale = (scale / max_dim).clamp(0.01, 2.0);
+        let norm_scale = (size_meters / max_dim).clamp(0.01, 2.0);
         let center_off = -((min_p + max_p) * 0.5) * norm_scale;
 
         for sub in &wep.submeshes {
@@ -102,24 +127,10 @@ fn spawn_weapon_mesh_children(
                 .id();
             commands.entity(parent).add_child(child);
         }
-    } else {
-        let child = commands
-            .spawn((
-                GameMatchEntity,
-                NotShadowCaster,
-                Mesh3d(meshes.add(Cuboid::new(0.12, 0.12, 0.65))),
-                MeshMaterial3d(mats.add(StandardMaterial {
-                    base_color: Color::srgb(0.68, 0.52, 0.34),
-                    ..default()
-                })),
-                Transform::from_scale(Vec3::splat(scale)),
-            ))
-            .id();
-        commands.entity(parent).add_child(child);
     }
 }
 
-/// Spawn world item pickups (`Stick`, `Bat`, `Knife`, `Pistol`) near the arena spawn area.
+/// Spawn world item pickups (`Stick`, `Bat`, `Knife`, `Pistol`) on Brawl arenas (not in 1:1 RLGL!).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_arena_pickups(
     commands: &mut Commands,
@@ -132,25 +143,22 @@ pub fn spawn_arena_pickups(
     spawn_center: Vec3,
     is_rlgl: bool,
 ) {
-    let offsets = if is_rlgl {
-        [
-            Vec3::new(-4.5, 0.0, -5.5),
-            Vec3::new(4.5, 0.0, -5.5),
-            Vec3::new(-8.0, 0.0, -16.0),
-            Vec3::new(8.0, 0.0, -16.0),
-        ]
-    } else {
-        [
-            Vec3::new(-3.5, 0.0, -3.5),
-            Vec3::new(3.5, 0.0, -3.5),
-            Vec3::new(-3.5, 0.0, 3.5),
-            Vec3::new(3.5, 0.0, 3.5),
-        ]
-    };
+    // 1:1 Crab Game: Red Light Green Light has NO ground weapons — only empty-hand pushing!
+    if is_rlgl {
+        return;
+    }
+
+    let offsets = [
+        Vec3::new(-3.5, 0.0, -3.5),
+        Vec3::new(3.5, 0.0, -3.5),
+        Vec3::new(-3.5, 0.0, 3.5),
+        Vec3::new(3.5, 0.0, 3.5),
+    ];
 
     for (idx, spec) in manifest.weapons.iter().take(offsets.len()).enumerate() {
         let p = spawn_center + offsets[idx];
         let gy = sample_ground_y(spatial, p.x, spawn_center.y, p.z);
+        let (_, size_m, _) = viewmodel_pose(&spec.id);
         let root = commands
             .spawn((
                 GameMatchEntity,
@@ -167,8 +175,8 @@ pub fn spawn_arena_pickups(
         spawn_weapon_mesh_children(
             commands,
             root,
-            &spec.mesh_hint,
-            spec.viewmodel_scale * 1.25,
+            &spec.mesh_name,
+            size_m * 1.15,
             models,
             meshes,
             mats,
@@ -177,7 +185,7 @@ pub fn spawn_arena_pickups(
     }
 }
 
-/// Ensure the FPS camera has a first-person right-hand/weapon `ViewmodelRoot` during active play.
+/// Ensure the FPS camera displays the equipped weapon viewmodel (clean empty screen when unarmed, 1:1!).
 pub fn sync_viewmodel(
     time: Res<Time>,
     mut commands: Commands,
@@ -207,7 +215,6 @@ pub fn sync_viewmodel(
         return;
     };
 
-    // Spawn root viewmodel node on the FPS camera if missing
     if vm_q.is_empty() {
         let vm = commands
             .spawn((
@@ -215,7 +222,7 @@ pub fn sync_viewmodel(
                 ViewmodelRoot {
                     shown_weapon_id: Some("__init__".into()),
                 },
-                Transform::from_xyz(0.32, -0.32, -0.55),
+                Transform::from_xyz(0.38, -0.22, -0.62),
                 Visibility::Visible,
             ))
             .id();
@@ -231,13 +238,12 @@ pub fn sync_viewmodel(
     let t = time.elapsed_secs();
 
     for (vm_ent, mut vm, mut tf, mut vis, children) in &mut vm_q {
-        *vis = if vitals.alive {
+        *vis = if vitals.alive && wanted_id.is_some() {
             Visibility::Visible
         } else {
             Visibility::Hidden
         };
 
-        // Rebuild viewmodel child mesh whenever equipped slot changes
         if vm.shown_weapon_id != wanted_id {
             vm.shown_weapon_id = wanted_id.clone();
             if let Some(kids) = children {
@@ -247,53 +253,26 @@ pub fn sync_viewmodel(
             }
             if let Some(wid) = &wanted_id {
                 if let Some(spec) = manifest.weapon_by_id(wid) {
+                    let (_, size_m, _) = viewmodel_pose(wid);
                     spawn_weapon_mesh_children(
                         &mut commands,
                         vm_ent,
-                        &spec.mesh_hint,
-                        spec.viewmodel_scale,
+                        &spec.mesh_name,
+                        size_m,
                         &mut models,
                         &mut meshes,
                         &mut mats,
                         &mut images,
                     );
                 }
-            } else {
-                // Default stylized Crab Game right fist + blue tracksuit sleeve!
-                let sleeve = commands
-                    .spawn((
-                        GameMatchEntity,
-                        NotShadowCaster,
-                        Mesh3d(meshes.add(Cuboid::new(0.11, 0.11, 0.34))),
-                        MeshMaterial3d(mats.add(StandardMaterial {
-                            base_color: Color::srgb(0.15, 0.56, 0.94),
-                            ..default()
-                        })),
-                        Transform::from_xyz(0.0, -0.02, 0.14),
-                    ))
-                    .id();
-                let fist = commands
-                    .spawn((
-                        GameMatchEntity,
-                        NotShadowCaster,
-                        Mesh3d(meshes.add(Cuboid::new(0.105, 0.105, 0.12))),
-                        MeshMaterial3d(mats.add(StandardMaterial {
-                            base_color: Color::srgb(0.92, 0.76, 0.62),
-                            ..default()
-                        })),
-                        Transform::from_xyz(0.0, 0.0, -0.06),
-                    ))
-                    .id();
-                commands.entity(vm_ent).add_children(&[sleeve, fist]);
             }
         }
 
-        // Smooth walk bob + melee swing / gun recoil pose
-        let base_off = wanted_id
-            .as_deref()
-            .and_then(|id| manifest.weapon_by_id(id))
-            .map(|w| Vec3::from_array(w.viewmodel_offset))
-            .unwrap_or(Vec3::new(0.30, -0.28, -0.48));
+        let (base_off, _, base_rot) = wanted_id.as_deref().map(viewmodel_pose).unwrap_or((
+            Vec3::new(0.34, -0.24, -0.56),
+            0.5,
+            Vec3::ZERO,
+        ));
         let bob_amp = (speed / 13.0).clamp(0.0, 1.0);
         let bob = Vec3::new(
             (t * 7.5).cos() * 0.016 * bob_amp,
@@ -306,9 +285,9 @@ pub fn sync_viewmodel(
             base_off + bob + Vec3::new(-swing * 0.18, swing * 0.06, -swing * 0.24 + recoil * 0.10);
         tf.rotation = Quat::from_euler(
             EulerRot::YXZ,
-            swing * 0.55,
-            -swing * 0.65 + recoil * 0.35,
-            swing * 0.35,
+            base_rot.x + swing * 0.55,
+            base_rot.y - swing * 0.65 + recoil * 0.35,
+            base_rot.z + swing * 0.35,
         );
     }
 }
@@ -409,6 +388,7 @@ pub fn tick_world_pickups(
             if let Some(spec) = manifest.weapon_by_id(&dropped.weapon_id) {
                 let drop_p = ptf.translation + Vec3::new(0.0, 0.4, -1.6);
                 let gy = sample_ground_y(&spatial, drop_p.x, ptf.translation.y, drop_p.z);
+                let (_, size_m, _) = viewmodel_pose(&spec.id);
                 let root = commands
                     .spawn((
                         GameMatchEntity,
@@ -425,8 +405,8 @@ pub fn tick_world_pickups(
                 spawn_weapon_mesh_children(
                     &mut commands,
                     root,
-                    &spec.mesh_hint,
-                    spec.viewmodel_scale * 1.25,
+                    &spec.mesh_name,
+                    size_m * 1.15,
                     &mut models,
                     &mut meshes,
                     &mut mats,
@@ -502,7 +482,6 @@ pub fn tick_player_combat(
         .and_then(|s| manifest.weapon_by_id(&s.weapon_id))
         .cloned();
 
-    // Check ranged ammo before firing
     if let Some(spec) = &equipped_spec {
         if spec.kind == "ranged" {
             let Some(slot) = inv.active_slot_mut() else {
@@ -524,14 +503,13 @@ pub fn tick_player_combat(
                 origin + forward * 0.75 + Vec3::NEG_Y * 0.14,
             ));
 
-            // Ray-capsule intersection against living bots
             let mut hit_bot: Option<(f32, usize)> = None;
             let mut best_dist = spec.range;
             for (idx, (btf, bot)) in bots_q.iter().enumerate() {
                 if !bot.alive {
                     continue;
                 }
-                let center = btf.translation + Vec3::Y * 1.15;
+                let center = btf.translation + Vec3::Y * 0.35;
                 let to_c = center - origin;
                 let proj = to_c.dot(forward);
                 if proj > 0.2 && proj < best_dist {
@@ -572,7 +550,6 @@ pub fn tick_player_combat(
         }
     }
 
-    // Empty-hand Punch/Shove OR Melee Weapon Swing
     let (damage, knockback, cooldown, reach, swing_sfx, hit_sfx, label) = match &equipped_spec {
         Some(spec) => (
             spec.damage,
@@ -598,13 +575,12 @@ pub fn tick_player_combat(
     inv.swing_anim = 1.0;
     audio.play(&mut commands, swing_sfx, 0.55, vol);
 
-    // Cone reach check against living bots
     let mut best_target: Option<(f32, usize)> = None;
     for (idx, (btf, bot)) in bots_q.iter().enumerate() {
         if !bot.alive {
             continue;
         }
-        let center = btf.translation + Vec3::Y * 1.1;
+        let center = btf.translation + Vec3::Y * 0.35;
         let to = center - origin;
         let dist = to.length();
         if dist <= reach {
@@ -633,7 +609,7 @@ pub fn tick_player_combat(
                 vitals.kills += 1;
             }
             vitals.hitmarker_flash = 1.0;
-            vfx.write(SpawnVfx::at("MeleeHitObject", pos + Vec3::Y * 1.1));
+            vfx.write(SpawnVfx::at("MeleeHitObject", pos + Vec3::Y * 0.4));
             audio.play(&mut commands, hit_sfx, 0.65, vol);
             audio.play(&mut commands, "hitmarker", 0.65, vol);
             if let Ok(mut ctrl) = player_ctrl_q.single_mut() {
@@ -681,7 +657,7 @@ pub fn tick_player_hazards(
                         "ELIMINATED!",
                         "Fell too hard - Spectating",
                         [1.0, 0.22, 0.22],
-                        3.5,
+                        3.2,
                     );
                     match_state.push_chat("You died from fall damage!", [1.0, 0.35, 0.35]);
                 }
@@ -696,13 +672,13 @@ pub fn tick_player_hazards(
             "ELIMINATED!",
             "Fell out of bounds - Spectating",
             [1.0, 0.22, 0.22],
-            3.5,
+            3.2,
         );
         match_state.push_chat("You fell into the void!", [1.0, 0.35, 0.35]);
     }
 }
 
-/// Smooth third-person Spectator camera when the local player is eliminated (`LMB/RMB` cycles bots, `R` restarts).
+/// Smooth third-person Spectator camera BEHIND the spectated bot (`LMB/RMB` cycles, `R` restarts).
 pub fn tick_spectator_camera(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -746,11 +722,12 @@ pub fn tick_spectator_camera(
     spectator.orbit_yaw += time.delta_secs() * 0.18;
 
     if let Ok(mut cam_tf) = cam_q.single_mut() {
-        let back = Vec3::new(-target_yaw.sin(), 0.0, -target_yaw.cos());
-        let desired = target_pos + back * 5.8 + Vec3::Y * 3.1;
+        // Character local forward is `-Z`, so `+Z` rotated by `target_yaw` points cleanly BEHIND the bot!
+        let back = Vec3::new(target_yaw.sin(), 0.0, target_yaw.cos());
+        let desired = target_pos + back * 5.4 + Vec3::Y * 2.4;
         cam_tf.translation = cam_tf
             .translation
             .lerp(desired, (time.delta_secs() * 6.5).min(1.0));
-        cam_tf.look_at(target_pos + Vec3::Y * 1.4, Vec3::Y);
+        cam_tf.look_at(target_pos + Vec3::Y * 0.9, Vec3::Y);
     }
 }
