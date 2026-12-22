@@ -15,15 +15,20 @@ use bevy::math::Vec3;
 
 /// `PunchPlayers.Punch` `0xCEB020`: seconds between two punches.
 pub const PUNCH_PERIOD: f64 = 0.75;
-/// `Client..ctor` `0xD38580`: the host drops messages that follow each other faster.
-const CHAT_PERIOD: f64 = 0.5;
+/// Seconds between two chat lines. `Client..ctor` `0xD38580`: the host drops lines that
+/// arrive within 0.5 s of each other, and they do not travel equally fast.
+const CHAT_PERIOD: f64 = 0.6;
 /// `Chatbox..ctor` `0xEFE490`: `maxMsgLength` and `maxConsecutiveChars`.
 pub const LONGEST_MESSAGE: usize = 80;
 const LONGEST_REPETITION: usize = 4;
 /// `item` in [`ClientPacket::DamagePlayer`] for falls and deadly places.
 const HURT_BY_WORLD: i32 = -2;
+/// The same for things in the map that hit players: hammers, boulders and the crab.
+const HURT_BY_THING: i32 = -1;
 /// `object` in [`ClientPacket::DamagePlayer`] when nothing was thrown.
 const NO_OBJECT: i32 = -1;
+/// `item` of damage that a player takes without telling anybody.
+const HURT_ALONE: i32 = 0;
 /// Seconds after which the host has ignored a throw, so the snowball can be thrown again.
 const THROW_LIMIT: f64 = 2.0;
 
@@ -159,6 +164,24 @@ impl Client {
         true
     }
 
+    /// The world of the last map is gone. What arrives until the next one stands is about
+    /// nobody (`GameManager.Instance` is null then).
+    pub fn scene_ended(&mut self) {
+        self.round = None;
+        self.sender = None;
+        self.hands = Hands::default();
+        self.thrown_at = None;
+        self.watched = None;
+    }
+
+    /// Who is in the safe zone, on the hill or behind the finish line. Every game looks into
+    /// its own world.
+    pub fn set_safe(&mut self, players: Vec<PlayerId>) {
+        if let Some(round) = &mut self.round {
+            round.set_safe(players);
+        }
+    }
+
     /// Whether this player can do something in the round now.
     pub fn can_act(&self) -> bool {
         self.session.stage() == Stage::InRound
@@ -291,17 +314,37 @@ impl Client {
     /// A fall or a deadly place hurts this player. The host tells everybody, and only its
     /// answer takes health away.
     pub fn hurt_by_world(&mut self, link: &mut dyn Link, damage: i32) -> bool {
+        self.hurt_self(link, damage, Vec3::NEG_Y, HURT_BY_WORLD)
+    }
+
+    /// The same for a hammer, a boulder or the crab. They push by themselves.
+    pub fn hurt_by_thing(&mut self, link: &mut dyn Link, damage: i32) -> bool {
+        self.hurt_self(link, damage, Vec3::ZERO, HURT_BY_THING)
+    }
+
+    fn hurt_self(&mut self, link: &mut dyn Link, damage: i32, direction: Vec3, item: i32) -> bool {
         let Some(round) = self.round.as_ref().filter(|round| round.is_alive()) else {
             return false;
         };
         let packet = ClientPacket::DamagePlayer {
             target: round.me(),
             damage,
-            direction: Vec3::NEG_Y,
-            item: HURT_BY_WORLD,
+            direction,
+            item,
             object: NO_OBJECT,
         };
         self.session.stage() == Stage::InRound && self.session.send(link, &packet)
+    }
+
+    /// Lava takes health away at once, and the host only hears about the death
+    /// (`RisingLava` `0x1475DC0`).
+    pub fn burn(&mut self, link: &mut dyn Link, damage: i32) -> Vec<News> {
+        let mut news = Vec::new();
+        if let Some(round) = &mut self.round {
+            let effects = round.hurt(damage, Vec3::ZERO, round.me(), HURT_ALONE);
+            self.tell_news(effects, link, &mut news);
+        }
+        news
     }
 
     /// Writes into the chat. Returns the line as the others see it, or `None` when the game
@@ -380,6 +423,11 @@ impl Client {
             }
             Event::Host(packet) => self.hear(packet),
         };
+        self.tell_news(effects, link, news);
+    }
+
+    /// Does this player's part of what has happened, and passes it on to the game.
+    fn tell_news(&mut self, effects: Vec<Effect>, link: &mut dyn Link, news: &mut Vec<News>) {
         for effect in effects {
             self.follow_items(&effect, link);
             match effect {

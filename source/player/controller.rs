@@ -131,6 +131,8 @@ pub struct FpsSettings {
     pub keys: crate::settings::KeyBindings,
     /// True while a pause/settings/map overlay is open (blocks cursor lock, look, and movement).
     pub ui_open: bool,
+    /// Off in online games, where flying through walls would be cheating.
+    pub allow_noclip: bool,
 }
 
 impl Default for FpsSettings {
@@ -153,6 +155,7 @@ impl Default for FpsSettings {
             camera_shake: true,
             keys: crate::settings::KeyBindings::default(),
             ui_open: false,
+            allow_noclip: true,
         }
     }
 }
@@ -613,12 +616,16 @@ pub struct FpsCamera {
     pub tilt: f32,
     /// MilkShake shaker on the `Shake` child of the camera.
     pub shaker: Shaker,
+    /// Where the camera is instead of the player's head: while dead, while watching others
+    /// and in the introduction of a map.
+    pub placed: Option<Transform>,
 }
 
 impl FpsCamera {
     pub fn new(player: Entity) -> Self {
         Self {
             player,
+            placed: None,
             bob_pos: Vec3::ZERO,
             bob_vel: Vec3::ZERO,
             bob_spring: 15.0,
@@ -627,20 +634,45 @@ impl FpsCamera {
             shaker: Shaker::default(),
         }
     }
+    /// The player's eyes: the camera without its shakes, from which punches are aimed.
+    pub fn eyes(
+        &self,
+        body: &Transform,
+        look: &FpsLook,
+        c: &FpsController,
+        t: &FpsTuning,
+    ) -> Transform {
+        // Head + offset + desyncOffset + vaultOffset + bob (offsets are 0 here).
+        let head = body.translation + t.head_offset(c.stance) + self.bob_pos;
+        // Unity Euler(x, y, z) applies z, then x, then y.
+        Transform::from_translation(head).with_rotation(Quat::from_euler(
+            EulerRot::YXZ,
+            look.yaw.to_radians(),
+            look.pitch.clamp(-90.0, 90.0).to_radians(),
+            self.tilt.to_radians(),
+        ))
+    }
     /// `BobOnce`: kick the camera spring.
     pub fn bob_once(&mut self, v: Vec3) {
         self.bob_vel = (v * 0.15).clamp(Vec3::splat(-3.0), Vec3::splat(3.0)) * self.bob_scale;
     }
 }
 
+impl FpsController {
+    /// The state of a body that has just appeared.
+    pub fn new(tuning: &FpsTuning) -> Self {
+        Self {
+            max_speed: tuning.max_speed_walk,
+            counter_movement: tuning.counter_movement,
+            move_speed: tuning.scaled(tuning.move_speed),
+            ..default()
+        }
+    }
+}
+
 /// Everything needed for a controllable player body.
 pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
-    let mut controller = FpsController {
-        max_speed: tuning.max_speed_walk,
-        counter_movement: tuning.counter_movement,
-        ..default()
-    };
-    controller.move_speed = tuning.scaled(tuning.move_speed);
+    let controller = FpsController::new(&tuning);
     (
         Name::new("Player"),
         Transform::from_translation(position),
@@ -923,7 +955,7 @@ fn vel_relative_to_look(vel: Vec3, yaw_deg: f32) -> Vec2 {
 // Frame systems
 // ---------------------------------------------------------------------------
 
-fn grab_cursor(
+pub(crate) fn grab_cursor(
     mut cursor: Single<&mut CursorOptions>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -1057,7 +1089,9 @@ fn noclip_update(
         .unwrap_or(0.0);
     let dt = time.delta_secs();
     for (entity, mut pos, mut tf, mut vel, look, mut c) in &mut players {
-        if !settings.ui_open && keys.just_pressed(KeyCode::KeyN) {
+        let toggled =
+            settings.allow_noclip && !settings.ui_open && keys.just_pressed(KeyCode::KeyN);
+        if toggled || (c.noclip && !settings.allow_noclip) {
             c.noclip = !c.noclip;
             vel.0 = Vec3::ZERO;
             c.force = Vec3::ZERO;
@@ -1293,8 +1327,6 @@ fn camera_follow(
         cam.bob_vel = cam.bob_vel.lerp(Vec3::ZERO, k);
         let k = (dt * cam.bob_spring).clamp(0.0, 1.0);
         cam.bob_pos = cam.bob_pos.lerp(cam.bob_vel, k);
-        // Head + offset + desyncOffset + vaultOffset + bob (offsets are 0 here).
-        cam_tf.translation = body.translation + t.head_offset(c.stance) + cam.bob_pos;
         // Slide roll.
         let target = if c.stance == Stance::Sliding {
             4.0
@@ -1302,15 +1334,9 @@ fn camera_follow(
             0.0
         };
         cam.tilt = lerp_clamped(cam.tilt, target, dt * 8.0);
-        // Unity Euler(x, y, z) applies z, then x, then y.
-        let look_rot = Quat::from_euler(
-            EulerRot::YXZ,
-            look.yaw.to_radians(),
-            look.pitch.clamp(-90.0, 90.0).to_radians(),
-            cam.tilt.to_radians(),
-        );
-        cam_tf.translation += look_rot * shake_pos;
-        cam_tf.rotation = look_rot * shake_rot;
+        let steady = cam.placed.unwrap_or_else(|| cam.eyes(body, look, &c, t));
+        cam_tf.translation = steady.translation + steady.rotation * shake_pos;
+        cam_tf.rotation = steady.rotation * shake_rot;
     }
 }
 

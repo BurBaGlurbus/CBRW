@@ -1,0 +1,270 @@
+//! Connects the network layer to the running game: this player's body, the other players'
+//! bodies, the camera and the objects of the map. It opens no windows and draws nothing, so
+//! that the offline tests run the same code without a screen.
+//!
+//! The game inserts [`Online`] when it is in a lobby, builds the maps that [`OnlineNews`]
+//! asks for and removes the resource again when the lobby is over.
+
+pub mod map;
+pub mod others;
+pub mod own;
+pub mod view;
+
+use crate::controller::{FpsController, FpsLook, MovementEvents, Stance};
+use crate::net::client::{Client, News, OwnBody};
+use crate::net::convert::{look_to_packet, vector};
+use crate::net::host::{Host, HostSettings};
+use crate::net::movement::OwnMovement;
+use crate::net::packet::PlayerId;
+use crate::net::round::Round;
+use crate::net::transport::Link;
+use bevy::ecs::schedule::ScheduleConfigs;
+use bevy::ecs::system::ScheduleSystem;
+use bevy::input::InputSystems;
+use bevy::prelude::*;
+use map::MapWorld;
+use own::Absent;
+use view::View;
+
+/// Physics steps after which a new map's colliders can be found by rays.
+const STEPS_TO_SETTLE: u32 = 2;
+
+/// Runs before everything else in a frame, after the devices have been read.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum OnlineSystems {
+    /// Reads and writes the network. Whoever has to feed the [`Link`] does it before.
+    Exchange,
+    /// Bodies follow what has arrived.
+    Follow,
+}
+
+pub struct OnlinePlugin;
+
+impl Plugin for OnlinePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<OnlineNews>()
+            .init_resource::<map::MapFacts>()
+            .init_resource::<view::View>()
+            .init_resource::<view::Pointer>()
+            .configure_sets(
+                PreUpdate,
+                (OnlineSystems::Exchange, OnlineSystems::Follow)
+                    .chain()
+                    .after(InputSystems),
+            )
+            .add_observer(own::park_new_player)
+            .add_systems(
+                PreUpdate,
+                view::watch_pointer.before(OnlineSystems::Exchange),
+            )
+            .add_systems(
+                PreUpdate,
+                online((
+                    exchange.in_set(OnlineSystems::Exchange),
+                    (own::follow, others::sync_bodies)
+                        .chain()
+                        .in_set(OnlineSystems::Follow),
+                )),
+            )
+            .add_systems(
+                PreUpdate,
+                others::remove_bodies.run_if(resource_removed::<Online>),
+            )
+            .add_systems(FixedUpdate, online(others::move_bodies))
+            .add_systems(FixedPostUpdate, online(settle))
+            .add_systems(Update, online((others::turn_models, own::report_falls)))
+            .add_systems(
+                PostUpdate,
+                (
+                    online((view::steer, view::place_camera).chain()),
+                    view::release_camera.run_if(resource_removed::<Online>),
+                )
+                    .before(MovementEvents),
+            );
+    }
+}
+
+/// Systems that only run in a lobby.
+fn online<M>(
+    systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+) -> ScheduleConfigs<ScheduleSystem> {
+    systems.run_if(resource_exists::<Online>)
+}
+
+/// The lobby that this player is in.
+#[derive(Resource)]
+pub struct Online {
+    link: Box<dyn Link>,
+    client: Client,
+    /// This player opened the lobby.
+    host: Option<Host>,
+    scene: Scene,
+}
+
+/// The map in the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scene {
+    None,
+    /// It has just been built. The network hears of it after a few physics steps.
+    Built(u32),
+    Started,
+}
+
+/// What the game has to load, show and play.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct OnlineNews(pub News);
+
+impl Online {
+    /// Starts in a lobby that this player has just entered. `now` is `Time<Real>` in seconds.
+    pub fn join(now: f64, link: Box<dyn Link>, streamer_mode: bool) -> Self {
+        Self {
+            client: Client::new(now, &*link, streamer_mode),
+            link,
+            host: None,
+            scene: Scene::None,
+        }
+    }
+
+    /// Starts in a lobby that this player has just created.
+    pub fn open(
+        now: f64,
+        link: Box<dyn Link>,
+        settings: &HostSettings,
+        streamer_mode: bool,
+    ) -> Self {
+        let host = Host::new(now, &*link, settings);
+        Self {
+            host: Some(host),
+            ..Self::join(now, link, streamer_mode)
+        }
+    }
+
+    /// Starts in a lobby that this player has just created to try out one map.
+    pub fn practice(now: f64, link: Box<dyn Link>, map: i32, streamer_mode: bool) -> Self {
+        let host = Host::practice(now, &*link, map);
+        Self {
+            host: Some(host),
+            ..Self::join(now, link, streamer_mode)
+        }
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The round of the map in the world.
+    pub fn round(&self) -> Option<&Round> {
+        self.client.round()
+    }
+
+    pub fn me(&self) -> PlayerId {
+        self.link.me()
+    }
+
+    pub fn link(&self) -> &dyn Link {
+        &*self.link
+    }
+
+    /// The rules of the lobby, if this player opened it.
+    pub fn host(&mut self) -> Option<&mut Host> {
+        self.host.as_mut()
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.host.is_some()
+    }
+
+    /// This player does something that others may have to hear.
+    pub fn act<T>(&mut self, action: impl FnOnce(&mut Client, &mut dyn Link) -> T) -> T {
+        action(&mut self.client, &mut *self.link)
+    }
+
+    /// The map that [`News::LoadMap`] asked for can be built.
+    pub fn map_loaded(&mut self) {
+        self.client.map_loaded();
+    }
+
+    /// The old map is gone from the world.
+    pub fn scene_ended(&mut self) {
+        self.scene = Scene::None;
+        self.client.scene_ended();
+    }
+
+    /// The map stands in the world, together with [`map::MapFacts`] and a player that waits
+    /// for its place.
+    pub fn scene_built(&mut self) {
+        self.scene = Scene::Built(0);
+    }
+
+    /// Whether the map in the world takes part in the game.
+    pub fn in_scene(&self) -> bool {
+        self.scene == Scene::Started
+    }
+}
+
+/// Counts physics steps, because rays find new colliders only after one.
+fn settle(mut online: ResMut<Online>) {
+    if let Scene::Built(steps) = &mut online.scene {
+        *steps += 1;
+    }
+}
+
+/// One frame of the network. The host's rules and the host's own player read the same
+/// messages, because both live at the same address.
+fn exchange(
+    time: Res<Time<Real>>,
+    mut online: ResMut<Online>,
+    mut world: MapWorld,
+    players: Query<(&Transform, &FpsLook, &FpsController), Without<Absent>>,
+    mut view: ResMut<View>,
+    mut news: MessageWriter<OnlineNews>,
+) {
+    let now = time.elapsed_secs_f64();
+    let own = players.iter().next().map(|(body, look, controller)| {
+        let (yaw, pitch) = look_to_packet(look.yaw, look.pitch);
+        OwnBody {
+            movement: OwnMovement {
+                position: vector(body.translation),
+                yaw,
+                pitch,
+            },
+            crouching: controller.stance != Stance::Standing,
+        }
+    });
+    let online = &mut *online;
+    let incoming = online.link.receive();
+    let link = &mut *online.link;
+    if let Scene::Built(steps) = online.scene
+        && steps >= STEPS_TO_SETTLE
+    {
+        online.scene = Scene::Started;
+        if let Some(host) = &mut online.host {
+            host.scene_started(&world);
+        }
+        if online.client.scene_started(link) {
+            *view = View::Overview { watch: false };
+        }
+    }
+    if let Some(host) = &mut online.host {
+        let own = own.map(|own| own.movement);
+        host.update(now, link, &incoming, own, &mut world);
+    }
+    if online.scene == Scene::Started {
+        let safe = safe_players(online.client.round(), &world);
+        online.client.set_safe(safe);
+    }
+    for item in online.client.update(now, link, &incoming, own) {
+        news.write(OnlineNews(item));
+    }
+}
+
+/// Everybody alive in the safe zone, on the hill or behind the finish line.
+fn safe_players(round: Option<&Round>, world: &MapWorld) -> Vec<PlayerId> {
+    use crate::net::host::World;
+    round
+        .into_iter()
+        .flat_map(Round::players)
+        .filter(|(_, player)| player.alive && world.is_safe(player.body.position))
+        .map(|(id, _)| id)
+        .collect()
+}
