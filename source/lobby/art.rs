@@ -2,6 +2,7 @@
 //! (`importers/import_online.py`) when somebody opens a window that needs them, and the
 //! windows show them as soon as they are there.
 
+use super::winner::PLAYGROUND;
 use crate::{
     map::import::{ensure_map_imported, has_format, is_map_imported, python},
     sound::{PcmClip, decode_pcm_chunk},
@@ -191,6 +192,10 @@ fn read() -> io::Result<Read> {
 /// Reads all maps from the original's files, one after the other. That takes a few minutes,
 /// but only once.
 fn prepare_maps(ready: &AtomicUsize) {
+    // A game that is nearly over can be joined, too.
+    if let Err(error) = ensure_map_imported(PLAYGROUND) {
+        warn!("The win screen cannot be prepared: {error}");
+    }
     let missing: Vec<u32> = MAPS
         .iter()
         .map(|map| map.scene)

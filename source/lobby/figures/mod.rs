@@ -15,11 +15,13 @@ mod names;
 mod outline;
 mod players;
 mod skeleton;
+mod winner;
 
 pub use crab::CrabHips;
 pub use hand::{CarryItem, WICK};
 pub use models::{Fx, Models, Workshop};
 pub use players::{Doll, PoseDolls};
+pub use winner::Dancer;
 
 use super::{Panel, is_online};
 use crate::{
@@ -84,5 +86,6 @@ pub fn install(app: &mut App) {
     hand::install(app);
     crab::install(app);
     deaths::install(app);
+    winner::install(app);
     app.add_systems(Update, (order, prepare.run_if(is_online)));
 }

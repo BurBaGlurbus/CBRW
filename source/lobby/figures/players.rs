@@ -44,6 +44,16 @@ const WORN: [&str; 4] = ["body", "sweater", "trousers", "hair"];
 /// `PlayerCustomization.HatOutline` `0x144AF60` and the outlines of the roles.
 const OUTLINED: [&str; 2] = ["shirt", "trousers"];
 
+/// Dresses a skeleton as a player. The result has the meshes of each skin in [`WORN`].
+pub fn wear(models: &Models, puppet: &Puppet, commands: &mut Commands) -> [Vec<Entity>; 4] {
+    WORN.map(|name| {
+        let skin = models.player.skin(name);
+        skin.map_or(Vec::new(), |skin| {
+            models.dress(skin, puppet, commands, Coat::put_on)
+        })
+    })
+}
+
 /// Dodgeball dresses whoever stands so far from the middle (`DodgeballTeamToClothesTrigger`).
 const SIDE: std::ops::Range<f32> = 2.0..39.0;
 
@@ -72,18 +82,7 @@ impl Doll {
     fn new(models: &Models, commands: &mut Commands, on: Entity) -> Self {
         let player = &models.player;
         let puppet = models.build(player, commands, on);
-        let (mut clothes, mut hair) = (Vec::new(), Vec::new());
-        for name in WORN {
-            let Some(skin) = player.skin(name) else {
-                continue;
-            };
-            let meshes = models.dress(skin, &puppet, commands, Coat::put_on);
-            match name {
-                "sweater" | "trousers" => clothes.extend(meshes.first()),
-                "hair" => hair = meshes,
-                _ => {}
-            }
-        }
+        let [_, sweater, trousers, hair] = wear(models, &puppet, commands);
         for thing in &player.things {
             models.hang(&thing.parts, commands, puppet.nodes[thing.node]);
         }
@@ -92,7 +91,7 @@ impl Doll {
             moves: Moves::default(),
             hold: Hold::new(models),
             eyes: Eyes::new(SIGHT, WIDEST_GLANCE),
-            clothes,
+            clothes: sweater.into_iter().chain(trousers).collect(),
             team: None,
             hair,
             is_dressed: false,

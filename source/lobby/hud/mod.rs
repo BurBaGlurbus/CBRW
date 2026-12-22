@@ -53,12 +53,12 @@ impl Every {
 }
 
 /// `Vector3.Lerp(now, goal, rate * deltaTime)`, which the original's interface moves with.
-fn approach(now: f32, goal: f32, rate: f32, seconds: f32) -> f32 {
+pub fn approach(now: f32, goal: f32, rate: f32, seconds: f32) -> f32 {
     now + (goal - now) * (rate * seconds).clamp(0.0, 1.0)
 }
 
 /// A box whose corner is this far from the middle of the screen.
-fn from_middle(left: f32, top: f32, width: f32, height: f32) -> Node {
+pub fn from_middle(left: f32, top: f32, width: f32, height: f32) -> Node {
     Node {
         left: percent(50),
         top: percent(50),

@@ -533,6 +533,7 @@ SCRIPTS = {
     836: "HatScoreboard",
     868: "Ladder",
     884: "ItemMelee",
+    955: "WinManager",
     966: "CameraMove",
     1012: "DestroyObject",
     1025: "PiecesManager",

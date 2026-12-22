@@ -31,9 +31,9 @@ const THICKNESS: f32 = 3.0;
 const FAR: f32 = 200.0;
 const FAR_IN_THE_DARK: f32 = 7.0;
 /// Size of the letters, width of the box, and its height above the point over the head.
-const SIZE: f32 = 0.408;
-const WIDTH: f32 = 3.97;
-const ABOVE: f32 = 0.027;
+pub(super) const SIZE: f32 = 0.408;
+pub(super) const WIDTH: f32 = 3.97;
+pub(super) const ABOVE: f32 = 0.027;
 
 /// The name of the player on whose body it hangs.
 #[derive(Component)]

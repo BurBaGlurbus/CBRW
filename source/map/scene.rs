@@ -230,6 +230,12 @@ fn read_corners(folder: &Path) -> io::Result<Vec<Vec3>> {
 impl LoadedMap {
     /// Puts everything into the world. It all has the marker [`OfMap`].
     pub fn spawn(self, commands: &mut Commands, assets: &mut MapAssets) {
+        spawn_lights(commands, &self.lights);
+        self.spawn_unlit(commands, assets);
+    }
+
+    /// The same without the lights, for somebody who has others.
+    pub fn spawn_unlit(self, commands: &mut Commands, assets: &mut MapAssets) {
         let images: Vec<Handle<Image>> = self
             .textures
             .into_iter()
@@ -275,7 +281,6 @@ impl LoadedMap {
             brightness: 460.0,
             ..default()
         });
-        spawn_lights(commands, &self.lights);
         self.level.spawn(commands);
     }
 }

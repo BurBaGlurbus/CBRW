@@ -405,7 +405,11 @@ fn follow(
                     AppMode::Map
                 });
             }
-            News::Round(Effect::Winner { .. }) => journey.goal = Some(AppMode::WinScreen),
+            News::Round(Effect::Winner { .. }) => {
+                // It can also come while a map is loaded.
+                journey.trip = None;
+                journey.goal = Some(AppMode::WinScreen);
+            }
             News::Left(why) => {
                 notices.show(farewell(*why));
                 leave(&mut commands, &service, &mut journey);

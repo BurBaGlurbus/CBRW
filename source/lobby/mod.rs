@@ -19,6 +19,7 @@ mod pause;
 mod preview;
 mod service;
 mod signs;
+mod winner;
 
 use crate::{AppMode, settings::ui::SettingsUiState};
 use bevy::{
@@ -113,6 +114,7 @@ pub fn install(app: &mut App) {
     signs::install(app);
     figures::install(app);
     effects::install(app);
+    winner::install(app);
     if is_automatic() {
         preview::install(app);
     }

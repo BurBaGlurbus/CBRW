@@ -30,6 +30,7 @@ const SONGS: [&[&str]; 6] = [
 ];
 const FUNKY: usize = 3;
 const SCARY: usize = 4;
+pub const WIN_MUSIC: usize = 5;
 
 /// How much higher the music is at the end of a round (`GameMode.Update` `0x105D330`).
 const RISE: f32 = 0.75;

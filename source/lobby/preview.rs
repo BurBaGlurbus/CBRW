@@ -2,7 +2,7 @@
 //! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`. In a round of
 //! Crab Fight (`--demo-mode 18`) it shows every attack of the crab. Instead of a round it
 //! shows all particle effects with `--demo-effects`, what weapons do with `--demo-weapons`,
-//! and how players die with `--demo-deaths`.
+//! how players die with `--demo-deaths`, and how a game ends with `--demo-winner`.
 
 use super::{
     Panel,
@@ -15,6 +15,7 @@ use super::{
     journey::{self, Travel},
     notice::Notices,
     pause::Pause,
+    winner::Ceremony,
 };
 use crate::{AppMode, effect::particles, sound::placed::Spot};
 use avian3d::prelude::{
@@ -31,7 +32,7 @@ use fps_controller::{
         items::{BOMB, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
         packet::{HostPacket, ModeState, PlayerId},
         round::NO_KILLER,
-        tables::ModeKind,
+        tables::{DORM, ModeKind},
     },
     online::{
         Online,
@@ -125,9 +126,7 @@ const ARRIVAL: &[Step] = &[
             agreed: false,
         });
     }),
-    Until("the loading screen", |world| {
-        *world.resource::<State<AppMode>>().get() == AppMode::Loading
-    }),
+    Until("the loading screen", |world| is_in(world, AppMode::Loading)),
     Wait(0.7),
     Picture("loading"),
     Until("the dorm", in_scene),
@@ -366,7 +365,6 @@ const ARMOURY: &[Step] = &[
     Picture("arms-guest-katana"),
 ];
 
-/// What the guests of the demo hold in the [`ARMOURY`].
 /// A guest falls over, another one bursts, and then the player dies.
 const DEATHS: &[Step] = &[
     Do(|_| demo::order([])),
@@ -401,6 +399,37 @@ const DEATHS: &[Step] = &[
     Picture("death-own-later"),
 ];
 
+/// The end of a game with all of its cameras, and the way back into the dorm.
+const HONOURS: &[Step] = &[
+    Do(|_| {
+        demo::order([HostPacket::ShowWinner {
+            winner: GUESTS_WEAPONS[0].0,
+            prize: 5_000_000,
+        }]);
+    }),
+    Until("the first camera", |world| ceremony(world) > 0.6),
+    Picture("winner-first"),
+    Until("the second camera", |world| ceremony(world) > 1.6),
+    Picture("winner-second"),
+    Until("the third camera", |world| ceremony(world) > 2.6),
+    Picture("winner-third"),
+    Until("the dance", |world| ceremony(world) > 3.2),
+    Picture("winner-dances"),
+    Until("the whole picture", |world| ceremony(world) > 5.0),
+    Picture("winner-later"),
+    Until("the money", |world| ceremony(world) > 9.0),
+    Picture("winner-last"),
+    Do(|_| demo::order([HostPacket::LoadMap { map: DORM, mode: 0 }])),
+    Until("the loading screen", |world| is_in(world, AppMode::Loading)),
+    Wait(2.0),
+    Picture("winner-loading"),
+    Do(|_| demo::order([HostPacket::EnterGame])),
+    Until("the dorm", |world| is_in(world, AppMode::Dorm)),
+    Wait(2.0),
+    Picture("winner-dorm"),
+];
+
+/// What the guests of the demo hold in the [`ARMOURY`].
 const GUESTS_WEAPONS: [(PlayerId, i32); 4] = [(3, PISTOL), (4, REVOLVER), (5, BOMB), (6, KATANA)];
 
 fn show_weapon((player, item): (PlayerId, i32)) -> HostPacket {
@@ -413,6 +442,7 @@ fn steps() -> Vec<Step> {
         _ if is_given("--demo-effects") => GALLERY,
         _ if is_given("--demo-weapons") => ARMOURY,
         _ if is_given("--demo-deaths") => DEATHS,
+        _ if is_given("--demo-winner") => HONOURS,
         mode if mode.is_some() && mode == ModeKind::CrabFight.number() => CRAB,
         _ => ROUND,
     };
@@ -436,6 +466,16 @@ fn attack(world: &mut World, attack: i32, place: [f32; 3]) {
 
 fn open(world: &mut World, panel: Panel) {
     world.resource_mut::<NextState<Panel>>().set(panel);
+}
+
+fn is_in(world: &World, mode: AppMode) -> bool {
+    *world.resource::<State<AppMode>>().get() == mode
+}
+
+/// Seconds since the win screen has begun.
+fn ceremony(world: &World) -> f32 {
+    let ceremony = world.get_resource::<Ceremony>();
+    ceremony.and_then(Ceremony::seconds).unwrap_or(0.0)
 }
 
 fn in_scene(world: &World) -> bool {

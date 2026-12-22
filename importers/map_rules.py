@@ -75,11 +75,13 @@ class MapRules:
         self._to_part = []
         self._roots = {}
         self._switched = set()
+        self._left_out = set()
         self._traits = {}
         self._scrolls = {}
         self._pane_surfaces = {}
         self._paints = {}
         self._usable = set()
+        self._collect_winner()
         self._collect_moving()
         self._collect_panes()
         self._collect_tiles()
@@ -156,6 +158,8 @@ class MapRules:
     def is_shown(self, gpid):
         """Whether an object is there at the start, or appears together with its part."""
         while gpid is not None:
+            if gpid in self._left_out:
+                return False
             if not self.scene.tree(gpid)["m_IsActive"] and gpid not in self._switched:
                 return False
             gpid = self.scene.parent(gpid)
@@ -192,6 +196,13 @@ class MapRules:
         for pid, gpid, fields in self.scripts.of(name):
             if self.is_shown(gpid):
                 yield pid, gpid, fields
+
+    def _collect_winner(self):
+        """The figure of the win screen dances and wears the clothes of the winner, so the game
+        draws it with the figures of all players. `WinManager` lists four texts before it."""
+        for _, _, f in self.scripts.of("WinManager"):
+            f.skip(4 * 3)
+            self._left_out.add(self.scripts.owner(f.pointer()[1]))
 
     def _collect_moving(self):
         """`MovingObject`, `RotationObject`, `RisingLava` and `MoveLava` follow the clock."""
