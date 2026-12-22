@@ -10,6 +10,7 @@ use super::items::{HeldItem, Item, SNOWBALL, Slot, item};
 use super::movement::{OwnMovement, RemoteBody, Whereabouts};
 use super::packet::{ClientPacket, HostPacket, ModeState, PlayerAnimation, PlayerId};
 use super::tables::{ModeKind, NetMode, WAITING_ROOM, net_mode};
+use super::wire::Blob;
 use bevy::math::Vec3;
 use std::collections::{BTreeMap, HashMap};
 
@@ -59,6 +60,9 @@ pub struct Player {
     pub number: i32,
     /// The name must not be shown.
     pub streamer_mode: bool,
+    /// The host knows what this player wears. Only then the original gives them the hair of
+    /// everybody who has no other (`OnlinePlayerCosmetics.SetCosmetics` `0xFA6900`).
+    pub is_dressed: bool,
     pub alive: bool,
     /// Pressed the ready button in the lobby.
     pub ready: bool,
@@ -69,6 +73,15 @@ pub struct Player {
     pub ping: i32,
     /// Where the player is. This player's own body is only a copy of what the game reports.
     pub body: RemoteBody,
+}
+
+/// What is left of somebody who has died.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remains {
+    /// Ten parts that fly apart.
+    Parts,
+    /// A body that falls over.
+    Body,
 }
 
 /// Something that happens in one moment.
@@ -339,6 +352,16 @@ impl Round {
         self.own().is_some_and(|player| player.alive)
     }
 
+    /// What is left of somebody whom `killer` has killed (`GameManager.PlayerDied` `0xE28C10`).
+    /// In Practice nothing is, unless nobody did it.
+    pub fn remains(&self, killer: PlayerId) -> Option<Remains> {
+        match killer {
+            NO_KILLER => Some(Remains::Parts),
+            _ if self.mode.kind == ModeKind::Practice => None,
+            _ => Some(Remains::Body),
+        }
+    }
+
     pub fn alive(&self) -> usize {
         self.players.values().filter(|player| player.alive).count()
     }
@@ -598,8 +621,14 @@ impl Round {
                 position,
                 number,
                 streamer_mode,
-                ..
-            } => self.spawn(player, position, number, streamer_mode, &mut effects),
+                inventory,
+            } => {
+                self.spawn(player, position, number, streamer_mode, &mut effects);
+                self.dress(player, &inventory);
+            }
+            HostPacket::SerializedInventory { player, inventory } => {
+                self.dress(player, &inventory);
+            }
             HostPacket::SpawnSpectator { player } => {
                 if !self.spectators.contains(&player) {
                     self.spectators.push(player);
@@ -832,6 +861,12 @@ impl Round {
         self.players.get_mut(&player)
     }
 
+    fn dress(&mut self, player: PlayerId, inventory: &Blob) {
+        if let Some(player) = self.players.get_mut(&player) {
+            player.is_dressed |= !inventory.0.is_empty();
+        }
+    }
+
     /// `GameManager.SpawnPlayer` `0xE2A370`: a known player keeps the body they have.
     fn spawn(
         &mut self,
@@ -849,6 +884,7 @@ impl Round {
             Player {
                 number,
                 streamer_mode,
+                is_dressed: false,
                 alive: true,
                 ready: self.early_ready.remove(&id).unwrap_or(false),
                 crouching: false,
@@ -1018,7 +1054,6 @@ impl Round {
 
 #[cfg(test)]
 mod tests {
-    use super::super::wire::Blob;
     use super::*;
 
     const ME: PlayerId = 10;
@@ -1068,6 +1103,33 @@ mod tests {
         assert!(round.is_alive());
         round.left(ANN);
         assert_eq!(round.players().count(), 1);
+    }
+
+    #[test]
+    fn a_body_falls_over_or_bursts() {
+        const PRACTICE: i32 = 13;
+        let practice = round(PRACTICE, &[ME, ANN]);
+        assert_eq!(practice.remains(NO_KILLER), Some(Remains::Parts));
+        assert_eq!(practice.remains(ANN), None);
+        let round = round(TAG, &[ME, ANN]);
+        assert_eq!(round.remains(NO_KILLER), Some(Remains::Parts));
+        assert_eq!(round.remains(ANN), Some(Remains::Body));
+        assert_eq!(round.remains(ME), Some(Remains::Body));
+    }
+
+    #[test]
+    fn players_are_dressed_when_their_inventory_is_known() {
+        let mut round = round(TAG, &[ME, ANN]);
+        let is_dressed = |round: &Round| round.player(ANN).unwrap().is_dressed;
+        let known = |inventory: Vec<u8>| HostPacket::SerializedInventory {
+            player: ANN,
+            inventory: Blob(inventory),
+        };
+        assert!(!is_dressed(&round));
+        round.hear(known(Vec::new()));
+        assert!(!is_dressed(&round));
+        round.hear(known(vec![1, 2, 3]));
+        assert!(is_dressed(&round));
     }
 
     #[test]

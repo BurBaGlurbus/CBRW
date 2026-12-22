@@ -21,6 +21,8 @@ steam = ["dep:steamworks"]
 avian3d = { version = "0.8.0", default-features = false, features = [
     "3d",
     "parry-f32",
+    # The bones of a body that falls over hang together.
+    "xpbd_joints",
 ] }
 bevy = { version = "0.20.1", default-features = false, features = [
     "std",

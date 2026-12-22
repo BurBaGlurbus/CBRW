@@ -3,7 +3,7 @@
 use super::level::{Bounce, Fence, OfStatue, PartKind, Parts};
 use super::modes::platforms;
 use super::others::OtherPlayer;
-use crate::controller::{FpsController, Ladder, MAP_AND_PLAYERS, PlayerLayer, Water};
+use crate::controller::{FpsController, Ladder, PlayerLayer, WHAT_IS_GROUND, Water};
 use crate::net::convert::vector;
 use crate::net::host::{MapObject, SpawnArea, World};
 use crate::net::packet::PlayerId;
@@ -255,7 +255,7 @@ impl Volume {
     }
 
     /// A body of this shape.
-    pub(super) fn solid(&self) -> Collider {
+    pub fn solid(&self) -> Collider {
         Collider::compound(vec![(self.center, self.rotation, self.collider.clone())])
     }
 
@@ -433,7 +433,7 @@ type NotGround = Or<(
 impl MapWorld<'_, '_> {
     /// The ground straight below, in Bevy's axes.
     pub fn ground_below(&self, from: Vec3) -> Option<Vec3> {
-        let filter = SpatialQueryFilter::from_mask(MAP_AND_PLAYERS);
+        let filter = SpatialQueryFilter::from_mask(WHAT_IS_GROUND);
         let hit = self.spatial.cast_ray_predicate(
             from,
             Dir3::NEG_Y,
@@ -466,7 +466,7 @@ impl MapWorld<'_, '_> {
 
     /// The first of the wanted bodies on the way.
     pub fn first(&self, path: Path, wanted: &dyn Fn(Entity) -> bool) -> Option<Contact> {
-        let filter = SpatialQueryFilter::from_mask(MAP_AND_PLAYERS);
+        let filter = SpatialQueryFilter::from_mask(WHAT_IS_GROUND);
         let ball = (path.thickness > 0.0).then(|| Collider::sphere(path.thickness));
         // (Avian's `ignore_origin_penetration` still reports what the ball moves towards.)
         let touched = match &ball {
@@ -517,7 +517,7 @@ impl MapWorld<'_, '_> {
             &Collider::sphere(radius),
             soles,
             Quat::IDENTITY,
-            &SpatialQueryFilter::from_mask(MAP_AND_PLAYERS),
+            &SpatialQueryFilter::from_mask(WHAT_IS_GROUND),
             |entity| {
                 is_carried = entity != player && self.is_solid(entity);
                 !is_carried

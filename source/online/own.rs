@@ -136,10 +136,11 @@ pub(super) fn follow(
                 own.appear(&mut commands, place_of(position));
                 *view = View::Eyes;
             }
-            Effect::Died { player, .. } if player == me => {
+            Effect::Died { player, killer, .. } if player == me => {
                 own.die(&mut commands);
                 if let Some(camera) = cameras.iter().next() {
-                    *view = View::death(own.transform.translation, camera);
+                    let remains = online.round().and_then(|round| round.remains(killer));
+                    *view = View::death(own.transform.translation, remains, camera);
                 }
             }
             Effect::Pushed { velocity } => {

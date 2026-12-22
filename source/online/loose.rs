@@ -1,5 +1,5 @@
 //! The bodies of items that lie on the map. They are loose, and every player's computer moves
-//! its own copy, like in the original.
+//! its own copy, like in the original. What is left of players rolls in the same way.
 
 use super::map::Volume;
 use crate::controller::ITEMS;
@@ -87,26 +87,37 @@ pub(super) fn volume(item: i32) -> Option<&'static Volume> {
     of(item).map(|body| &body.volume)
 }
 
+fn surface(friction: f32, rule: CoefficientCombine) -> (Friction, Restitution) {
+    (
+        Friction::new(friction).with_combine_rule(rule),
+        Restitution::ZERO.with_combine_rule(rule),
+    )
+}
+
+/// Something that falls, rolls and lies, with the material "Item".
+pub fn rolling() -> impl Bundle {
+    (
+        RigidBody::Dynamic,
+        surface(FRICTION, CoefficientCombine::Max),
+        AngularDamping(SPIN_DRAG),
+        MaxAngularSpeed(FASTEST_SPIN),
+    )
+}
+
 /// Lets an item fall, roll and lie. Players walk through it.
 pub(super) fn loosen(entity: &mut EntityCommands, item: i32) {
     let Some(body) = of(item) else {
         return;
     };
-    let (friction, rule) = if body.is_rough {
-        (FRICTION, CoefficientCombine::Max)
-    } else {
-        (0.0, CoefficientCombine::Min)
-    };
     entity.insert((
-        RigidBody::Dynamic,
+        rolling(),
         body.volume.solid(),
         ColliderDensity(body.density),
         ITEMS,
-        Friction::new(friction).with_combine_rule(rule),
-        Restitution::ZERO.with_combine_rule(rule),
-        AngularDamping(SPIN_DRAG),
-        MaxAngularSpeed(FASTEST_SPIN),
     ));
+    if !body.is_rough {
+        entity.insert(surface(0.0, CoefficientCombine::Min));
+    }
 }
 
 #[cfg(test)]

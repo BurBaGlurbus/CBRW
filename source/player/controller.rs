@@ -687,17 +687,23 @@ impl FpsController {
     }
 }
 
-/// Unity's layers "Player", "GroundOnly" and "Item": some bodies of an online game only collide
-/// with the map, so players have a layer of their own. Everything else has Avian's first one.
+/// Unity's layers "Player", "GroundOnly", "Item" and "Object": some bodies of an online game
+/// only collide with the map, so players have a layer of their own. Everything else has Avian's
+/// first one. Of the objects only the remains of dead players are here, the others are parts of
+/// the map.
 pub const MAP_BIT: u32 = 1;
 const PLAYER_BIT: u32 = 1 << 1;
 const GROUND_ONLY_BIT: u32 = 1 << 2;
 const ITEM_BIT: u32 = 1 << 3;
+const OBJECT_BIT: u32 = 1 << 4;
 pub const PLAYERS: CollisionLayers = CollisionLayers::from_bits(PLAYER_BIT, u32::MAX);
 pub const GROUND_ONLY: CollisionLayers = CollisionLayers::from_bits(GROUND_ONLY_BIT, MAP_BIT);
-pub const ITEMS: CollisionLayers = CollisionLayers::from_bits(ITEM_BIT, MAP_BIT | ITEM_BIT);
+pub const ITEMS: CollisionLayers =
+    CollisionLayers::from_bits(ITEM_BIT, MAP_BIT | ITEM_BIT | OBJECT_BIT);
+pub const OBJECTS: CollisionLayers =
+    CollisionLayers::from_bits(OBJECT_BIT, WHAT_IS_GROUND.0 | ITEM_BIT);
 /// What carries players and stops bullets (`whatIsGround`).
-pub const MAP_AND_PLAYERS: LayerMask = LayerMask(MAP_BIT | PLAYER_BIT);
+pub const WHAT_IS_GROUND: LayerMask = LayerMask(MAP_BIT | PLAYER_BIT | OBJECT_BIT);
 
 /// Everything needed for a controllable player body.
 pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
@@ -1393,7 +1399,7 @@ struct Ctx<'a, 'w, 's> {
 
 impl Ctx<'_, '_, '_> {
     fn filter(&self) -> SpatialQueryFilter {
-        SpatialQueryFilter::from_excluded_entities([self.entity]).with_mask(MAP_AND_PLAYERS)
+        SpatialQueryFilter::from_excluded_entities([self.entity]).with_mask(WHAT_IS_GROUND)
     }
     /// `obf_5fbdc`: `Physics.Raycast` 1 m down from the Feet child, `whatIsGround`.
     fn ground_ray(&self, stance: Stance) -> bool {

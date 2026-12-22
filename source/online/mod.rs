@@ -10,7 +10,7 @@ pub mod combat;
 pub mod controls;
 mod hazards;
 pub mod level;
-mod loose;
+pub mod loose;
 pub mod map;
 pub mod modes;
 pub mod motion;
@@ -21,7 +21,7 @@ pub mod view;
 
 use crate::controller::{FpsController, FpsLook, MovementEvents, Stance};
 use crate::net::client::{Client, News, OwnBody};
-use crate::net::convert::{look_to_packet, vector};
+use crate::net::convert::{look_to_packet, rotation, vector};
 use crate::net::host::{BanList, Host, HostSettings};
 use crate::net::movement::OwnMovement;
 use crate::net::packet::PlayerId;
@@ -354,6 +354,18 @@ impl Online {
 
     pub fn me(&self) -> PlayerId {
         self.link.me()
+    }
+
+    /// Where somebody's body is, or was when they died, in Bevy's axes. The object that is this
+    /// player in the original never turns, only the camera does.
+    pub fn body_of(&self, player: PlayerId) -> Option<Transform> {
+        let body = &self.round()?.player(player)?.body;
+        let turn = if player == self.me() {
+            Quat::IDENTITY
+        } else {
+            rotation(body.rotation)
+        };
+        Some(Transform::from_translation(vector(body.position)).with_rotation(turn))
     }
 
     pub fn link(&self) -> &dyn Link {
