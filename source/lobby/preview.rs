@@ -77,7 +77,7 @@ enum Step {
     FaceWall,
     /// Looks so many metres to the right of the place that it is held to look at.
     LookBeside(f32),
-    /// Is not held any more.
+    /// Is not held any more. After the sights the player is back where they were before.
     Stand,
     /// Goes on when the crab has come so far in this clip.
     Clip(Motion, f32),
@@ -85,14 +85,16 @@ enum Step {
     Rest,
     /// Takes a picture of each kind of sign and of each kind of part that the map has.
     Sights,
+    /// Looks at the map from where the original shows it before a round.
+    Overlook,
     /// An effect, the way that it is turned to if its caller chooses that, how many metres
     /// ahead it starts, and the seconds until the picture.
     Show(Fx, Option<Vec3>, f32, f32),
 }
 
 use Step::{
-    Clip, Do, FaceWall, Follow, LookBeside, Picture, Rest, Show, Sights, Sit, Stand, Until, Wait,
-    Watch,
+    Clip, Do, FaceWall, Follow, LookBeside, Overlook, Picture, Rest, Show, Sights, Sit, Stand,
+    Until, Wait, Watch,
 };
 
 /// The first three of a [`Show`].
@@ -177,7 +179,25 @@ const ARRIVAL: &[Step] = &[
     }),
 ];
 
-const SIGHTS: &[Step] = &[Wait(1.5), Sights, Stand];
+/// Slabs, blocks, and platforms come and go while the last pictures are taken.
+const SIGHTS: &[Step] = &[
+    Wait(1.5),
+    Sights,
+    Overlook,
+    Wait(1.0),
+    Picture("above-1"),
+    Wait(1.0),
+    Picture("above-2"),
+    Wait(1.0),
+    Picture("above-3"),
+    Wait(1.0),
+    Picture("above-4"),
+    Wait(1.0),
+    Picture("above-5"),
+    Wait(1.0),
+    Picture("above-6"),
+    Stand,
+];
 
 const ROUND: &[Step] = &[
     Wait(1.5),
@@ -534,8 +554,9 @@ fn visit(world: &mut World) {
     let interest = |id| {
         let has_role = round.is_some_and(|round| round.facts().marked.contains(&id));
         let player = round.and_then(|round| round.player(id));
+        let is_alive = player.is_some_and(|player| player.alive);
         let has_item = player.is_some_and(|player| player.item.is_some());
-        (has_role, has_item)
+        (is_alive, has_role, has_item)
     };
     let guest = others.iter(world).max_by_key(|(id, _)| interest(id.0));
     if let Some(goal) = guest.map(|(_, place)| place.translation) {
@@ -809,6 +830,8 @@ struct Tour {
     /// Where the player is held, what they look at, and how many metres to the right of it.
     seat: Option<(Vec3, Vec3)>,
     aside: f32,
+    /// Where they were before the sights, and what they looked at.
+    home: Option<(Vec3, Vec3)>,
     /// What there is still to see, the next one last.
     sights: Option<Vec<Sight>>,
 }
@@ -824,6 +847,7 @@ impl Default for Tour {
             is_taken: false,
             seat: None,
             aside: 0.0,
+            home: None,
             sights: None,
         }
     }
@@ -844,9 +868,21 @@ impl Tour {
         false
     }
 
+    /// Remembers where the player was when they went to see the sights.
+    fn leave_home(&mut self, world: &mut World) {
+        if self.home.is_none() {
+            let mut own = world.query::<(&Position, &FpsLook)>();
+            self.home = own.iter(world).next().map(|(place, look)| {
+                let turn = Quat::from_rotation_y(look.yaw.to_radians());
+                (place.0, place.0 + turn * Vec3::NEG_Z)
+            });
+        }
+    }
+
     /// Returns whether everything has been seen.
     fn see_the_sights(&mut self, world: &mut World) -> bool {
         const LOOK: f32 = 1.2;
+        self.leave_home(world);
         let Some(sights) = &self.sights else {
             self.sights = world.run_system_cached(find_sights).ok();
             return self.sights.is_none();
@@ -959,6 +995,9 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
         }
         Stand => {
             tour.seat = None;
+            if let Some(home) = tour.home.take() {
+                sit(world, home);
+            }
             true
         }
         FaceWall => {
@@ -982,6 +1021,15 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
         }
         Show(fx, way, distance, seconds) => tour.show(world, (fx, way, distance), seconds),
         Sights => tour.see_the_sights(world),
+        Overlook => {
+            tour.leave_home(world);
+            let overview = world.resource::<MapFacts>().overview;
+            tour.seat = overview.map(|overview| {
+                let ahead = overview.rotation * Vec3::NEG_Z;
+                (overview.position, overview.position + ahead)
+            });
+            true
+        }
     };
     if let Some((place, sight)) = tour.seat {
         let right = (sight - place).cross(Vec3::Y).normalize_or_zero();
