@@ -345,8 +345,7 @@ fn carry(
     mut shelf: Shelf,
     (mut hand, mut muzzle): (Local<Hand>, ResMut<Muzzle>),
     mut cues: MessageReader<CombatCue>,
-    cameras: Query<Entity, With<FpsCamera>>,
-    bodies: Query<Body>,
+    (cameras, bodies): (Query<Entity, With<FpsCamera>>, Query<Body>),
     mut places: Query<(&mut Transform, &mut Visibility), With<Joint>>,
 ) {
     let camera = cameras.iter().next();
@@ -415,12 +414,14 @@ fn carry(
     });
 }
 
+type Fire = (With<Show>, Without<ItemModel>);
+
 /// The camera of the items draws the fire of a bomb as well. Here the main camera draws all
 /// particles, so the fire goes to where that sees it at the same place in the same size.
 fn hold_fire(
     cameras: Query<&Projection, With<FpsCamera>>,
     items: Query<(&Transform, &ChildOf), With<ItemModel>>,
-    mut fires: Query<(&mut Transform, &ChildOf), (With<Show>, Without<ItemModel>)>,
+    mut fires: Query<(&mut Transform, &ChildOf), Fire>,
 ) {
     for (mut fire, item) in &mut fires {
         let Ok((item, camera)) = items.get(item.parent()) else {

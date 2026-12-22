@@ -234,9 +234,11 @@ fn draw_writings(
     }
 }
 
+type Faded = (With<Writing>, Changed<Opacity>);
+
 /// Changes how strong a text shows.
 fn fade_writings(
-    writings: Query<(&Opacity, &MeshMaterial3d<LetterMaterial>), (With<Writing>, Changed<Opacity>)>,
+    writings: Query<(&Opacity, &MeshMaterial3d<LetterMaterial>), Faded>,
     mut materials: ResMut<Assets<LetterMaterial>>,
 ) {
     for (opacity, material) in &writings {

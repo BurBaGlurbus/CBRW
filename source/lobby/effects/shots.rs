@@ -269,10 +269,10 @@ mod tests {
             assert_eq!(marks.oldest(), None);
             marks.put(mark, number as f32);
         }
-        for number in 0..3 {
+        for (number, &mark) in walls.iter().enumerate().take(3) {
             let oldest = marks.oldest();
-            assert_eq!(oldest, Some((walls[number], number as f32)));
-            marks.put(walls[number], number as f32);
+            assert_eq!(oldest, Some((mark, number as f32)));
+            marks.put(mark, number as f32);
         }
         assert_eq!(marks.slots.len(), MOST_MARKS);
     }

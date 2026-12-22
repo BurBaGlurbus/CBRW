@@ -89,7 +89,7 @@ fn show(
         transform.scale = Vec2::splat(bar.0);
         visibility.set_if_neq(Visibility::Inherited);
     }
-    let goal = round.facts().crab_health as f32 / FULL_HEALTH as f32;
+    let goal = round.facts().crab_health / FULL_HEALTH as f32;
     for (mut filling, mut node) in &mut fillings {
         if (filling.0 - goal).abs() > 1e-4 {
             filling.0 = approach(filling.0, goal, CHANGE, seconds);

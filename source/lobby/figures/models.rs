@@ -43,7 +43,7 @@ const FORMAT: u32 = 7;
 /// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
 /// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
 /// colours are written. This looks the same over sand.
-const MARK_LIGHT: LinearRgba = LinearRgba::new(0.318, 0.0255, 0.03, 0.364);
+const MARK_LIGHT: LinearRgba = LinearRgba::new(0.3182, 0.0255, 0.03, 0.364);
 
 /// One material of a mesh: the first of its vertices and corners in the files, and how many
 /// there are.

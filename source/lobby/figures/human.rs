@@ -100,7 +100,7 @@ impl Pose {
             sum.place += share * pose.place;
             // A turn and its negative are the same.
             let share_of_turn = share * sum.turn.dot(pose.turn).signum();
-            sum.turn = sum.turn + pose.turn * share_of_turn;
+            sum.turn += pose.turn * share_of_turn;
             sum.yaw += share * pose.yaw;
             sum.height += share * pose.height;
         }

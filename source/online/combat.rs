@@ -196,8 +196,7 @@ impl Swing {
 pub(super) fn attack(
     time: Res<Time>,
     controls: Controls,
-    eyes: Eyes,
-    sight: Sight,
+    (eyes, sight): (Eyes, Sight),
     mut online: ResMut<Online>,
     muzzle: Res<Muzzle>,
     (mut swing, mut recoil): (ResMut<Swing>, ResMut<Recoil>),
