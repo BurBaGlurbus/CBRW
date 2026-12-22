@@ -90,16 +90,22 @@ impl Scene {
             .collect()
     }
 
+    /// The host announces a map and lets this player in as soon as they ask.
+    fn load(&mut self, map: i32, mode: i32) {
+        self.host_says(&HostPacket::LoadMap { map, mode });
+        assert_eq!(self.step(), [Event::LoadMap { map, mode }]);
+        self.session.map_loaded();
+        self.run(1.0);
+        self.host_says(&HostPacket::EnterGame);
+        assert_eq!(self.run(1.5), [Event::EnterMap]);
+        self.lobby.take_sent();
+        self.session.scene_started(&mut self.link);
+    }
+
     /// Goes through the whole join sequence.
     fn join(&mut self) {
         self.step();
-        self.host_says(&HostPacket::LoadMap { map: 6, mode: 0 });
-        self.step();
-        self.session.map_loaded();
-        self.step();
-        self.host_says(&HostPacket::EnterGame);
-        assert_eq!(self.step(), [Event::EnterMap]);
-        self.session.scene_started(&mut self.link);
+        self.load(6, 0);
         let spawn = spawn(ME);
         self.host_says(&spawn);
         assert_eq!(self.step(), [Event::Host(spawn)]);
@@ -131,12 +137,7 @@ fn joining_follows_the_original_order() {
     );
     assert_eq!(
         scene.sent_to(HOST),
-        [
-            InboundToHost::Peer(PeerPacket::HandShake),
-            InboundToHost::Client(ClientPacket::SerializedInventory {
-                inventory: Blob(Vec::new())
-            }),
-        ]
+        [InboundToHost::Peer(PeerPacket::HandShake)]
     );
 
     let dorm = HostPacket::LoadMap { map: 6, mode: 0 };
@@ -144,11 +145,18 @@ fn joining_follows_the_original_order() {
     assert_eq!(scene.step(), [Event::LoadMap { map: 6, mode: 0 }]);
     // The host repeats itself while the map loads.
     scene.host_says(&dorm);
-    assert_eq!(scene.step(), []);
+    assert_eq!(scene.run(0.4), []);
+    let cosmetics = ClientPacket::SerializedInventory {
+        inventory: Blob(Vec::new()),
+    };
+    assert_eq!(
+        scene.requests(),
+        [cosmetics],
+        "the menu is still fading out"
+    );
+    assert_eq!(scene.run(5.0), []);
     assert_eq!(scene.requests(), [ClientPacket::StartedLoading]);
 
-    assert_eq!(scene.run(5.0), []);
-    assert_eq!(scene.requests(), [], "nothing to say while loading");
     scene.session.map_loaded();
     scene.host_says(&HostPacket::LoadingState { state: 2 });
     assert_eq!(
@@ -165,14 +173,13 @@ fn joining_follows_the_original_order() {
     );
 
     scene.host_says(&HostPacket::EnterGame);
-    assert_eq!(scene.step(), [Event::EnterMap]);
+    assert_eq!(scene.run(1.0), [Event::EnterMap]);
     scene.lobby.take_sent();
     scene.session.scene_started(&mut scene.link);
+    // The lobby has no freeze time to ask for.
     assert_eq!(
         scene.requests(),
         [
-            ClientPacket::GameModeLoaded,
-            ClientPacket::RequestFreezeTime,
             ClientPacket::RequestToSpawn {
                 streamer_mode: false
             },
@@ -180,6 +187,37 @@ fn joining_follows_the_original_order() {
             ClientPacket::VoiceEnabled { enabled: false },
         ]
     );
+}
+
+#[test]
+fn a_round_starts_with_a_question_for_the_time() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.load(14, 4);
+    assert_eq!(
+        scene.requests()[..3],
+        [
+            ClientPacket::RequestFreezeTime,
+            ClientPacket::GameModeLoaded,
+            ClientPacket::RequestToSpawn {
+                streamer_mode: false
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_host_gets_the_cosmetics_whenever_it_asks() {
+    let mut scene = Scene::new();
+    scene.join();
+    for _ in 0..2 {
+        scene.host_says(&HostPacket::RequestCosmetics);
+        assert_eq!(scene.step(), []);
+        assert!(matches!(
+            scene.requests()[..],
+            [ClientPacket::SerializedInventory { .. }]
+        ));
+    }
 }
 
 #[test]
@@ -198,13 +236,7 @@ fn a_silent_host_is_asked_for_the_map_again() {
 fn spawning_is_requested_until_it_happens() {
     let mut scene = Scene::new();
     scene.join();
-    scene.host_says(&HostPacket::LoadMap { map: 1, mode: 4 });
-    scene.step();
-    scene.session.map_loaded();
-    scene.step();
-    scene.host_says(&HostPacket::EnterGame);
-    scene.step();
-    scene.session.scene_started(&mut scene.link);
+    scene.load(1, 4);
     let spawn_requests = |scene: &Scene| {
         let requests = scene.requests();
         let wanted = |p: &&ClientPacket| matches!(p, ClientPacket::RequestToSpawn { .. });
@@ -231,10 +263,64 @@ fn the_next_map_can_start_at_any_time() {
     scene.host_says(&HostPacket::LoadMap { map: 3, mode: 2 });
     assert_eq!(scene.step(), [Event::LoadMap { map: 3, mode: 2 }]);
     scene.session.map_loaded();
-    // And again while this player waits.
+    // It repeats itself while this player waits, which the original ignores as well.
     scene.host_says(&HostPacket::LoadMap { map: 3, mode: 2 });
-    assert_eq!(scene.step(), [Event::LoadMap { map: 3, mode: 2 }]);
+    assert_eq!(scene.step(), []);
+    assert_eq!(scene.session.stage(), Stage::WaitingToEnter);
+    // The same map with another mode is another round.
+    scene.host_says(&HostPacket::LoadMap { map: 3, mode: 4 });
+    assert_eq!(scene.step(), [Event::LoadMap { map: 3, mode: 4 }]);
     assert_eq!(scene.session.stage(), Stage::Loading);
+}
+
+#[test]
+fn a_map_that_loads_at_once_still_waits_for_the_fade() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.host_says(&HostPacket::LoadMap { map: 14, mode: 2 });
+    scene.step();
+    scene.session.map_loaded();
+    // Meant for the map before.
+    scene.host_says(&HostPacket::EnterGame);
+    assert_eq!(scene.run(0.4), []);
+    assert_eq!(scene.requests(), []);
+    assert_eq!(scene.run(0.2), []);
+    assert_eq!(
+        scene.requests(),
+        [ClientPacket::StartedLoading, ClientPacket::RequestEnterGame]
+    );
+}
+
+#[test]
+fn a_slow_computer_enters_without_asking_once_the_door_is_open() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.host_says(&HostPacket::LoadMap { map: 14, mode: 2 });
+    scene.run(10.0);
+    scene.host_says(&HostPacket::EnterGame);
+    assert_eq!(scene.run(5.0), []);
+    scene.session.map_loaded();
+    assert_eq!(scene.step(), [Event::EnterMap]);
+    assert_eq!(scene.requests(), [ClientPacket::StartedLoading]);
+}
+
+#[test]
+fn the_win_screen_lasts_until_the_host_goes_on() {
+    let mut scene = Scene::new();
+    scene.join();
+    let winner = HostPacket::ShowWinner {
+        winner: FRIEND,
+        prize: 2_000_000,
+    };
+    scene.host_says(&winner);
+    scene.host_says(&spawn(FRIEND));
+    assert_eq!(scene.step(), [Event::Host(winner)]);
+    assert_eq!(scene.session.stage(), Stage::WinScreen);
+    scene.lobby.take_sent();
+    assert_eq!(scene.run(20.0), []);
+    assert_eq!(scene.requests(), [], "no ping without a round");
+    scene.load(6, 0);
+    assert_eq!(scene.session.stage(), Stage::InRound);
 }
 
 #[test]
@@ -435,6 +521,8 @@ fn packets_that_get_a_player_banned_are_never_sent() {
 fn the_ping_is_measured_and_reported() {
     let mut scene = Scene::new();
     scene.join();
+    // A ping from the last frame of joining would be answered a frame late.
+    scene.host.receive();
     for _ in 0..200 {
         scene.step();
         for message in scene.host.receive() {

@@ -233,7 +233,7 @@ fn text_is_ascii_like_the_original() {
     assert_eq!(
         ClientPacket::decode(&packet.encode()),
         Ok(ClientPacket::ChatMessage {
-            text: "h?llo ?".into()
+            text: "h?llo ??".into()
         })
     );
 }

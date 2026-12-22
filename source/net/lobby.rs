@@ -1,6 +1,8 @@
 //! What a Crab Game host publishes about its lobby and the rules for joining one
 //! (`ServerList`, `SerevrUIPrefab.SetUI` `0x147BB70`, `SteamManager.LobbyEnter` `0x1154970`).
 
+use super::tables::{MAPS, MODES};
+
 /// Crab Game on Steam.
 pub const APP_ID: u32 = 1_782_210;
 
@@ -157,13 +159,21 @@ impl Search {
 
 /// The settings a host writes when it opens a lobby (`LobbyManager` `0xD14460`,
 /// `StartLobby` `0xD123D0`). This client always says that it is not the original game.
+///
+/// `maps` and `modes` say for each number whether the host may choose it.
 pub fn host_settings(
     name: &str,
     voice_chat: bool,
-    maps: &[bool],
-    modes: &[bool],
+    maps: &[bool; MAPS.len()],
+    modes: &[bool; MODES.len()],
 ) -> Vec<(&'static str, String)> {
-    let digits = |on: &[bool]| on.iter().map(|&on| if on { '1' } else { '0' }).collect();
+    let digit = |on: &bool| if *on { '1' } else { '0' };
+    // The list has no place for the lobby and practice (`skipAsString`).
+    let selectable = modes
+        .iter()
+        .zip(&MODES)
+        .filter(|(_, mode)| !mode.kind.is_free_play())
+        .map(|(on, _)| digit(on));
     vec![
         (key::VERSION, GAME_VERSION.to_owned()),
         (key::NAME, name.to_owned()),
@@ -174,8 +184,8 @@ pub fn host_settings(
             if voice_chat { "True" } else { "False" }.to_owned(),
         ),
         (key::MARK, MARK_VALUE.to_owned()),
-        (key::MAPS, digits(maps)),
-        (key::MODES, digits(modes)),
+        (key::MAPS, maps.iter().map(digit).collect()),
+        (key::MODES, selectable.collect()),
         (key::MODIFIED_HOST, "True".to_owned()),
     ]
 }
@@ -293,14 +303,20 @@ mod tests {
 
     #[test]
     fn a_host_says_that_it_is_not_the_original_game() {
-        let settings = host_settings("Test", false, &[true, false, true], &[false, true]);
+        let mut maps = [true; MAPS.len()];
+        maps[1] = false;
+        let mut modes = [true; MODES.len()];
+        modes[1] = false;
+        let settings = host_settings("Test", false, &maps, &modes);
         let value = |key| {
             let found = settings.iter().find(|(name, _)| *name == key);
             found.map(|(_, value)| value.as_str())
         };
         assert_eq!(value("AllMaps"), Some("True"));
-        assert_eq!(value("Maps"), Some("101"));
-        assert_eq!(value("Modes"), Some("01"));
+        let maps = value("Maps").expect("maps are listed");
+        assert!(maps.len() == 62 && maps.starts_with("1011"), "{maps}");
+        // 17 modes: neither the Waiting Room, number 0, nor Practice, number 13.
+        assert_eq!(value("Modes"), Some("01111111111111111"));
         assert_eq!(value("Voice Chat"), Some("False"));
     }
 }

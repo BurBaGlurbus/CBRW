@@ -12,6 +12,7 @@ use super::packet::{
     CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, HostPacket, LeaveReason, LoadingState,
     PeerPacket, PlayerId,
 };
+use super::tables::net_mode;
 use super::transport::{Connection, Incoming, Link};
 use super::wire::Blob;
 use bevy::math::Vec3;
@@ -22,6 +23,9 @@ const CONNECTION_CHECK: f64 = 10.0;
 /// Seconds between two requests for the map. The original asks with every connection check;
 /// today's Steam often loses the first messages of a new connection, so this asks sooner.
 const MAP_REQUEST: f64 = 3.0;
+/// `Transition.StartTransition` `0x15F31D0`: the old map fades out before the new one loads.
+/// The host fades as well and would mix up the two maps if anybody were faster.
+const FADE: f64 = 0.5;
 /// `LoadingScreen.RequestEnterGame` `0x12AC400`.
 const ENTER_REQUEST: f64 = 1.0;
 /// `GameManager.RequestSpawn` `0xE2B0F0`.
@@ -54,6 +58,8 @@ pub enum Stage {
     /// The host lets this player in; the world is being built.
     Entering,
     InRound,
+    /// The game is over and its winner is shown until the host goes back to the lobby.
+    WinScreen,
     /// The lobby is over for this player.
     Left,
 }
@@ -110,6 +116,12 @@ pub struct Session {
     map: Option<(i32, i32)>,
     members: BTreeMap<PlayerId, Member>,
     streamer_mode: bool,
+    /// When to tell the host that this computer loads the map.
+    loading_starts: Option<f64>,
+    /// The host has opened the door, which the loading screen notices at its next request.
+    admitted: bool,
+    /// The host needs this player's cosmetics.
+    inventory_wanted: bool,
     /// This player has a body or watches.
     spawned: bool,
     entered_at: f64,
@@ -135,6 +147,9 @@ impl Session {
             map: None,
             members: BTreeMap::new(),
             streamer_mode,
+            loading_starts: None,
+            admitted: false,
+            inventory_wanted: true,
             spawned: false,
             entered_at: now,
             now,
@@ -154,6 +169,11 @@ impl Session {
 
     pub fn host(&self) -> PlayerId {
         self.host
+    }
+
+    /// Numbers of the current map and mode (`net::tables`).
+    pub fn map(&self) -> Option<(i32, i32)> {
+        self.map
     }
 
     /// Everybody in the lobby except this player.
@@ -188,7 +208,7 @@ impl Session {
             match message.channel {
                 CHANNEL_FROM_HOST if message.from == self.host => {
                     if let Ok(packet) = HostPacket::decode(&message.bytes) {
-                        self.hear_host(link, packet, &mut events);
+                        self.hear_host(packet, &mut events);
                     }
                 }
                 CHANNEL_TO_HOST => events.extend(self.hear_player(message)),
@@ -197,7 +217,7 @@ impl Session {
         }
         if self.stage != Stage::Left {
             self.connect(link);
-            self.repeat_requests(link);
+            self.repeat_requests(link, &mut events);
         }
         events
     }
@@ -210,17 +230,23 @@ impl Session {
         }
     }
 
-    /// The world from [`Event::EnterMap`] exists (`GameManager.Start` `0xE2A7C0`).
-    pub fn scene_started(&mut self, link: &mut dyn Link) {
+    /// The world from [`Event::EnterMap`] exists (`GameManager.Start` `0xE2A7C0`). Returns
+    /// `false` when the host has moved on in the meantime.
+    pub fn scene_started(&mut self, link: &mut dyn Link) -> bool {
         if self.stage != Stage::Entering {
-            return;
+            return false;
         }
         self.stage = Stage::InRound;
         self.spawn_request = Repeat::after(self.now, SPAWN_REQUEST);
-        self.send(link, &ClientPacket::GameModeLoaded);
-        self.send(link, &ClientPacket::RequestFreezeTime);
+        let mode = self.map.and_then(|(_, mode)| net_mode(mode));
+        if mode.is_some_and(|mode| !mode.kind.is_free_play()) {
+            // `GameMode.Init` `0x105C880`; the lobby and practice have their own.
+            self.send(link, &ClientPacket::RequestFreezeTime);
+            self.send(link, &ClientPacket::GameModeLoaded);
+        }
         self.request_spawn(link);
         self.send(link, &ClientPacket::VoiceEnabled { enabled: false });
+        true
     }
 
     /// Sends a packet to the host. Returns `false` for what an unmodified game never sends:
@@ -297,32 +323,40 @@ impl Session {
                 }
                 link.close(player);
             }
-            let first_time = !std::mem::replace(&mut member.greeted, true);
+            member.greeted = true;
             link.accept(player);
             let hello = PeerPacket::HandShake;
             link.send(player, CHANNEL_TO_HOST, hello.delivery(), &hello.encode());
-            if player == self.host && first_time {
-                // The equipped cosmetics, signed by Steam. This client has none to show.
-                let inventory = ClientPacket::SerializedInventory {
-                    inventory: Blob(Vec::new()),
-                };
-                link.send(
-                    player,
-                    CHANNEL_TO_HOST,
-                    inventory.delivery(),
-                    &inventory.encode(),
-                );
-            }
         }
     }
 
-    fn repeat_requests(&mut self, link: &mut dyn Link) {
+    fn repeat_requests(&mut self, link: &mut dyn Link, events: &mut Vec<Event>) {
+        // The original sends its cosmetics as soon as it enters the lobby. A host that has
+        // not registered the player by then fails to handle them and drops what other players
+        // sent in the same moment, so this waits for the host's first word.
+        if self.inventory_wanted && self.map.is_some() {
+            self.inventory_wanted = false;
+            // The equipped cosmetics, signed by Steam. This client has none to show.
+            let inventory = Blob(Vec::new());
+            self.send(link, &ClientPacket::SerializedInventory { inventory });
+        }
+        if self.loading_starts.is_some_and(|due| self.now >= due) {
+            self.loading_starts = None;
+            self.send(link, &ClientPacket::StartedLoading);
+        }
         match self.stage {
             Stage::WaitingForMap if self.map_request.is_due(self.now) => {
                 self.send(link, &ClientPacket::RequestLoadMap);
             }
-            Stage::WaitingToEnter if self.enter_request.is_due(self.now) => {
-                self.send(link, &ClientPacket::RequestEnterGame);
+            Stage::WaitingToEnter
+                if self.loading_starts.is_none() && self.enter_request.is_due(self.now) =>
+            {
+                if self.admitted {
+                    self.stage = Stage::Entering;
+                    events.push(Event::EnterMap);
+                } else {
+                    self.send(link, &ClientPacket::RequestEnterGame);
+                }
             }
             Stage::InRound => {
                 if !self.spawned && self.spawn_request.is_due(self.now) {
@@ -347,16 +381,19 @@ impl Session {
         self.send(link, &ClientPacket::RequestAllPlayers);
     }
 
-    fn hear_host(&mut self, link: &mut dyn Link, packet: HostPacket, events: &mut Vec<Event>) {
+    fn hear_host(&mut self, packet: HostPacket, events: &mut Vec<Event>) {
         match packet {
             HostPacket::LoadMap { map, mode } => {
-                if self.stage == Stage::Loading && self.map == Some((map, mode)) {
+                // A host that is asked twice answers twice (`ClientHandle.LoadMap` `0xD3E920`).
+                let on_the_way = matches!(self.stage, Stage::Loading | Stage::WaitingToEnter);
+                if on_the_way && self.map == Some((map, mode)) {
                     return;
                 }
                 self.stage = Stage::Loading;
                 self.map = Some((map, mode));
+                self.loading_starts = Some(self.now + FADE);
+                self.admitted = false;
                 self.spawned = false;
-                self.send(link, &ClientPacket::StartedLoading);
                 events.push(Event::LoadMap { map, mode });
             }
             HostPacket::LoadingState { state } => {
@@ -364,21 +401,26 @@ impl Session {
                     events.push(Event::Waiting(state.into()));
                 }
             }
+            // After ten seconds the host lets everybody in. Whoever still loads then must not
+            // ask any more: the host would take that as too late and make them watch.
             HostPacket::EnterGame => {
-                if self.stage == Stage::WaitingToEnter {
-                    self.stage = Stage::Entering;
-                    events.push(Event::EnterMap);
-                }
+                let loading = matches!(self.stage, Stage::Loading | Stage::WaitingToEnter);
+                self.admitted |= loading && self.loading_starts.is_none();
             }
             HostPacket::LobbyClosed { reason } => {
                 self.stage = Stage::Left;
                 events.push(Event::Left(Leaving::Told(reason.into())));
             }
+            HostPacket::RequestCosmetics => self.inventory_wanted = true,
             HostPacket::LobbySettings { .. } | HostPacket::SerializedInventory { .. } => {
                 events.push(Event::Host(packet));
             }
             // Everything else needs the round's world, as in the original.
             _ if self.stage != Stage::InRound => {}
+            HostPacket::ShowWinner { .. } => {
+                self.stage = Stage::WinScreen;
+                events.push(Event::Host(packet));
+            }
             HostPacket::Ping { stamp } => self.measure_ping(&stamp),
             HostPacket::PlayerPosition { player, position } => {
                 if player != self.me {

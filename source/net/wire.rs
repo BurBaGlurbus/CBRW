@@ -238,12 +238,11 @@ fn ascii(byte: u8) -> char {
 
 impl Field for String {
     const MIN_BYTES: usize = 4;
-    /// The game writes the UTF-16 length but ASCII bytes. Those disagree for characters
-    /// outside the basic plane, so the length here is the number of bytes that follow.
+    /// .NET encodes UTF-16 units, so a character outside the basic plane becomes `??`.
     fn write(&self, out: &mut Writer) {
         let text: Vec<u8> = self
-            .chars()
-            .map(|c| u8::try_from(c).ok().filter(u8::is_ascii).unwrap_or(b'?'))
+            .encode_utf16()
+            .map(|unit| u8::try_from(unit).ok().filter(u8::is_ascii).unwrap_or(b'?'))
             .collect();
         (text.len() as i32).write(out);
         out.put(&text);
