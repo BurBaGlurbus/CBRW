@@ -302,15 +302,6 @@ impl Steam {
         self.lobby.as_ref().map(|lobby| lobby.id.raw())
     }
 
-    /// Changes one setting of a lobby that this player hosts.
-    pub fn set_lobby_data(&self, key: &str, value: &str) {
-        if let Some(lobby) = &self.lobby {
-            self.client
-                .matchmaking()
-                .set_lobby_data(lobby.id, key, value);
-        }
-    }
-
     /// Friends who are online, with their names.
     pub fn friends(&self) -> Vec<(PlayerId, String)> {
         let mut friends: Vec<(PlayerId, String)> = self
@@ -458,6 +449,14 @@ impl Link for Steam {
         let lobby = self.lobby.as_ref()?;
         let value = self.client.matchmaking().lobby_data(lobby.id, key)?;
         (!value.is_empty()).then_some(value)
+    }
+
+    fn set_lobby_data(&mut self, key: &str, value: &str) {
+        if let Some(lobby) = &self.lobby {
+            self.client
+                .matchmaking()
+                .set_lobby_data(lobby.id, key, value);
+        }
     }
 
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {

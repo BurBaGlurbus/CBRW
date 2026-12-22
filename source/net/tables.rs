@@ -72,12 +72,24 @@ impl ModeKind {
     pub fn is_free_play(self) -> bool {
         matches!(self, Self::Waiting | Self::Practice)
     }
+
+    /// Players collect points, and those with the fewest are out.
+    pub fn counts_points(self) -> bool {
+        matches!(self, Self::KingOfTheHill | Self::HatKing)
+    }
+
+    /// An item shows who has a special role, so nobody can drop it.
+    pub fn keeps_items(self) -> bool {
+        matches!(self, Self::Tag | Self::BombTag | Self::HideAndSeek)
+    }
 }
 
 /// The Dorm, where every lobby starts (`MapManager.defaultMap`).
 pub const DORM: i32 = 6;
 /// The Waiting Room (`GameModeManager.defaultMode`).
 pub const WAITING_ROOM: i32 = 0;
+/// Practice (`GameModeManager.practiceMode`).
+pub const PRACTICE: i32 = 13;
 
 const fn map(scene: u32, name: &'static str, size: MapSize) -> NetMap {
     NetMap { scene, name, size }

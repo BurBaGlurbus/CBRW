@@ -4,6 +4,8 @@
 //! the state of its own player, and gets back what to load, show and play ([`News`]). The
 //! same code plays the bots in the offline tests, because it needs no window and no physics.
 
+use super::hands::Hands;
+use super::items::{HeldItem, Item, SNOWBALL, Slot};
 use super::movement::{Movement, MovementSender, OwnMovement, Whereabouts};
 use super::packet::{ClientPacket, HostPacket, LoadingState, PlayerId};
 use super::round::{Effect, LobbyRules, Round};
@@ -22,6 +24,8 @@ const LONGEST_REPETITION: usize = 4;
 const HURT_BY_WORLD: i32 = -2;
 /// `object` in [`ClientPacket::DamagePlayer`] when nothing was thrown.
 const NO_OBJECT: i32 = -1;
+/// Seconds after which the host has ignored a throw, so the snowball can be thrown again.
+const THROW_LIMIT: f64 = 2.0;
 
 /// This player's body in the game's world.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,11 +58,14 @@ pub struct Client {
     session: Session,
     rules: LobbyRules,
     round: Option<Round>,
+    hands: Hands,
     sender: Option<MovementSender>,
     /// Players alive when the last map ended: the next round is as long as they need.
     starters: usize,
     /// The host has been told that this player watches them.
     watched: Option<PlayerId>,
+    /// When this player threw a snowball that the host has not confirmed yet.
+    thrown_at: Option<f64>,
     next_punch: f64,
     next_message: f64,
     now: f64,
@@ -71,9 +78,11 @@ impl Client {
             session: Session::new(now, link, streamer_mode),
             rules: LobbyRules::default(),
             round: None,
+            hands: Hands::default(),
             sender: None,
             starters: 0,
             watched: None,
+            thrown_at: None,
             next_punch: now,
             next_message: now,
             now,
@@ -87,6 +96,11 @@ impl Client {
     /// The round of the map that is shown, if there is one.
     pub fn round(&self) -> Option<&Round> {
         self.round.as_ref()
+    }
+
+    /// What this player carries.
+    pub fn hands(&self) -> &Hands {
+        &self.hands
     }
 
     /// Runs once in every frame. `own` is this player's body while it is in the world.
@@ -107,8 +121,9 @@ impl Client {
             self.follow(event, link, &mut news);
         }
         if let Some(round) = &mut self.round {
-            round.update(seconds);
+            news.extend(round.update(seconds).into_iter().map(News::Round));
         }
+        self.thrown_at = self.thrown_at.filter(|&at| now - at < THROW_LIMIT);
         if let Some(own) = own {
             self.send_movement(link, own);
         }
@@ -137,6 +152,8 @@ impl Client {
             return false;
         }
         self.round = Some(Round::new(link.me(), mode, self.starters, self.rules));
+        self.hands = Hands::default();
+        self.thrown_at = None;
         self.sender = None;
         self.watched = None;
         true
@@ -175,6 +192,100 @@ impl Client {
             && self
                 .session
                 .send(link, &ClientPacket::TryInteract { object })
+    }
+
+    /// Takes the item of a slot in the hand. This works before a round starts, too.
+    pub fn choose_slot(&mut self, link: &mut dyn Link, slot: usize) {
+        if self.round.as_ref().is_some_and(Round::is_alive) {
+            let packet = self.hands.choose(slot, self.now);
+            self.tell(link, packet);
+        }
+    }
+
+    /// Drops the item in the hand (`PlayerInventory.TryDropItem` `0x101AEE0`).
+    pub fn drop_item(&mut self, link: &mut dyn Link) -> bool {
+        let Some(held) = self.hands.held().filter(|_| self.can_act()) else {
+            return false;
+        };
+        let role = self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.mode.kind.keeps_items());
+        if role || held.item == SNOWBALL {
+            return false;
+        }
+        let packet = self.hands.lose(|item| item.object == held.object);
+        self.tell(link, packet);
+        let HeldItem { item, object, ammo } = held;
+        self.session
+            .send(link, &ClientPacket::TryDropItem { item, object, ammo })
+    }
+
+    /// The item that an attack would use now.
+    pub fn ready_item(&self) -> Option<(HeldItem, Item)> {
+        let snowball_flies = self.thrown_at.is_some();
+        self.hands
+            .ready(self.now)
+            .filter(|(held, _)| self.can_act() && !(snowball_flies && held.item == SNOWBALL))
+    }
+
+    /// Uses the item in the hand. `aim` is the view direction for melee weapons, and the
+    /// place in the world that the player aims at for everything else. A bullet hits at
+    /// once, so [`Client::hit`] comes first then.
+    pub fn use_item(&mut self, link: &mut dyn Link, aim: Vec3) -> Option<HeldItem> {
+        let (held, kind) = self.ready_item()?;
+        let packet = ClientPacket::UseItem {
+            item: held.item,
+            direction: aim,
+        };
+        if !self.session.send(link, &packet) {
+            return None;
+        }
+        self.hands.used(self.now);
+        if kind.slot == Slot::Throwable {
+            self.thrown_at = Some(self.now);
+        }
+        Some(held)
+    }
+
+    /// This player's bullet, blade or snowball has hit somebody. `direction` points from
+    /// the victim to where the hit came from, and `damage` is [`Round::hit_damage`].
+    pub fn hit(
+        &mut self,
+        link: &mut dyn Link,
+        target: PlayerId,
+        held: HeldItem,
+        direction: Vec3,
+        damage: i32,
+    ) -> bool {
+        self.round.is_some()
+            && self.session.send(
+                link,
+                &ClientPacket::DamagePlayer {
+                    target,
+                    damage,
+                    direction,
+                    item: held.item,
+                    object: held.object,
+                },
+            )
+    }
+
+    /// This player's snowball has hit the crab.
+    pub fn hit_crab(&mut self, link: &mut dyn Link, object: i32) -> bool {
+        let item = SNOWBALL;
+        self.round.is_some()
+            && self
+                .session
+                .send(link, &ClientPacket::DamageCrab { item, object })
+    }
+
+    /// Presses a button in Bustling Buttons.
+    pub fn press_button(&mut self, link: &mut dyn Link, button: i32) -> bool {
+        self.can_act()
+            && self
+                .session
+                .send(link, &ClientPacket::PressButton { button })
     }
 
     /// A fall or a deadly place hurts this player. The host tells everybody, and only its
@@ -270,6 +381,7 @@ impl Client {
             Event::Host(packet) => self.hear(packet),
         };
         for effect in effects {
+            self.follow_items(&effect, link);
             match effect {
                 Effect::Tell(packet) => {
                     self.session.send(link, &packet);
@@ -286,6 +398,35 @@ impl Client {
                 }
                 effect => news.push(News::Round(effect)),
             }
+        }
+    }
+
+    /// Keeps this player's inventory like the host's.
+    fn follow_items(&mut self, effect: &Effect, link: &mut dyn Link) {
+        let (me, now) = (link.me(), self.now);
+        let packet = match *effect {
+            Effect::ItemGiven { held } => self.hands.receive(held, now),
+            Effect::ItemPickedUp { player, held } if player == me => self.hands.pick_up(held, now),
+            Effect::ItemTaken { object } => self.hands.lose(|held| held.object == object),
+            // The snowball leaves the hand when it flies, not when it is thrown.
+            Effect::ItemUsed { player, item, .. } if player == me => {
+                self.thrown_at = None;
+                self.hands.lose(|held| held.item == item)
+            }
+            // The host drops what the dead carried.
+            Effect::Died { player, .. } if player == me => {
+                self.hands = Hands::default();
+                self.thrown_at = None;
+                None
+            }
+            _ => None,
+        };
+        self.tell(link, packet);
+    }
+
+    fn tell(&mut self, link: &mut dyn Link, packet: Option<ClientPacket>) {
+        if let Some(packet) = packet {
+            self.session.send(link, &packet);
         }
     }
 

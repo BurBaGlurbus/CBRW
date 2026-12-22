@@ -5,6 +5,8 @@
 //! happens in one moment is an [`Effect`]. Positions and angles keep the axes of the packets;
 //! the game turns them into its own (`net::convert`).
 
+use super::facts::{BombPlan, ModeFacts, PlatformPlan};
+use super::items::{HeldItem, Item, SNOWBALL, Slot, item};
 use super::movement::{OwnMovement, RemoteBody, Whereabouts};
 use super::packet::{ClientPacket, HostPacket, ModeState, PlayerAnimation, PlayerId};
 use super::tables::{ModeKind, NetMode, WAITING_ROOM, net_mode};
@@ -33,6 +35,17 @@ const PUNCH_PUSH: f32 = 10.0;
 const PUNCH_SWING: f32 = 1.6;
 /// `PlayerStatus.DamagePlayer` `0x103B3B0`: shorter directions hurt without a push.
 const PUSH_THRESHOLD: f32 = 1.5;
+/// `GameModeKing.ScoreUpdate` `0x13B3980` and `GameModeHat.ScoreUpdate` `0xFF9110`: this long
+/// on the hill or with a hat is worth one point.
+const POINT_SECONDS: f32 = 0.25;
+/// `GameModeHnS.Unfreeze` `0xBB7120`: new seekers have to wait.
+const SEEKER_WAIT: f32 = 5.0;
+/// `GameModeButtons.PressButton` `0x11C7C80`: whoever presses a button waits for the result.
+const BUTTON_WAIT: f32 = 3.0;
+/// `CrabFightCrabManager.EndRound` `0x13991A0`: every game ends the round by itself after the
+/// crab's last animation has begun.
+const CRAB_DEATH: i32 = 5;
+const CRAB_DEATH_SECONDS: f32 = 3.0;
 
 /// Somebody who has a body in this round, dead or alive.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,11 +72,16 @@ pub enum Effect {
     /// The host has to hear this.
     Tell(ClientPacket),
     /// This player has a body from now on and appears here.
-    Spawned { position: Vec3 },
+    Spawned {
+        position: Vec3,
+    },
     /// This player has no body in this round and watches the others.
     Watching,
     /// A dead player is back, at this place.
-    Respawned { player: PlayerId, position: Vec3 },
+    Respawned {
+        player: PlayerId,
+        position: Vec3,
+    },
     Died {
         player: PlayerId,
         /// [`NO_KILLER`] for falls, explosions and the rules.
@@ -71,11 +89,19 @@ pub enum Effect {
         direction: Vec3,
     },
     /// Add this to this player's velocity.
-    Pushed { velocity: Vec3 },
+    Pushed {
+        velocity: Vec3,
+    },
     /// This player lost health; `item` is negative when the world did it.
-    Hurt { damage: i32, item: i32 },
+    Hurt {
+        damage: i32,
+        item: i32,
+    },
     /// Somebody else swings their arm, this many times as fast as the animation.
-    Swung { player: PlayerId, speed: f32 },
+    Swung {
+        player: PlayerId,
+        speed: f32,
+    },
     /// A line for the chat window.
     Said {
         player: PlayerId,
@@ -85,13 +111,56 @@ pub enum Effect {
     /// This player's own ready button worked.
     Ready(bool),
     /// Somebody used an object of the map.
-    Interacted { player: PlayerId, object: i32 },
+    Interacted {
+        player: PlayerId,
+        object: i32,
+    },
+    /// An item fell to the ground where its owner was. [`Round::ground`] has it.
+    ItemDropped {
+        object: i32,
+    },
+    /// An item is no longer on the ground.
+    ItemPickedUp {
+        player: PlayerId,
+        held: HeldItem,
+    },
+    /// The host has put an item into this player's inventory, or taken one away.
+    ItemGiven {
+        held: HeldItem,
+    },
+    ItemTaken {
+        object: i32,
+    },
+    /// Somebody shot, swung or threw the item in their hand. `aim` is the view direction for
+    /// melee weapons and a place in the world for everything else. A snowball that flies has
+    /// a number, also this player's own one.
+    ItemUsed {
+        player: PlayerId,
+        item: i32,
+        aim: Vec3,
+        object: i32,
+    },
     /// A new phase of the round has begun. [`Round::alive`] tells how many are left.
     Phase(ModeState),
+    /// The game mode did something. [`Round::facts`] already knows it.
+    Mode(HostPacket),
     /// The last round is over. The winner is 0 when nobody is left.
-    GameOver { winner: PlayerId },
+    GameOver {
+        winner: PlayerId,
+    },
     /// Show this player on the win screen.
-    Winner { winner: PlayerId, prize: u64 },
+    Winner {
+        winner: PlayerId,
+        prize: u64,
+    },
+}
+
+/// An item that anybody can pick up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundItem {
+    pub held: HeldItem,
+    /// Where it fell. Every game lets it roll on by itself.
+    pub position: Vec3,
 }
 
 /// `MyTimer`.
@@ -99,6 +168,8 @@ pub enum Effect {
 struct Timer {
     left: f32,
     running: bool,
+    /// The time ran out in the last frame.
+    ended: bool,
 }
 
 impl Timer {
@@ -106,6 +177,7 @@ impl Timer {
         Self {
             left: seconds,
             running: true,
+            ended: false,
         }
     }
 
@@ -118,14 +190,14 @@ impl Timer {
         }
     }
 
-    /// Whether the time is up now.
-    fn run(&mut self, seconds: f32) -> bool {
+    fn run(&mut self, seconds: f32) {
+        self.ended = false;
         if !self.running || self.left <= 0.0 {
-            return false;
+            return;
         }
         self.left = (self.left - seconds).max(0.0);
         self.running = self.left > 0.0;
-        !self.running
+        self.ended = !self.running;
     }
 }
 
@@ -162,7 +234,20 @@ pub struct Round {
     timer: Timer,
     /// Players who started this round.
     starters: usize,
+    /// Planned seconds of play.
+    length: f32,
+    facts: ModeFacts,
+    /// Living players in the safe zone, on the hill or behind the finish line.
+    safe: Vec<PlayerId>,
+    /// Time that has not been worth a point yet.
+    unscored: f32,
+    /// Seconds until the round ends without a packet.
+    ends_in: Option<f32>,
+    /// Items that players have dropped, by their numbers.
+    ground: BTreeMap<i32, GroundItem>,
     frozen: bool,
+    /// Seconds in which this player has to wait while the others play.
+    waits_for: f32,
     health: i32,
     /// `ServerClock`: moves platforms and lava on every computer in the same way.
     clock: f32,
@@ -193,7 +278,14 @@ impl Round {
                 Timer::start(FREEZE_SECONDS)
             },
             starters,
+            length: mode.seconds(starters),
+            facts: ModeFacts::default(),
+            safe: Vec::new(),
+            unscored: 0.0,
+            ends_in: None,
+            ground: BTreeMap::new(),
             frozen: !free_play,
+            waits_for: 0.0,
             health: FULL_HEALTH,
             clock: 0.0,
         }
@@ -240,9 +332,29 @@ impl Round {
         self.phase
     }
 
-    /// Players can look around but not move.
+    /// What the game mode has told everybody.
+    pub fn facts(&self) -> &ModeFacts {
+        &self.facts
+    }
+
+    /// Items that players have dropped, by their numbers.
+    pub fn ground(&self) -> &BTreeMap<i32, GroundItem> {
+        &self.ground
+    }
+
+    /// This player can look around but not move.
     pub fn frozen(&self) -> bool {
-        self.frozen
+        self.frozen || self.waits_for > 0.0
+    }
+
+    /// Living players in the safe zone, on the hill or behind the finish line.
+    pub fn safe(&self) -> &[PlayerId] {
+        &self.safe
+    }
+
+    /// The game's world says who is safe now. Every game looks for itself.
+    pub fn set_safe(&mut self, players: Vec<PlayerId>) {
+        self.safe = players;
     }
 
     pub fn health(&self) -> i32 {
@@ -263,7 +375,7 @@ impl Round {
     /// (`GameModeTimer.SlowUpdate` `0x10432D0`).
     pub fn round_seconds(&self) -> f32 {
         match self.phase {
-            ModeState::Freeze => self.mode.seconds(self.starters),
+            ModeState::Freeze => self.length,
             ModeState::Playing => self.timer.left,
             _ => 0.0,
         }
@@ -279,7 +391,7 @@ impl Round {
     pub fn place_own_body(&mut self, own: OwnMovement) {
         if let Some(player) = self.players.get_mut(&self.me) {
             player.body.place(own.position);
-            player.body.look(own.yaw, own.pitch);
+            player.body.face(own.yaw, own.pitch);
         }
     }
 
@@ -321,7 +433,8 @@ impl Round {
     }
 
     /// One drawn frame.
-    pub fn update(&mut self, seconds: f32) {
+    pub fn update(&mut self, seconds: f32) -> Vec<Effect> {
+        let mut effects = Vec::new();
         for (&id, player) in &mut self.players {
             if id != self.me {
                 player.body.turn(seconds);
@@ -331,8 +444,37 @@ impl Round {
         if self.phase != ModeState::Freeze || self.mode.kind == ModeKind::Practice {
             self.clock += seconds;
         }
-        // Only the host acts when the time is up; everybody else waits for its word.
+        self.waits_for = (self.waits_for - seconds).max(0.0);
+        self.count_points(seconds);
         self.timer.run(seconds);
+        self.ends_in = self.ends_in.map(|left| left - seconds);
+        if self.ends_in.is_some_and(|left| left <= 0.0) {
+            self.ends_in = None;
+            self.end(&mut effects);
+        }
+        effects
+    }
+
+    /// Whether the time of the current phase ended in the last [`Round::update`]. Only the
+    /// host acts then; everybody else waits for its word.
+    pub fn time_is_up(&self) -> bool {
+        self.timer.ended
+    }
+
+    /// Every game counts for itself, and the host corrects the result now and then.
+    fn count_points(&mut self, seconds: f32) {
+        if self.phase != ModeState::Playing || !self.mode.kind.counts_points() {
+            return;
+        }
+        self.unscored += seconds;
+        while self.unscored >= POINT_SECONDS {
+            self.unscored -= POINT_SECONDS;
+            let winning = match self.mode.kind {
+                ModeKind::KingOfTheHill => self.safe.clone(),
+                _ => self.facts.marked.clone(),
+            };
+            self.facts.score(&winning);
+        }
     }
 
     /// One physics step.
@@ -363,6 +505,7 @@ impl Round {
         self.order.retain(|&id| id != player);
         self.spectators.retain(|&id| id != player);
         self.watched.remove(&player);
+        self.facts.forget(player);
         if self.players.remove(&player).is_some() {
             self.count_ready();
         }
@@ -402,6 +545,11 @@ impl Round {
     /// Applies what the host said. Packets about unknown players change nothing.
     pub fn hear(&mut self, packet: HostPacket) -> Vec<Effect> {
         let mut effects = Vec::new();
+        if self.facts.hear(&packet) {
+            self.follow_mode(&packet);
+            effects.push(Effect::Mode(packet));
+            return effects;
+        }
         match packet {
             HostPacket::SpawnPlayer {
                 player,
@@ -455,6 +603,13 @@ impl Round {
                     player.item = (item >= 0).then_some(item);
                 }
             }
+            HostPacket::DamagePlayer {
+                attacker,
+                target,
+                damage,
+                direction,
+                item,
+            } => effects = self.hit(attacker, target, damage, direction, item),
             HostPacket::PunchPlayer {
                 puncher,
                 target,
@@ -475,7 +630,64 @@ impl Round {
                 });
             }
             HostPacket::Interact { player, object } => {
-                effects.push(Effect::Interacted { player, object });
+                effects.push(match self.ground.remove(&object) {
+                    Some(GroundItem { held, .. }) => Effect::ItemPickedUp { player, held },
+                    None => Effect::Interacted { player, object },
+                });
+            }
+            HostPacket::DropItem {
+                player,
+                item: number,
+                object,
+                ammo,
+            } => {
+                let owner = self.players.get(&player);
+                if let Some(position) = owner.map(|player| player.body.position)
+                    && item(number).is_some()
+                {
+                    let held = HeldItem {
+                        item: number,
+                        object,
+                        ammo,
+                    };
+                    self.ground.insert(object, GroundItem { held, position });
+                    effects.push(Effect::ItemDropped { object });
+                }
+            }
+            HostPacket::ForceGiveItem {
+                item: number,
+                object,
+            } => {
+                if let Some(Item { ammo, .. }) = item(number) {
+                    let held = HeldItem {
+                        item: number,
+                        object,
+                        ammo,
+                    };
+                    effects.push(Effect::ItemGiven { held });
+                }
+            }
+            HostPacket::ForceRemoveItem { object } => effects.push(Effect::ItemTaken { object }),
+            HostPacket::UseItem {
+                player,
+                item: number,
+                direction: aim,
+                object,
+            } => {
+                let shown = self.players.get(&player).and_then(|player| player.item);
+                let seen = if player == self.me {
+                    number == SNOWBALL
+                } else {
+                    shown == Some(number)
+                };
+                if seen {
+                    effects.push(Effect::ItemUsed {
+                        player,
+                        item: number,
+                        aim,
+                        object,
+                    });
+                }
             }
             HostPacket::PlayerPings { pings } => {
                 for (player, ping) in pings {
@@ -526,6 +738,39 @@ impl Round {
             _ => {}
         }
         effects
+    }
+
+    /// What a packet of the mode means for the round itself.
+    fn follow_mode(&mut self, packet: &HostPacket) {
+        let me = self.me;
+        match (self.mode.kind, packet) {
+            (ModeKind::FallingPlatforms, HostPacket::Pieces { count }) => {
+                self.length = PlatformPlan {
+                    platforms: (*count).max(0),
+                    ..PlatformPlan::new(self.starters)
+                }
+                .seconds();
+            }
+            (
+                ModeKind::HideAndSeek,
+                HostPacket::MakeSeeker {
+                    player,
+                    seeker: true,
+                },
+            ) if *player == me => self.waits_for = SEEKER_WAIT,
+            (ModeKind::BustlingButtons, HostPacket::ButtonPressed { player, .. })
+                if *player == me =>
+            {
+                self.waits_for = BUTTON_WAIT;
+            }
+            (
+                ModeKind::CrabFight,
+                HostPacket::CrabAnimation {
+                    animation: CRAB_DEATH,
+                },
+            ) => self.ends_in = Some(CRAB_DEATH_SECONDS),
+            _ => {}
+        }
     }
 
     /// Somebody else's entry, whose body follows messages.
@@ -584,6 +829,78 @@ impl Round {
         });
     }
 
+    /// Somebody was hit or fell (`GameManager.PlayerTookDamage` `0xE29340`). Every game works
+    /// out the damage of its own player only.
+    fn hit(
+        &mut self,
+        attacker: PlayerId,
+        target: PlayerId,
+        damage: i32,
+        direction: Vec3,
+        number: i32,
+    ) -> Vec<Effect> {
+        let by_another = attacker != target;
+        let (mut damage, direction) = match item(number) {
+            // What the attacker claims does not count.
+            Some(item) => (item.damage, direction * item.push),
+            None if number < 0 && !by_another => (damage, direction),
+            None => return Vec::new(),
+        };
+        if target != self.me || !self.is_alive() {
+            return Vec::new();
+        }
+        if self.mode.kind == ModeKind::HideAndSeek && by_another {
+            let seeker = self.facts.marked.contains(&target);
+            damage = if seeker { 0 } else { damage * 3 };
+        }
+        let harmless = matches!(self.mode.kind, ModeKind::Waiting | ModeKind::KingOfTheHill);
+        if self.phase != ModeState::Playing || harmless {
+            damage = 0;
+        } else if self.mode.kind == ModeKind::Race {
+            damage = (damage as f32 * 0.4).round_ties_even() as i32;
+        }
+        if number == SNOWBALL {
+            damage = self.snowball_damage(damage);
+        }
+        self.hurt(damage, direction, attacker, number)
+    }
+
+    /// Snowballs only hurt in Snow Brawl, and more when few play.
+    fn snowball_damage(&self, damage: i32) -> i32 {
+        match (self.mode.kind, self.starters) {
+            _ if self.phase != ModeState::Playing => 0,
+            (ModeKind::SnowBrawl, 0..5) => damage * 3,
+            (ModeKind::SnowBrawl, 5..7) => damage * 2,
+            (ModeKind::SnowBrawl, 7..13) => (damage as f32 * 1.5) as i32,
+            (ModeKind::SnowBrawl, _) => damage,
+            _ => 0,
+        }
+    }
+
+    /// The damage that this player claims and sees when hitting `target` from `distance`
+    /// away (`ItemMelee` `0x1421640`, `ItemGun` `0x1192820`, `ThrownSnowball`
+    /// `0x172F680`). `hurtbox` is the factor of the part of the body that was hit. `None`
+    /// when the hit does not count at all.
+    pub fn hit_damage(
+        &self,
+        target: PlayerId,
+        item: &Item,
+        distance: f32,
+        hurtbox: f32,
+    ) -> Option<i32> {
+        let damage = item.damage_at(distance);
+        Some(match (item.slot, self.mode.kind) {
+            (Slot::Throwable, _) => self.snowball_damage(item.damage),
+            (Slot::Melee, ModeKind::HideAndSeek) if self.facts.marked.contains(&target) => {
+                return None;
+            }
+            (Slot::Melee, ModeKind::HideAndSeek) => damage * 3,
+            (Slot::Melee, ModeKind::KingOfTheHill) => 0,
+            (Slot::Melee, _) => damage,
+            _ => (damage as f32 * hurtbox) as i32,
+        })
+    }
+
     fn swing(&self, player: PlayerId, speed: f32, effects: &mut Vec<Effect>) {
         if player != self.me && self.players.get(&player).is_some_and(|p| p.alive) {
             effects.push(Effect::Swung { player, speed });
@@ -622,13 +939,15 @@ impl Round {
             return;
         }
         self.phase = ModeState::Playing;
-        // The host counts its living players again, except in the two modes that prepare
-        // something for the planned length.
-        let players = match self.mode.kind {
-            ModeKind::BombTag | ModeKind::FallingPlatforms => self.starters,
-            _ => self.alive(),
-        };
-        self.timer = Timer::start(self.mode.seconds(players));
+        match self.mode.kind {
+            // Known since the platforms were laid out.
+            ModeKind::FallingPlatforms => {}
+            ModeKind::BombTag => self.length = BombPlan::new(self.alive()).seconds,
+            _ => self.length = self.mode.seconds(self.alive()),
+        }
+        self.timer = Timer::start(self.length);
+        let living = self.players.iter().filter(|(_, player)| player.alive);
+        self.facts.start(self.mode.kind, living.map(|(&id, _)| id));
         effects.push(Effect::Phase(self.phase));
     }
 
@@ -855,6 +1174,126 @@ mod tests {
             position: Vec3::ZERO,
         });
         assert_eq!((round.is_alive(), round.health()), (true, FULL_HEALTH));
+    }
+
+    #[test]
+    fn weapons_do_their_own_damage_and_only_while_the_round_runs() {
+        let hit = |attacker, target, item| HostPacket::DamagePlayer {
+            attacker,
+            target,
+            damage: 9999,
+            direction: Vec3::X,
+            item,
+        };
+        let hurt = |effects: Vec<Effect>| {
+            effects.into_iter().find_map(|effect| match effect {
+                Effect::Hurt { damage, .. } => Some(damage),
+                _ => None,
+            })
+        };
+        const BAT: i32 = 4;
+        let mut round = round(TAG, &[ME, ANN]);
+        assert_eq!(hurt(round.hear(hit(ANN, ME, BAT))), Some(0));
+        round.hear(HostPacket::GameModeState { state: 1 });
+        assert_eq!(
+            round.hear(hit(ANN, ME, BAT)),
+            [
+                Effect::Pushed {
+                    velocity: Vec3::new(-41.0, 0.0, 0.0)
+                },
+                Effect::Hurt {
+                    damage: 12,
+                    item: BAT
+                }
+            ]
+        );
+        assert_eq!(hurt(round.hear(hit(ANN, ME, SNOWBALL))), Some(0));
+        assert_eq!(round.hear(hit(ME, ANN, BAT)), []);
+        assert_eq!(
+            round.hear(hit(ANN, ME, -2)),
+            [],
+            "the world only hurts itself"
+        );
+        assert_eq!(round.hear(hit(ANN, ME, 99)), []);
+        assert_eq!(hurt(round.hear(hit(ME, ME, -2))), Some(9999));
+    }
+
+    #[test]
+    fn seekers_cannot_be_hurt_and_hiders_die_quickly() {
+        const HIDE_AND_SEEK: i32 = 5;
+        let mut round = round(HIDE_AND_SEEK, &[ME, ANN]);
+        round.hear(HostPacket::GameModeState { state: 1 });
+        let stab = HostPacket::DamagePlayer {
+            attacker: ANN,
+            target: ME,
+            damage: 0,
+            direction: Vec3::ZERO,
+            item: 7,
+        };
+        round.hear(stab.clone());
+        assert_eq!(round.health(), 100 - 36);
+        let seek = HostPacket::MakeSeeker {
+            player: ME,
+            seeker: true,
+        };
+        assert_eq!(round.hear(seek.clone()), [Effect::Mode(seek)]);
+        round.hear(stab);
+        assert_eq!(round.health(), 100 - 36);
+    }
+
+    #[test]
+    fn new_seekers_and_whoever_presses_a_button_have_to_wait() {
+        let seek = |player| HostPacket::MakeSeeker {
+            player,
+            seeker: true,
+        };
+        let press = |player| HostPacket::ButtonPressed { player, button: 2 };
+        for (mode, packets, seconds) in [
+            (5, [seek(ANN), seek(ME)], SEEKER_WAIT),
+            (12, [press(ANN), press(ME)], BUTTON_WAIT),
+        ] {
+            let mut round = round(mode, &[ME, ANN]);
+            round.hear(HostPacket::FreezePlayers { frozen: false });
+            let [other, own] = packets;
+            round.hear(other);
+            assert!(!round.frozen());
+            round.hear(own);
+            round.update(seconds - 0.1);
+            assert!(round.frozen());
+            round.update(0.2);
+            assert!(!round.frozen());
+        }
+    }
+
+    #[test]
+    fn everybody_counts_points_and_the_host_corrects_them() {
+        const HAT_KING: i32 = 10;
+        let mut round = round(HAT_KING, &[ME, ANN, BOB]);
+        round.hear(HostPacket::GiveHat { to: ANN, from: 0 });
+        round.update(1.0);
+        round.hear(HostPacket::GameModeState { state: 1 });
+        round.update(1.1);
+        let score = |round: &Round, player| round.facts().scores.get(&player).copied();
+        assert_eq!(score(&round, ANN), Some(4));
+        assert_eq!(score(&round, ME), Some(0));
+        round.hear(HostPacket::GiveHat { to: ME, from: ANN });
+        round.update(0.5);
+        assert_eq!((score(&round, ANN), score(&round, ME)), (Some(4), Some(2)));
+        round.hear(HostPacket::HatScores {
+            scores: vec![(ANN, 7)],
+        });
+        assert_eq!((score(&round, ANN), score(&round, ME)), (Some(7), Some(2)));
+    }
+
+    #[test]
+    fn the_crabs_death_ends_the_round_without_a_packet() {
+        const CRAB_FIGHT: i32 = 18;
+        let mut round = round(CRAB_FIGHT, &[ME, ANN]);
+        round.hear(HostPacket::GameModeState { state: 1 });
+        round.hear(HostPacket::CrabAnimation { animation: 5 });
+        assert_eq!(round.update(2.9), []);
+        assert_eq!(round.update(0.2), [Effect::Phase(ModeState::Ended)]);
+        assert_eq!(round.update(3.0), []);
     }
 
     #[test]

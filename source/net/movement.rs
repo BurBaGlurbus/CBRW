@@ -287,6 +287,18 @@ impl RemoteBody {
         self.target_pitch = wrapped.clamp(-90.0, 90.0);
     }
 
+    /// Turns the body without gliding.
+    pub fn face(&mut self, yaw: f32, pitch: f32) {
+        self.look(yaw, pitch);
+        self.rotation = Quat::from_rotation_y(self.target_yaw.to_radians());
+        self.pitch = self.target_pitch;
+    }
+
+    /// Where the player looks, for angles and axes of packets.
+    pub fn view(&self) -> Vec3 {
+        self.rotation * Quat::from_rotation_x(self.pitch.to_radians()) * Vec3::Z
+    }
+
     /// Puts the body somewhere without gliding, after a respawn (`ForcePosition` `0xAE7340`).
     pub fn place(&mut self, position: Vec3) {
         self.position = position;

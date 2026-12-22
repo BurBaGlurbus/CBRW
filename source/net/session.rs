@@ -28,6 +28,8 @@ const MAP_REQUEST: f64 = 3.0;
 const FADE: f64 = 0.5;
 /// `LoadingScreen.RequestEnterGame` `0x12AC400`.
 const ENTER_REQUEST: f64 = 1.0;
+/// Seconds after which a player enters although the host does not say that it is there.
+const ENTER_PATIENCE: f64 = 4.0;
 /// `GameManager.RequestSpawn` `0xE2B0F0`.
 const SPAWN_REQUEST: f64 = 5.0;
 /// `NetStatus.SlowUpdate` `0xE0EFF0`.
@@ -118,8 +120,12 @@ pub struct Session {
     streamer_mode: bool,
     /// When to tell the host that this computer loads the map.
     loading_starts: Option<f64>,
-    /// The host has opened the door, which the loading screen notices at its next request.
-    admitted: bool,
+    /// When the host opened the door, which the loading screen notices at its next request.
+    admitted_at: Option<f64>,
+    /// Requests to enter that the host has not answered.
+    unanswered: u32,
+    /// The host's last answer was that it still loads the map itself.
+    host_loads: bool,
     /// The host needs this player's cosmetics.
     inventory_wanted: bool,
     /// This player has a body or watches.
@@ -148,7 +154,9 @@ impl Session {
             members: BTreeMap::new(),
             streamer_mode,
             loading_starts: None,
-            admitted: false,
+            admitted_at: None,
+            unanswered: 0,
+            host_loads: false,
             inventory_wanted: true,
             spawned: false,
             entered_at: now,
@@ -351,10 +359,11 @@ impl Session {
             Stage::WaitingToEnter
                 if self.loading_starts.is_none() && self.enter_request.is_due(self.now) =>
             {
-                if self.admitted {
+                if self.may_enter() {
                     self.stage = Stage::Entering;
                     events.push(Event::EnterMap);
                 } else {
+                    self.unanswered += 1;
                     self.send(link, &ClientPacket::RequestEnterGame);
                 }
             }
@@ -375,6 +384,14 @@ impl Session {
         }
     }
 
+    /// After ten seconds the host lets everybody in, even before it is in the map itself.
+    /// It would judge a player who asks for a body then by the round before, which is over.
+    /// So whoever last heard that the host still loads asks once more.
+    fn may_enter(&self) -> bool {
+        self.admitted_at
+            .is_some_and(|at| !self.host_loads || self.now - at > ENTER_PATIENCE)
+    }
+
     fn request_spawn(&self, link: &mut dyn Link) {
         let streamer_mode = self.streamer_mode;
         self.send(link, &ClientPacket::RequestToSpawn { streamer_mode });
@@ -392,12 +409,16 @@ impl Session {
                 self.stage = Stage::Loading;
                 self.map = Some((map, mode));
                 self.loading_starts = Some(self.now + FADE);
-                self.admitted = false;
+                self.admitted_at = None;
+                self.unanswered = 0;
+                self.host_loads = false;
                 self.spawned = false;
                 events.push(Event::LoadMap { map, mode });
             }
             HostPacket::LoadingState { state } => {
                 if self.stage == Stage::WaitingToEnter {
+                    self.unanswered = self.unanswered.saturating_sub(1);
+                    self.host_loads = LoadingState::WaitingForHost == state.into();
                     events.push(Event::Waiting(state.into()));
                 }
             }
@@ -405,7 +426,14 @@ impl Session {
             // ask any more: the host would take that as too late and make them watch.
             HostPacket::EnterGame => {
                 let loading = matches!(self.stage, Stage::Loading | Stage::WaitingToEnter);
-                self.admitted |= loading && self.loading_starts.is_none();
+                if !loading || self.loading_starts.is_some() {
+                    return;
+                }
+                self.admitted_at.get_or_insert(self.now);
+                if self.unanswered > 0 {
+                    self.unanswered -= 1;
+                    self.host_loads = false;
+                }
             }
             HostPacket::LobbyClosed { reason } => {
                 self.stage = Stage::Left;

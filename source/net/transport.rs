@@ -39,6 +39,9 @@ pub trait Link: Send + Sync {
     /// A lobby setting, `None` when it is missing or empty.
     fn lobby_data(&self, key: &str) -> Option<String>;
 
+    /// Changes a lobby setting. Only the owner can.
+    fn set_lobby_data(&mut self, key: &str, value: &str);
+
     /// Sends one message. A message to this player arrives in the next
     /// [`receive`](Self::receive), because the host is also a player. Failures are not
     /// reported here; Steam learns of them later and [`connection`](Self::connection)
@@ -180,6 +183,12 @@ impl Link for MemoryLink {
     fn lobby_data(&self, key: &str) -> Option<String> {
         let lobby = self.lobby.state();
         lobby.data.get(key).filter(|v| !v.is_empty()).cloned()
+    }
+
+    fn set_lobby_data(&mut self, key: &str, value: &str) {
+        if self.owner() == self.me {
+            self.lobby.set_data(key, value);
+        }
     }
 
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {

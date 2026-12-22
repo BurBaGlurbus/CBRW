@@ -8,6 +8,9 @@
 pub mod client;
 mod clock;
 pub mod convert;
+pub mod facts;
+pub mod hands;
+pub mod items;
 pub mod lobby;
 pub mod movement;
 pub mod packet;
