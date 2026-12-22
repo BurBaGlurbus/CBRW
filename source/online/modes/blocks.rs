@@ -36,6 +36,8 @@ const FAST: f32 = 80.0;
 /// Seconds before the fall and on the floor.
 const SLAB_AIM: f32 = 2.4;
 const SLAB_LIE: f32 = 2.0;
+/// How fast the shadows of the sun appear and vanish, per second.
+const SHADOW_SPEED: f32 = 2.0;
 
 /// Block Drop: blocks in a row, their width and height, and where they appear.
 const PLACES: usize = 4;
@@ -195,11 +197,29 @@ fn is_below_block(cells: &Cells, place: Vec3, radius: f32) -> bool {
 
 /// The slab, on its way down and up again.
 #[derive(Component, Debug)]
-pub(in super::super) struct Slab {
+pub struct Slab {
     cells: Cells,
     speed: f32,
     height: f32,
+    shadow: f32,
     state: SlabState,
+}
+
+impl Slab {
+    /// How strong the shadows of the sun are, from 0 to 1. The maps have none otherwise.
+    #[must_use]
+    pub fn shadow(&self) -> f32 {
+        self.shadow
+    }
+
+    fn fade_shadow(&mut self, step: f32) {
+        self.shadow = match self.state {
+            SlabState::Lowering => (self.shadow + SHADOW_SPEED * step).min(1.0),
+            SlabState::Rising => (self.shadow - SHADOW_SPEED * step).max(0.0),
+            SlabState::Still => self.shadow,
+            _ => 1.0,
+        };
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -309,6 +329,7 @@ fn spawn_slab(commands: &mut Commands, parts: &Parts, cells: Cells, speed: f32) 
         cells,
         speed,
         height: SLAB_SKY,
+        shadow: 0.0,
         state: SlabState::Lowering,
     });
 }
@@ -391,6 +412,7 @@ pub(in super::super) fn move_slab(
                 .then_some(SlabState::Still),
             SlabState::Still => None,
         };
+        slab.fade_shadow(step);
         if let Some(next) = next {
             slab.state = next;
         }
@@ -523,6 +545,32 @@ mod tests {
         assert_eq!(cell_middle(9, 2), Vec3::new(28.0, 0.0, 28.0));
         assert_eq!(holes(1000, 7).len(), CELLS * CELLS);
         assert_eq!(holes(i32::MAX, 7).len(), CELLS * CELLS);
+    }
+
+    #[test]
+    fn the_sun_casts_shadows_while_the_slab_is_down() {
+        let mut slab = Slab {
+            cells: Cells::default(),
+            speed: 1.0,
+            height: SLAB_SKY,
+            shadow: 0.0,
+            state: SlabState::Lowering,
+        };
+        let step = 0.02;
+        for _ in 0..13 {
+            slab.fade_shadow(step);
+        }
+        assert!((slab.shadow() - 0.52).abs() < 1e-5);
+        slab.state = SlabState::Aiming { left: 1.0 };
+        slab.fade_shadow(step);
+        assert_eq!(slab.shadow(), 1.0);
+        slab.state = SlabState::Rising;
+        slab.fade_shadow(step);
+        assert!((slab.shadow() - 0.96).abs() < 1e-5);
+        for _ in 0..60 {
+            slab.fade_shadow(step);
+        }
+        assert_eq!(slab.shadow(), 0.0);
     }
 
     #[test]

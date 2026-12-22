@@ -85,6 +85,10 @@ pub enum PartKind {
     OnlyIn {
         mode: i32,
     },
+    /// There in all modes but one.
+    NotIn {
+        mode: i32,
+    },
     /// `RedLightStatue`.
     Statue,
     /// `BlockDropBlock`.
@@ -106,7 +110,12 @@ impl PartKind {
 
     /// Whether its body changes its place.
     fn moves(self) -> bool {
-        !matches!(self, Self::Pane { .. } | Self::OnlyIn { .. } | Self::Stage)
+        !matches!(self, Self::Pane { .. } | Self::Stage) && !self.is_for_modes()
+    }
+
+    /// Whether the mode decides if it is there.
+    fn is_for_modes(self) -> bool {
+        matches!(self, Self::OnlyIn { .. } | Self::NotIn { .. })
     }
 }
 
@@ -159,7 +168,7 @@ struct ShapeData {
     fence: bool,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 enum Form {
     Box {
@@ -183,6 +192,12 @@ enum Form {
     Mesh {
         offset: usize,
         count: usize,
+    },
+    /// The convex shape around some points, which are relative to its place.
+    Hull {
+        pos: Vec3,
+        rot: Quat,
+        points: Vec<Vec3>,
     },
 }
 
@@ -237,6 +252,7 @@ impl Form {
                     Transform::IDENTITY,
                 )
             }
+            Self::Hull { pos, rot, points } => (Collider::convex_hull(&points)?, turned(pos, rot)),
         })
     }
 }
@@ -420,10 +436,11 @@ impl Parts {
 
     /// Whether the mode that is played has this part.
     pub fn in_mode(&self, part: usize) -> bool {
+        let is_played =
+            |mode| self.mode.is_some() && self.mode == net_mode(mode).map(|mode| mode.kind);
         match self.kind(part) {
-            Some(PartKind::OnlyIn { mode }) => {
-                self.mode.is_some() && self.mode == net_mode(mode).map(|mode| mode.kind)
-            }
+            Some(PartKind::OnlyIn { mode }) => is_played(mode),
+            Some(PartKind::NotIn { mode }) => !is_played(mode),
             kind => kind.is_some(),
         }
     }
@@ -542,8 +559,8 @@ pub(super) fn show_mode_parts(
     }
     // The map itself is still the same.
     parts.bypass_change_detection().mode = mode;
-    for (index, part) in parts.iter() {
-        let (PartKind::OnlyIn { .. }, Some(entity)) = (part.kind, parts.entity(index)) else {
+    for (index, _) in parts.iter().filter(|(_, part)| part.kind.is_for_modes()) {
+        let Some(entity) = parts.entity(index) else {
             continue;
         };
         if parts.in_mode(index) {

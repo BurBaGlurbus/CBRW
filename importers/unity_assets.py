@@ -487,10 +487,12 @@ class Fields:
 # the files are obfuscated; these are the names that the decompiled code gives them.
 SCRIPTS = {
     12: "LobbyReadyInteract",
+    28: "DetectUnderWater",
     30: "RotateAround",
     56: "ButtonTimer",
     58: "TileManager",
     46: "KingScoreboard",
+    85: "WaitingCountdown",
     95: "ScrollingGroundController",
     124: "Shaker",
     134: "RedLightStatue",
@@ -521,6 +523,7 @@ SCRIPTS = {
     776: "KillPlayerOutOfBounds",
     816: "StageForceField",
     836: "HatScoreboard",
+    868: "Ladder",
     884: "ItemMelee",
     966: "CameraMove",
     1025: "PiecesManager",

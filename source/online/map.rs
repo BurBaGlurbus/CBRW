@@ -42,6 +42,8 @@ pub struct MapFacts {
     pub boulders: Vec<Vec3>,
     /// The head of the statue in Red Light Green Light.
     pub statue: Option<Vec3>,
+    /// The cameras of all players shake all the time, because the map is on a train.
+    pub shakes: bool,
     /// Shows the map before a round begins.
     pub overview: Option<Overview>,
     /// Clocks and score boards in the world.
@@ -73,7 +75,7 @@ pub enum ZoneKind {
     Safe,
     /// A stepping stone (`GlassBreak`).
     Pane,
-    /// `Tile` of Tile Drive.
+    /// `Tile` of Tile Drive. Its number is negative if the host has none for it.
     Tile { index: i32 },
     /// `BustlingButtonInteract`: the player has to look at it.
     StageButton { index: i32 },
@@ -543,7 +545,9 @@ impl World for MapWorld<'_, '_> {
     }
 
     fn tiles(&self, player: Vec3) -> Vec<i32> {
-        self.tiles_at(vector(player)).collect()
+        // The one without a number passes for the first (`ServerUpdateTile` `0x1364260`).
+        let tiles = self.tiles_at(vector(player));
+        tiles.map(|tile| tile.max(0)).collect()
     }
 
     fn below(&self, position: Vec3) -> Vec3 {

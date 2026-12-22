@@ -1,7 +1,7 @@
 //! The parts of a map that belong to the rules of one game mode. The host only names them;
 //! every player's computer builds, moves and breaks them for itself.
 
-pub(super) mod blocks;
+pub mod blocks;
 pub(super) mod boulders;
 pub(super) mod platforms;
 pub mod stage;

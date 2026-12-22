@@ -16,6 +16,9 @@ WAITING = 0
 KING_OF_THE_HILL = 2
 LIGHTS_OUT = 7
 
+# Number of a tile that `TileManager` does not list.
+UNLISTED = -1
+
 SLAB_CELL = 8.0
 
 ITEMS = ("ItemOther", "ItemGun", "ItemMelee", "ItemThrowable", "ItemAmmo", "Money")
@@ -85,6 +88,7 @@ class MapRules:
         self._collect_modes()
         self._collect_statue()
         self._collect_ground()
+        self._collect_zones_of_movement()
         self._collect_touch(self.scene, self.scripts, self.scene.all("GameObject"))
 
     # ---- parts -----------------------------------------------------------
@@ -212,13 +216,16 @@ class MapRules:
             self._add_zones(self.scene, gpid, part, {"kind": "pane", "part": part})
 
     def _collect_tiles(self):
-        """`TileManager` lists the tiles and the colours of the four teams."""
+        """`TileManager` lists the tiles and the colours of the four teams. Splat has one tile
+        more, which takes colours as well but has no number of its own."""
         for _, _, f in self._shown_scripts("TileManager"):
             tiles = [pid for _, pid in f.pointers()]
             f.pointer()
             f.pointer()
             self.team_colors = [f.color()[:3] for _ in range(4)]
-            for index, pid in enumerate(tiles):
+            others = [pid for pid, _, _ in self._shown_scripts("Tile") if pid not in tiles]
+            numbered = [*enumerate(tiles), *((UNLISTED, pid) for pid in others)]
+            for index, pid in numbered:
                 gpid = self.scripts.owner(pid)
                 fields = self.scripts.fields(pid)
                 fields.pointer()
@@ -269,6 +276,8 @@ class MapRules:
                 f.pointer()
             f.float(), f.pointer()
             self._add_part("slab", self.scripts.owner(f.pointer()[1]))
+            f.pointer()
+            self.slab_sun = f.pointer()[1]
 
     def _collect_boulder(self):
         """`BoulderController`: where boulders of the Race start."""
@@ -280,7 +289,8 @@ class MapRules:
             self._add_template("boulder", f.pointer())
 
     def _collect_modes(self):
-        """What is there only in one mode: `OnlyShowForGamemode` and the `Dorm`."""
+        """What only one mode shows or hides: `OnlyShowForGamemode` and the `Dorm`. Objects
+        that are active in the file are there in every mode."""
         for _, _, f in self._shown_scripts("OnlyShowForGamemode"):
             mode = f.int()
             if mode == KING_TYPE:
@@ -290,14 +300,14 @@ class MapRules:
         for _, _, f in self._shown_scripts("Dorm"):
             self._add_mode_parts(WAITING, f.pointers())
             self._add_mode_parts(LIGHTS_OUT, f.pointers())
+            self._add_part("not_in", f.pointer()[1], mode=LIGHTS_OUT)
         self.is_shown.cache_clear()
         self.part_of.cache_clear()
 
     def _add_mode_parts(self, mode, pointers):
         for _, gpid in pointers:
-            if gpid in self.scene.objs:
-                if not self.scene.tree(gpid)["m_IsActive"]:
-                    self._switched.add(gpid)
+            if gpid in self.scene.objs and not self.scene.tree(gpid)["m_IsActive"]:
+                self._switched.add(gpid)
                 self._add_part("only_in", gpid, mode=mode)
 
     def _collect_statue(self):
@@ -309,12 +319,25 @@ class MapRules:
             self.statue = place(self.scene.world(head)[0][:3, 3])
 
     def _collect_ground(self):
-        """`ScrollingGroundController`: ground and rails rush past the train."""
+        """`ScrollingGroundController`: ground and rails rush past the train, which shakes."""
+        self.shakes = False
         for _, _, f in self._shown_scripts("ScrollingGroundController"):
+            self.shakes = True
             speed, ground, tracks = f.float(), f.pointer()[1], f.pointer()[1]
             # (renderer, number of the material): texture repeats per second.
             self._scrolls[(ground, 0)] = [speed, 0.0]
             self._scrolls[(tracks, 1)] = [0.0, speed * 4.0]
+
+    def _collect_zones_of_movement(self):
+        """Water to swim in and ladders. Other things with the tag `Water` only splash."""
+        self._movement = {}
+        for script, kind in (("DetectUnderWater", "water"), ("Ladder", "ladder")):
+            for _, gpid, _ in self._shown_scripts(script):
+                self._movement[gpid] = kind
+
+    def movement_of(self, scene, gpid):
+        """How players move inside of the triggers of an object, if not as always."""
+        return self._movement.get(gpid) if scene is self.scene else None
 
     def _collect_touch(self, scene, scripts, objects, part=None):
         """Things that push or kill whoever touches them, and the places that count."""
@@ -422,6 +445,7 @@ class MapRules:
             "team_colors": getattr(self, "team_colors", []),
             "boulders": self.boulders,
             "statue": self.statue,
+            "shakes": self.shakes,
             "overview": self._overview(),
             "signs": signs_of(self.scene, self.scripts, self.is_shown, self.part_of),
         }

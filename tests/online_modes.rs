@@ -307,6 +307,85 @@ fn tiles_take_the_colour_of_whoever_steps_on_them() {
     assert!((depth - 0.25).abs() < 0.001, "it comes back: {depth}");
 }
 
+#[test]
+fn a_tile_without_a_number_takes_colours_as_well() {
+    let (part, zone) = tile(-1);
+    let map = with_part(flat_map(), part, json!([]), json!([zone]));
+    let mut game = Game::play_on(map, ModeKind::TileDrive, &[FRIEND, STRANGER]);
+    game.stand_at(10.0, 10.0);
+    game.stand_at(-2.0, 0.0);
+    let team = game.round().facts().teams[&ME];
+    let tile = game.app.world().get::<Tile>(piece(&game, 0)).unwrap();
+    assert_eq!(tile.team, usize::try_from(team).ok());
+    // The host counts it as the first one, like the original.
+    let own = vector(game.position());
+    let world = game.app.world_mut();
+    let numbers = world.run_system_once(move |world: MapWorld| world.tiles(own));
+    assert_eq!(numbers.expect("the host can look"), [0]);
+}
+
+/// Half a turn: the front of the ladder looks along +z, away from the wall.
+const TOWARDS_Z: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
+
+#[test]
+fn a_ladder_leads_up_a_wall() {
+    // As the importer writes the ladders of the maps: 3 m of it are below its own place.
+    let corners =
+        [-3.0, 7.0].map(|y| [-1.0, 1.0].map(|x| [json!([x, y, -0.25]), json!([x, y, 0.0])]));
+    let ladder = json!({
+        "shape": "hull",
+        "kind": "ladder",
+        "sensor": true,
+        "pos": [0.0, FLOOR + 3.0, -10.0],
+        "rot": TOWARDS_Z,
+        "points": corners.as_flattened().as_flattened(),
+    });
+    let wall = block([0.0, FLOOR + 5.0, -15.0], [20.0, 10.0, 10.0]);
+    let map = with(flat_map(), json!({ "colliders": [wall, ladder] }));
+    let mut game = Game::practice_on(map, &[]);
+    game.wait_for_everybody();
+    game.stand_at(0.0, -8.0);
+    game.press(KeyCode::KeyW);
+    game.run(1.0);
+    let climbing = game.position();
+    assert!(climbing.y > STANDING + 2.0, "it climbs: {climbing}");
+    game.run_until("the way over the edge", 5.0, |game| {
+        game.position().z < -11.0
+    });
+    game.release(KeyCode::KeyW);
+    game.run(1.0);
+    let end = game.position();
+    assert!(
+        (end.y - STANDING - 10.0).abs() < 0.1,
+        "it stands there: {end}"
+    );
+}
+
+#[test]
+fn some_parts_belong_to_one_mode_and_some_to_all_others() {
+    let part = |kind: &str| {
+        json!({
+            "kind": kind,
+            "position": [40.0, 0.0, 0.0],
+            "rotation": UPRIGHT,
+            // Tag.
+            "mode": 4,
+        })
+    };
+    let colliders = json!([
+        block_of(0, [0.0; 3], [1.0; 3]),
+        block_of(1, [0.0; 3], [1.0; 3])
+    ]);
+    let map = with_part(flat_map(), part("only_in"), colliders, json!([]));
+    let map = with_part(map, part("not_in"), json!([]), json!([]));
+    let mut game = Game::on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    game.wait_for_everybody();
+    assert_eq!([0, 1].map(|part| is_away(&game, part)), [true, false]);
+    game.start_round();
+    game.run(0.1);
+    assert_eq!([0, 1].map(|part| is_away(&game, part)), [false, true]);
+}
+
 fn lava_map() -> Value {
     let platform = json!({
         "kind": "platform",
@@ -553,7 +632,7 @@ fn whoever_stands_behind_a_player_is_hidden_from_the_statue() {
     game.bots[0].go_to(vector(Vec3::new(0.0, STANDING, 10.0)));
     game.bots[1].go_to(vector(Vec3::new(8.0, STANDING, 5.0)));
     game.run(2.0);
-    let mut seen = |game: &mut Game, x: f32| {
+    let seen = |game: &mut Game, x: f32| {
         game.stand_at(x, 0.0);
         let own = vector(game.position());
         let bots = game.bots.iter().filter_map(|bot| Some((bot.id, bot.body?)));

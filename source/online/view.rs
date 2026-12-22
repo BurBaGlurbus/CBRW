@@ -9,6 +9,7 @@ use crate::controller::{FpsCamera, FpsLook, FpsSettings};
 use crate::net::convert::vector;
 use crate::net::packet::PlayerId;
 use crate::net::round::Round;
+use crate::shake::ShakePreset;
 use bevy::prelude::*;
 
 /// `MoveCamera.PlayerDied` `0x136C720`: seconds until the dead watch the others.
@@ -395,6 +396,20 @@ fn set_angle(projection: Option<Mut<Projection>>, degrees: f32) {
     {
         lens.fov = degrees.to_radians();
         projection.set_changed();
+    }
+}
+
+/// The train shakes every camera on it, whatever the player has chosen about other shakes
+/// (`ScrollingGroundController.Update` `0x1710370`). The next map brings a new camera.
+pub(super) fn shake_on_train(facts: Res<MapFacts>, mut cameras: Query<&mut FpsCamera>) {
+    if !facts.shakes {
+        return;
+    }
+    for mut camera in &mut cameras {
+        let mut shakes = camera.shaker.instances.iter();
+        if !shakes.any(|shake| shake.params == ShakePreset::TRAIN) {
+            camera.shaker.shake(ShakePreset::TRAIN);
+        }
     }
 }
 

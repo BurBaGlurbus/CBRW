@@ -151,13 +151,16 @@ fn collect_cues(
 #[derive(Resource)]
 struct TestMap(String);
 
+/// What every map brings with it.
+type OfThisMap = Or<(With<FpsController>, With<FpsCamera>, With<OfMap>)>;
+
 /// Builds the same map whenever the lobby asks for one.
 fn build_map(
     mut commands: Commands,
     mut news: MessageReader<OnlineNews>,
     mut online: ResMut<Online>,
     map: Res<TestMap>,
-    old: Query<Entity, Or<(With<FpsController>, With<FpsCamera>, With<OfMap>)>>,
+    old: Query<Entity, OfThisMap>,
 ) {
     for OnlineNews(item) in news.read() {
         match item {

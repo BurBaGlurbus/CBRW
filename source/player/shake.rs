@@ -99,7 +99,7 @@ pub enum ShakeType {
 
 /// MilkShake `ShakePreset` / `ShakeParameters`. Influences are in Unity's axes
 /// (position in metres, rotation as Euler degrees).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShakePreset {
     pub shake_type: ShakeType,
     pub strength: f32,
@@ -170,6 +170,16 @@ impl ShakePreset {
         fade_out: 2.0,
         position_influence: Vec3::new(1.0, 1.0, 0.25),
         rotation_influence: Vec3::ZERO,
+    };
+    /// "TrainShake" (sharedassets25 #51): the ride of Toxic Train.
+    pub const TRAIN: Self = Self {
+        shake_type: ShakeType::Sustained,
+        strength: 0.12,
+        roughness: 5.0,
+        fade_in: 2.0,
+        fade_out: 2.0,
+        position_influence: Vec3::splat(1.0),
+        rotation_influence: Vec3::new(0.5, 0.5, 0.0),
     };
 }
 

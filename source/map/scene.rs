@@ -12,9 +12,9 @@ use fps_controller::{
     online::{
         level::{BuiltLevel, Level, OfMap, Parts, Piece},
         map::MapFacts,
-        modes::{stage::StageOpen, tiles::Tile},
+        modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
     },
-    settings::NoDynamicShadow,
+    settings::{GameSettings, NoDynamicShadow},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, fs, io, path::Path};
@@ -41,6 +41,8 @@ struct LightData {
     intensity: f32,
     range: f32,
     shadows: bool,
+    /// Its shadows only show the way of the slab in Death From Above.
+    below_slab: bool,
 }
 
 /// What a wall of light looks like while the stage is open.
@@ -101,6 +103,14 @@ struct PartLooks {
 /// A texture that runs over its surface.
 #[derive(Component)]
 struct Scroll(Vec2);
+
+/// One half of a sun whose shadows come and go. Unity can make a shadow lighter, Bevy cannot,
+/// so one light casts it and gets brighter while another one without shadows gets darker.
+#[derive(Component)]
+struct FadingSun {
+    illuminance: f32,
+    casts: bool,
+}
 
 #[derive(SystemParam)]
 pub struct MapAssets<'w> {
@@ -232,15 +242,26 @@ fn spawn_lights(commands: &mut Commands, lights: &[LightData]) {
         match light.kind {
             1 => {
                 let direction = light.dir.normalize_or(Vec3::new(-0.3, -0.8, -0.5));
-                entity.insert((
-                    DirectionalLight {
-                        color,
-                        illuminance: (light.intensity * 4500.0).clamp(1500.0, 9000.0),
-                        shadow_maps_enabled: light.shadows,
-                        ..default()
-                    },
-                    Transform::from_translation(-direction * 40.0).looking_at(Vec3::ZERO, Vec3::Y),
-                ));
+                let place =
+                    Transform::from_translation(-direction * 40.0).looking_at(Vec3::ZERO, Vec3::Y);
+                let illuminance = (light.intensity * 4500.0).clamp(1500.0, 9000.0);
+                let sun = DirectionalLight {
+                    color,
+                    illuminance,
+                    shadow_maps_enabled: light.shadows,
+                    ..default()
+                };
+                entity.insert((sun, place));
+                if light.below_slab {
+                    let half = |casts| FadingSun { illuminance, casts };
+                    entity.insert(half(false));
+                    let dark = DirectionalLight {
+                        illuminance: 0.0,
+                        ..sun
+                    };
+                    commands.spawn((OfMap, dark, place, half(true)));
+                    continue;
+                }
             }
             2 => {
                 entity.insert((
@@ -384,13 +405,32 @@ fn paint_force_fields(
     }
 }
 
+/// The slab of Death From Above has a shadow on its way down.
+fn fade_shadows(
+    slabs: Query<&Slab>,
+    settings: Res<GameSettings>,
+    mut suns: Query<(&FadingSun, &mut DirectionalLight)>,
+) {
+    let shadow = slabs.iter().map(Slab::shadow).fold(0.0, f32::max);
+    for (sun, mut light) in &mut suns {
+        let share = if sun.casts { shadow } else { 1.0 - shadow };
+        light.illuminance = sun.illuminance * share;
+        light.shadow_maps_enabled = sun.casts && shadow > 0.0 && settings.shadow_quality > 0;
+    }
+}
+
 pub fn install(app: &mut App) {
     app.init_resource::<PartLooks>().add_systems(
         Update,
         (
             dress_pieces,
             ApplyDeferred,
-            (paint_tiles, paint_force_fields, scroll_textures),
+            (
+                paint_tiles,
+                paint_force_fields,
+                scroll_textures,
+                fade_shadows,
+            ),
         )
             .chain(),
     );

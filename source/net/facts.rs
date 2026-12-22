@@ -351,8 +351,10 @@ mod tests {
     fn players_with_the_same_points_lose_together_or_not_at_all() {
         let losers = |scores: &[i32]| {
             let players: Vec<PlayerId> = (1..).take(scores.len()).collect();
-            let mut facts = ModeFacts::default();
-            facts.scores = players.iter().copied().zip(scores.to_vec()).collect();
+            let facts = ModeFacts {
+                scores: players.iter().copied().zip(scores.to_vec()).collect(),
+                ..ModeFacts::default()
+            };
             facts.losers(&players)
         };
         assert!(losers(&[7]).is_empty());

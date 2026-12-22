@@ -385,8 +385,9 @@ pub struct PlayerLayer;
 /// A ladder trigger volume (add with a `Sensor` collider). The entity's
 /// forward (-Z) must point away from the wall, towards the climber. The game
 /// compares the feet height with the ladder's origin: below it you always climb,
-/// above it you only keep climbing while moving vertically. Put the origin at
-/// the middle of the volume, like a Unity cube's pivot.
+/// above it you only keep climbing while moving vertically. The ladders of the
+/// maps have their origin where Unity's object has it, mostly 3 m above the lower
+/// end; without such an object, the middle of the volume will do.
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct Ladder;
 

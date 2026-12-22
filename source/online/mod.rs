@@ -183,6 +183,7 @@ impl Plugin for OnlinePlugin {
                             .chain(),
                     ),
                     view::release_camera.run_if(resource_removed::<Online>),
+                    view::shake_on_train,
                 )
                     .before(MovementEvents),
             );

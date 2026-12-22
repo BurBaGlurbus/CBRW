@@ -13,7 +13,7 @@ from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 2
+FORMAT = 3
 
 
 def build_catalog(source: Path):
@@ -146,24 +146,34 @@ SOLID_LAYERS = (6, 7, 14)
 FENCE_LAYER = 14
 
 
-def classify_collider(go, tag, is_trigger):
+def classify_collider(go, tag, is_trigger, movement):
     """Kind of a collider for the player's physics, and whether it only notices players."""
-    layer = go["m_Layer"]
-    name_low = go["m_Name"].lower()
     # Crab Game TagManager layers:
     # 0=Default, 4=Water, 6=Ground, 7=Object, 8=Player, 9=Interact,
     # 11=PP, 13=Hurtbox (includes UnderwaterZone & SafeZone), 14=DetectPlayer (Ladders), 16=GroundOnly
-    if layer == 4 or tag == "Water" or "underwater" in name_low:
-        return "water", True
-    if "ladder" in name_low and (is_trigger or layer == 14):
-        return "ladder", True
-    if is_trigger or layer not in SOLID_LAYERS:
+    if is_trigger:
+        return movement, True
+    if go["m_Layer"] not in SOLID_LAYERS:
         return None, True
     if tag == "Ice":
         return "ice", False
     if tag == "IceButNotThatIcy":
         return "light_ice", False
     return "solid", False
+
+
+def ladder(common, matrix, corners):
+    """The controller asks a ladder for its origin and its front (`RefreshLadder` `0x17C0970`),
+    so its body stands where the object stands, and the shape is relative to that."""
+    rotation = turn_of(matrix)
+    points = np.unique(np.round(corners @ matrix[:3, :3].T @ rotation, 5), axis=0)
+    return {
+        "shape": "hull",
+        **common,
+        "pos": matrix[:3, 3].tolist(),
+        "rot": mat_quat(rotation),
+        "points": points.tolist(),
+    }
 
 
 def physics_colliders(assets, rules, tags):
@@ -180,11 +190,13 @@ def physics_colliders(assets, rules, tags):
                 go, trigger = prefab.read_typetree(), False
             else:
                 go, trigger = scene.tree(gpid), bool(collider.get("m_IsTrigger", 0))
-            surface, is_sensor = classify_collider(go, tags.get(go["m_Tag"], ""), trigger)
+            surface, is_sensor = classify_collider(
+                go, tags.get(go["m_Tag"], ""), trigger, rules.movement_of(scene, gpid)
+            )
             if surface is None:
                 continue
             common = {"kind": surface, "sensor": is_sensor, **rules.traits_of(scene, gpid)}
-            if go["m_Layer"] == FENCE_LAYER:
+            if go["m_Layer"] == FENCE_LAYER and not is_sensor:
                 common["fence"] = True
             if part is not None:
                 common["part"] = part
@@ -193,6 +205,11 @@ def physics_colliders(assets, rules, tags):
     for _, c, mat, common in wanted("BoxCollider"):
         scale = np.linalg.norm(mat[:3, :3], axis=0)
         if np.any(scale < 1e-5):
+            continue
+        if common["kind"] == "ladder":
+            corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
+            corners = xyz(c["m_Center"]) + 0.5 * corners * xyz(c["m_Size"])
+            colliders.append(ladder(common, mat, corners))
             continue
         center = mat[:3, :3] @ xyz(c["m_Center"]) + mat[:3, 3]
         size = xyz(c["m_Size"]) * scale
@@ -236,7 +253,7 @@ def physics_colliders(assets, rules, tags):
 
     for scene, c, mat, common in wanted("MeshCollider"):
         ref = c.get("m_Mesh", {})
-        if not ref or not ref.get("m_PathID") or common["sensor"]:
+        if not ref or not ref.get("m_PathID"):
             continue
         geo = assets.geometry(scene.key, ref["m_FileID"], ref["m_PathID"])
         if geo is None:
@@ -244,6 +261,10 @@ def physics_colliders(assets, rules, tags):
         verts, _, _, parts = geo
         det = np.linalg.det(mat[:3, :3])
         if abs(det) < 1e-10:
+            continue
+        if common["kind"] == "ladder":
+            colliders.append(ladder(common, mat, verts))
+        if common["sensor"]:
             continue
         all_tris = [t for t in parts if len(t)]
         if not all_tris:
@@ -267,9 +288,12 @@ def physics_colliders(assets, rules, tags):
     return colliders, points
 
 
-def scene_lights(scene):
+def scene_lights(scene, slab_sun):
+    """All lights that shine. The slab of Death From Above fades the shadows of `slab_sun` in
+    when it comes down."""
     lights = []
-    for l in scene.trees("Light"):
+    for pid in scene.all("Light"):
+        l = scene.tree(pid)
         if not l["m_Enabled"]:
             continue
         matrix, active = scene.world(l["m_GameObject"]["m_PathID"])
@@ -282,6 +306,7 @@ def scene_lights(scene):
         fwd = mat[:3, :3] @ np.array([0.0, 0.0, 1.0])
         n = np.linalg.norm(fwd)
         fwd = (fwd / n) if n > 1e-6 else np.array([0.0, -1.0, 0.0])
+        shadows = l["m_Shadows"]
         lights.append(
             {
                 "type": ltype,
@@ -290,7 +315,8 @@ def scene_lights(scene):
                 "color": [float(col["r"]), float(col["g"]), float(col["b"])],
                 "intensity": float(l["m_Intensity"]),
                 "range": float(l["m_Range"]),
-                "shadows": int(l.get("m_Shadows", {}).get("m_Type", 0)) > 0,
+                "shadows": shadows["m_Type"] > 0 and shadows["m_Strength"] > 0.0,
+                "below_slab": pid == slab_sun,
             }
         )
     return lights
@@ -359,7 +385,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
 
     drawn = render_batches(assets, rules)
     colliders, points = physics_colliders(assets, rules, read_tags(source))
-    lights = scene_lights(scene)
+    lights = scene_lights(scene, getattr(rules, "slab_sun", None))
     ambient, sky_color, fog = environment(scene)
     spawn = explorer_spawn(scene, drawn)
     batches, vertices = drawn.write()
