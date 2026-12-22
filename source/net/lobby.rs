@@ -1,7 +1,9 @@
 //! What a Crab Game host publishes about its lobby and the rules for joining one
 //! (`ServerList`, `SerevrUIPrefab.SetUI` `0x147BB70`, `SteamManager.LobbyEnter` `0x1154970`).
 
+use super::packet::PlayerId;
 use super::tables::{MAPS, MODES};
+use super::transport::Link;
 
 /// Crab Game on Steam.
 pub const APP_ID: u32 = 1_782_210;
@@ -155,6 +157,62 @@ impl Search {
         lobbies.sort_by_key(|lobby| std::cmp::Reverse(lobby.players));
         lobbies
     }
+}
+
+/// Who can find a lobby that this player opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Visibility {
+    Public,
+    Friends,
+    /// Only invited players and those who know the lobby's number.
+    #[default]
+    Private,
+}
+
+/// What [`Lobbies::poll`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LobbyEvent {
+    /// The answer to [`Lobbies::search`]; `None` when the service could not be reached.
+    Found(Option<Vec<LobbyInfo>>),
+    /// This player is in the lobby now, also after creating one.
+    Entered(LobbyInfo),
+    /// The lobby could not be created or entered; the text is for the player.
+    NotEntered(String),
+    /// The player accepted an invite or pressed "Join Game" in Steam's friend list.
+    Invited { lobby: u64 },
+}
+
+/// Where lobbies are found, opened and entered: Steam, or a stand-in for trying things out.
+pub trait Lobbies: Link {
+    /// Must run once in every frame.
+    fn poll(&mut self) -> Vec<LobbyEvent>;
+
+    /// Asks for open lobbies; the answer is a [`LobbyEvent::Found`].
+    fn search(&mut self, search: &Search);
+
+    /// Enters a lobby; the answer is [`LobbyEvent::Entered`] or [`LobbyEvent::NotEntered`].
+    fn join(&mut self, lobby: u64);
+
+    /// Opens a lobby with this player as the host. The answer is the same as for
+    /// [`join`](Self::join).
+    fn create(
+        &mut self,
+        visibility: Visibility,
+        max_players: u32,
+        settings: Vec<(&'static str, String)>,
+    );
+
+    /// Leaves the lobby and ends every connection.
+    fn leave(&mut self);
+
+    /// The lobby this player is in.
+    fn lobby_id(&self) -> Option<u64>;
+
+    /// Friends who are online, with their names.
+    fn friends(&self) -> Vec<(PlayerId, String)>;
+
+    /// Invites a friend to the current lobby.
+    fn invite(&mut self, friend: PlayerId) -> bool;
 }
 
 /// The settings a host writes when it opens a lobby (`LobbyManager` `0xD14460`,

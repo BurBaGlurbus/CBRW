@@ -4,7 +4,7 @@
 //! Steam calls back while [`Client::run_callbacks`] holds its locks, so the callbacks here
 //! only put a [`Notice`] into a queue and [`Steam::poll`] acts on it afterwards.
 
-use super::lobby::{self, LobbyInfo, Search, key};
+use super::lobby::{self, Lobbies, LobbyEvent, LobbyInfo, Search, Visibility, key};
 use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId};
 use super::transport::{Connection, Incoming, Link};
 use std::collections::VecDeque;
@@ -37,19 +37,6 @@ const STRANGER_PATIENCE: Duration = Duration::from_secs(10);
 const ENTER_PATIENCE: Duration = Duration::from_secs(25);
 /// Steam reports every change, so this only repairs a missed report.
 const MEMBER_REFRESH: Duration = Duration::from_secs(5);
-
-/// What happened on Steam since the last [`Steam::poll`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SteamEvent {
-    /// The answer to [`Steam::search`]; `None` when Steam could not be reached.
-    Found(Option<Vec<LobbyInfo>>),
-    /// This player is in the lobby now, also after creating one.
-    Entered(LobbyInfo),
-    /// The lobby could not be created or entered; the text is for the player.
-    NotEntered(String),
-    /// The player accepted an invite or pressed "Join Game" in Steam's friend list.
-    Invited { lobby: u64 },
-}
 
 enum Notice {
     Found(Option<Vec<LobbyId>>),
@@ -156,181 +143,6 @@ impl Steam {
         })
     }
 
-    /// The player's own Steam name.
-    pub fn my_name(&self) -> String {
-        self.client.friends().name()
-    }
-
-    /// Runs Steam's callbacks; call it once in every frame.
-    pub fn poll(&mut self) -> Vec<SteamEvent> {
-        self.client.run_callbacks();
-        let notices: Vec<Notice> = {
-            let mut queue = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
-            queue.drain(..).collect()
-        };
-        let mut events = Vec::new();
-        let mut join_failed = false;
-        for notice in notices {
-            match notice {
-                Notice::Found(lobbies) => events.push(SteamEvent::Found(
-                    lobbies.map(|found| found.into_iter().map(|id| self.info(id)).collect()),
-                )),
-                Notice::Created(Ok(id)) => self.publish(id),
-                Notice::Created(Err(reason)) => {
-                    self.opening = None;
-                    self.entering = None;
-                    events.push(SteamEvent::NotEntered(reason));
-                }
-                Notice::Entered(entered) => events.extend(self.entered(&entered)),
-                Notice::JoinFailed => join_failed = true,
-                Notice::LobbyChanged(id) => {
-                    if self.lobby.as_ref().is_some_and(|l| l.id.raw() == id) {
-                        self.refresh_members();
-                    }
-                }
-                Notice::Invited(lobby) => events.push(SteamEvent::Invited { lobby }),
-                Notice::SessionRequest(request) => {
-                    self.strangers.push((request, Instant::now()));
-                }
-            }
-        }
-        // `Entered` carries the reason, so the bare failure counts only without it.
-        let timed_out = matches!(self.entering, Some((_, until)) if Instant::now() > until);
-        if self.entering.is_some() && (join_failed || timed_out) {
-            self.entering = None;
-            events.push(SteamEvent::NotEntered("Steam did not answer".into()));
-        }
-        if matches!(&self.lobby, Some(l) if Instant::now() > l.refresh_at) {
-            self.refresh_members();
-        }
-        self.answer_requests();
-        events
-    }
-
-    /// Asks Steam for open lobbies; the answer is a [`SteamEvent::Found`].
-    pub fn search(&self, search: &Search) {
-        let matchmaking = self.client.matchmaking();
-        let strings = search
-            .required_settings()
-            .into_iter()
-            .map(|(key, value)| StringFilter(LobbyKey::new(key), value, StringFilterKind::Equal))
-            .collect();
-        let numbers = search.busy.then(|| {
-            vec![NumberFilter(
-                LobbyKey::new(key::PLAYERS),
-                lobby::BUSY_PLAYERS as i32 - 1,
-                ComparisonFilter::GreaterThan,
-            )]
-        });
-        matchmaking.set_lobby_list_filter(LobbyListFilter {
-            string: Some(strings),
-            number: numbers,
-            open_slots: Some(lobby::FREE_PLACES),
-            distance: (!search.nearby).then_some(DistanceFilter::Worldwide),
-            ..Default::default()
-        });
-        let queue = self.notices.clone();
-        matchmaking.request_lobby_list(move |found| {
-            notify(&queue, Notice::Found(found.ok()));
-        });
-    }
-
-    /// Enters a lobby; the answer is [`SteamEvent::Entered`] or [`SteamEvent::NotEntered`].
-    pub fn join(&mut self, lobby: u64) {
-        self.leave();
-        let id = LobbyId::from_raw(lobby);
-        self.entering = Some((Some(id), Instant::now() + ENTER_PATIENCE));
-        let queue = self.notices.clone();
-        self.client.matchmaking().join_lobby(id, move |result| {
-            if result.is_err() {
-                notify(&queue, Notice::JoinFailed);
-            }
-        });
-    }
-
-    /// Opens a lobby with this player as the host. The answer is the same as for
-    /// [`join`](Self::join).
-    pub fn create(
-        &mut self,
-        visibility: Visibility,
-        max_players: u32,
-        settings: Vec<(&'static str, String)>,
-    ) {
-        self.leave();
-        self.opening = Some(Opening { settings });
-        self.entering = Some((None, Instant::now() + ENTER_PATIENCE));
-        let queue = self.notices.clone();
-        let kind = match visibility {
-            Visibility::Public => LobbyType::Public,
-            Visibility::Friends => LobbyType::FriendsOnly,
-            Visibility::Private => LobbyType::Private,
-        };
-        let places = max_players.clamp(2, lobby::MAX_PLAYERS);
-        self.client
-            .matchmaking()
-            .create_lobby(kind, places, move |result| {
-                let result = result.map_err(|error| error.to_string());
-                notify(&queue, Notice::Created(result));
-            });
-    }
-
-    /// Leaves the lobby and ends every connection (`SteamManager.LeaveLobby` `0x114E900`).
-    pub fn leave(&mut self) {
-        let left = self.lobby.take();
-        self.entering = None;
-        self.opening = None;
-        self.strangers.clear();
-        self.to_self.clear();
-        let Some(left) = left else { return };
-        for player in left.members {
-            if player != self.me {
-                close_session(player);
-            }
-        }
-        self.client.matchmaking().leave_lobby(left.id);
-        // Late messages of the old lobby must not reach the next one.
-        for channel in [CHANNEL_FROM_HOST, CHANNEL_TO_HOST] {
-            while !self
-                .messages
-                .receive_messages_on_channel(channel, BATCH)
-                .is_empty()
-            {}
-        }
-    }
-
-    pub fn lobby_id(&self) -> Option<u64> {
-        self.lobby.as_ref().map(|lobby| lobby.id.raw())
-    }
-
-    /// Friends who are online, with their names.
-    pub fn friends(&self) -> Vec<(PlayerId, String)> {
-        let mut friends: Vec<(PlayerId, String)> = self
-            .client
-            .friends()
-            .get_friends(FriendFlags::IMMEDIATE)
-            .into_iter()
-            .filter(|friend| friend.state() != steamworks::FriendState::Offline)
-            .map(|friend| (friend.id().raw(), friend.name()))
-            .collect();
-        friends.sort_by_key(|(_, name)| name.to_lowercase());
-        friends
-    }
-
-    /// Sends a friend Steam's invite to the current lobby.
-    pub fn invite(&self, friend: PlayerId) -> bool {
-        let Some(lobby) = &self.lobby else {
-            return false;
-        };
-        // SAFETY: Steam is initialised as long as `self.client` exists.
-        unsafe {
-            sys::SteamAPI_ISteamMatchmaking_InviteUserToLobby(
-                sys::SteamAPI_SteamMatchmaking_v009(),
-                lobby.id.raw(),
-                friend,
-            )
-        }
-    }
-
     fn info(&self, id: LobbyId) -> LobbyInfo {
         let matchmaking = self.client.matchmaking();
         LobbyInfo::read(
@@ -355,7 +167,7 @@ impl Steam {
         matchmaking.set_lobby_joinable(id, true);
     }
 
-    fn entered(&mut self, entered: &LobbyEnter) -> Option<SteamEvent> {
+    fn entered(&mut self, entered: &LobbyEnter) -> Option<LobbyEvent> {
         let expected = match self.entering {
             Some((Some(id), _)) => id == entered.lobby,
             // A created lobby is entered at once and its number was not known before.
@@ -370,7 +182,7 @@ impl Steam {
         }
         self.entering = None;
         if entered.chat_room_enter_response != ChatRoomEnterResponse::Success {
-            return Some(SteamEvent::NotEntered(
+            return Some(LobbyEvent::NotEntered(
                 refusal_text(entered.chat_room_enter_response).into(),
             ));
         }
@@ -381,7 +193,7 @@ impl Steam {
             refresh_at: Instant::now(),
         });
         self.refresh_members();
-        Some(SteamEvent::Entered(self.info(entered.lobby)))
+        Some(LobbyEvent::Entered(self.info(entered.lobby)))
     }
 
     fn refresh_members(&mut self) {
@@ -413,6 +225,172 @@ impl Steam {
 
     fn is_member(&self, player: PlayerId) -> bool {
         matches!(&self.lobby, Some(lobby) if lobby.members.contains(&player))
+    }
+}
+
+impl Lobbies for Steam {
+    fn poll(&mut self) -> Vec<LobbyEvent> {
+        self.client.run_callbacks();
+        let notices: Vec<Notice> = {
+            let mut queue = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.drain(..).collect()
+        };
+        let mut events = Vec::new();
+        let mut join_failed = false;
+        for notice in notices {
+            match notice {
+                Notice::Found(lobbies) => events.push(LobbyEvent::Found(
+                    lobbies.map(|found| found.into_iter().map(|id| self.info(id)).collect()),
+                )),
+                Notice::Created(Ok(id)) => self.publish(id),
+                Notice::Created(Err(reason)) => {
+                    self.opening = None;
+                    self.entering = None;
+                    events.push(LobbyEvent::NotEntered(reason));
+                }
+                Notice::Entered(entered) => events.extend(self.entered(&entered)),
+                Notice::JoinFailed => join_failed = true,
+                Notice::LobbyChanged(id) => {
+                    if self.lobby.as_ref().is_some_and(|l| l.id.raw() == id) {
+                        self.refresh_members();
+                    }
+                }
+                Notice::Invited(lobby) => events.push(LobbyEvent::Invited { lobby }),
+                Notice::SessionRequest(request) => {
+                    self.strangers.push((request, Instant::now()));
+                }
+            }
+        }
+        // `Entered` carries the reason, so the bare failure counts only without it.
+        let timed_out = matches!(self.entering, Some((_, until)) if Instant::now() > until);
+        if self.entering.is_some() && (join_failed || timed_out) {
+            self.entering = None;
+            events.push(LobbyEvent::NotEntered("Steam did not answer".into()));
+        }
+        if matches!(&self.lobby, Some(l) if Instant::now() > l.refresh_at) {
+            self.refresh_members();
+        }
+        self.answer_requests();
+        events
+    }
+
+    fn search(&mut self, search: &Search) {
+        let matchmaking = self.client.matchmaking();
+        let strings = search
+            .required_settings()
+            .into_iter()
+            .map(|(key, value)| StringFilter(LobbyKey::new(key), value, StringFilterKind::Equal))
+            .collect();
+        let numbers = search.busy.then(|| {
+            vec![NumberFilter(
+                LobbyKey::new(key::PLAYERS),
+                lobby::BUSY_PLAYERS as i32 - 1,
+                ComparisonFilter::GreaterThan,
+            )]
+        });
+        matchmaking.set_lobby_list_filter(LobbyListFilter {
+            string: Some(strings),
+            number: numbers,
+            open_slots: Some(lobby::FREE_PLACES),
+            distance: (!search.nearby).then_some(DistanceFilter::Worldwide),
+            ..Default::default()
+        });
+        let queue = self.notices.clone();
+        matchmaking.request_lobby_list(move |found| {
+            notify(&queue, Notice::Found(found.ok()));
+        });
+    }
+
+    fn join(&mut self, lobby: u64) {
+        self.leave();
+        let id = LobbyId::from_raw(lobby);
+        self.entering = Some((Some(id), Instant::now() + ENTER_PATIENCE));
+        let queue = self.notices.clone();
+        self.client.matchmaking().join_lobby(id, move |result| {
+            if result.is_err() {
+                notify(&queue, Notice::JoinFailed);
+            }
+        });
+    }
+
+    fn create(
+        &mut self,
+        visibility: Visibility,
+        max_players: u32,
+        settings: Vec<(&'static str, String)>,
+    ) {
+        self.leave();
+        self.opening = Some(Opening { settings });
+        self.entering = Some((None, Instant::now() + ENTER_PATIENCE));
+        let queue = self.notices.clone();
+        let kind = match visibility {
+            Visibility::Public => LobbyType::Public,
+            Visibility::Friends => LobbyType::FriendsOnly,
+            Visibility::Private => LobbyType::Private,
+        };
+        let places = max_players.clamp(2, lobby::MAX_PLAYERS);
+        self.client
+            .matchmaking()
+            .create_lobby(kind, places, move |result| {
+                let result = result.map_err(|error| error.to_string());
+                notify(&queue, Notice::Created(result));
+            });
+    }
+
+    /// `SteamManager.LeaveLobby` `0x114E900`.
+    fn leave(&mut self) {
+        let left = self.lobby.take();
+        self.entering = None;
+        self.opening = None;
+        self.strangers.clear();
+        self.to_self.clear();
+        let Some(left) = left else { return };
+        for player in left.members {
+            if player != self.me {
+                close_session(player);
+            }
+        }
+        self.client.matchmaking().leave_lobby(left.id);
+        // Late messages of the old lobby must not reach the next one.
+        for channel in [CHANNEL_FROM_HOST, CHANNEL_TO_HOST] {
+            while !self
+                .messages
+                .receive_messages_on_channel(channel, BATCH)
+                .is_empty()
+            {}
+        }
+    }
+
+    fn lobby_id(&self) -> Option<u64> {
+        self.lobby.as_ref().map(|lobby| lobby.id.raw())
+    }
+
+    fn friends(&self) -> Vec<(PlayerId, String)> {
+        let mut friends: Vec<(PlayerId, String)> = self
+            .client
+            .friends()
+            .get_friends(FriendFlags::IMMEDIATE)
+            .into_iter()
+            .filter(|friend| friend.state() != steamworks::FriendState::Offline)
+            .map(|friend| (friend.id().raw(), friend.name()))
+            .collect();
+        friends.sort_by_key(|(_, name)| name.to_lowercase());
+        friends
+    }
+
+    /// Sends Steam's invite.
+    fn invite(&mut self, friend: PlayerId) -> bool {
+        let Some(lobby) = &self.lobby else {
+            return false;
+        };
+        // SAFETY: Steam is initialised as long as `self.client` exists.
+        unsafe {
+            sys::SteamAPI_ISteamMatchmaking_InviteUserToLobby(
+                sys::SteamAPI_SteamMatchmaking_v009(),
+                lobby.id.raw(),
+                friend,
+            )
+        }
     }
 }
 
@@ -540,16 +518,6 @@ impl Drop for Steam {
     fn drop(&mut self) {
         self.leave();
     }
-}
-
-/// Who can find a lobby that this player opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Visibility {
-    Public,
-    Friends,
-    /// Only invited players.
-    #[default]
-    Private,
 }
 
 /// The game starts without Steam's library (see `build.rs`), so it must be looked for before
