@@ -11,12 +11,15 @@
 
 use crate::{
     effect::vfx::SpawnVfx,
-    game::state::{ActiveModeRules, GameplayAudio, MatchPhase, MatchState, is_red_light_violation},
+    game::state::{
+        ActiveModeRules, GameplayAudio, MatchPhase, MatchState, RosterPlayer,
+        is_red_light_violation,
+    },
     world::models::{HumanoidAnimPlayer, ModelsAssets, spawn_animated_player},
 };
 use avian3d::prelude::*;
 use bevy::{light::NotShadowCaster, mesh::skinning::SkinnedMeshInverseBindposes, prelude::*};
-use fps_controller::settings::GameSettings;
+use fps_controller::{player::controller::FpsController, settings::GameSettings};
 
 /// Vertical offset from ground surface to `spawn_animated_player` root so shoes sit flush on terrain.
 /// Derived from `models.json` rig: `model_root.y (0.39) + Foot/Shoes bottom (-1.36) = -0.97 m`.
@@ -35,6 +38,7 @@ pub struct GameMatchEntity;
 /// Animated bot contestant component.
 #[derive(Component)]
 pub struct BotContestant {
+    pub roster_id: u32,
     pub name: String,
     pub hp: f32,
     pub alive: bool,
@@ -51,6 +55,8 @@ pub struct BotContestant {
     pub dust_timer: f32,
     pub wander_timer: f32,
     pub wander_dir: Vec2,
+    pub glass_row: usize,
+    pub glass_choice: usize,
     pub current_anim: &'static str,
 }
 
@@ -60,19 +66,23 @@ const BOT_NAMES: [&str; 11] = [
 ];
 
 /// Raycast downward against the map's static colliders to place a bot cleanly on the ground.
-pub fn sample_ground_y(spatial: &SpatialQuery, x: f32, start_y: f32, z: f32) -> f32 {
+/// Returns `None` when over an open pit (such as a shattered Stepping Stones glass panel).
+pub fn try_sample_ground_y(spatial: &SpatialQuery, x: f32, start_y: f32, z: f32) -> Option<f32> {
     let origin = Vec3::new(x, start_y + 18.0, z);
-    if let Some(hit) = spatial.cast_ray(
-        origin,
-        Dir3::NEG_Y,
-        64.0,
-        true,
-        &SpatialQueryFilter::default(),
-    ) {
-        origin.y - hit.distance
-    } else {
-        start_y
-    }
+    spatial
+        .cast_ray(
+            origin,
+            Dir3::NEG_Y,
+            64.0,
+            true,
+            &SpatialQueryFilter::default(),
+        )
+        .map(|hit| origin.y - hit.distance)
+}
+
+/// Raycast downward against the map's static colliders to place a bot cleanly on the ground.
+pub fn sample_ground_y(spatial: &SpatialQuery, x: f32, start_y: f32, z: f32) -> f32 {
+    try_sample_ground_y(spatial, x, start_y, z).unwrap_or(start_y)
 }
 
 /// Line-of-sight check from the Giant Doll's eyes to a contestant's chest (rocks/walls block sight, 1:1!).
@@ -97,7 +107,7 @@ pub fn has_doll_line_of_sight(spatial: &SpatialQuery, doll_eye: Vec3, target_che
     }
 }
 
-/// Spawn all 11 Crab Game bots in authentic 1:1 blue tracksuits facing forward down the field!
+/// Spawn surviving tournament bots (or all 11 default bots in standalone mode) in authentic blue tracksuits!
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_match_bots(
     commands: &mut Commands,
@@ -109,10 +119,24 @@ pub fn spawn_match_bots(
     spatial: &SpatialQuery,
     spawn_center: Vec3,
     is_rlgl: bool,
+    is_glass: bool,
     preview_spread: bool,
+    roster_bots: Option<&[RosterPlayer]>,
 ) -> u32 {
-    let count = BOT_NAMES.len();
-    for (idx, name) in BOT_NAMES.iter().enumerate() {
+    let entries: Vec<(u32, String, String, Option<[f32; 3]>)> = if let Some(rb) = roster_bots {
+        rb.iter()
+            .filter(|p| !p.is_local && p.alive)
+            .map(|p| (p.id, p.name.clone(), p.hair_key.clone(), p.outfit_color))
+            .collect()
+    } else {
+        BOT_NAMES
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| ((i + 1) as u32, n.to_string(), "Hair0".to_string(), None))
+            .collect()
+    };
+    let count = entries.len();
+    for (idx, (roster_id, name, hair_key, outfit_color)) in entries.into_iter().enumerate() {
         let col = (idx % 6) as f32 - 2.5;
         let row = (idx / 6) as f32;
         let (x, z, yaw) = if is_rlgl {
@@ -132,7 +156,6 @@ pub fn spawn_match_bots(
                     (-8.0, -64.0),
                 ];
                 let (ox, oz) = PREVIEW_POSITIONS[idx % PREVIEW_POSITIONS.len()];
-                // Facing -Z (toward the Giant Doll on the hill): yaw = yaw_facing(0.0, -1.0) = 0.0!
                 (
                     spawn_center.x + ox,
                     spawn_center.z - 18.0 + oz,
@@ -143,8 +166,12 @@ pub fn spawn_match_bots(
                 let z = spawn_center.z - 3.5 - row * 3.8 + (fastrand::f32() - 0.5) * 1.2;
                 (x, z, yaw_facing(0.0, -1.0))
             }
+        } else if is_glass {
+            let x = spawn_center.x + col * 2.1;
+            let z = spawn_center.z - 1.5 - row * 2.2;
+            (x, z, yaw_facing(0.0, -1.0))
         } else {
-            let ang = (idx as f32 / count as f32) * std::f32::consts::TAU;
+            let ang = (idx as f32 / count.max(1) as f32) * std::f32::consts::TAU;
             let rad = 5.5 + (idx % 3) as f32 * 2.2;
             (
                 spawn_center.x + ang.cos() * rad,
@@ -156,7 +183,6 @@ pub fn spawn_match_bots(
         let pos = Vec3::new(x, ground_y + BOT_GROUND_OFFSET, z);
         let initial_clip = if preview_spread { "Running" } else { "Idle2" };
 
-        // Authentic Crab Game blue tracksuit with crisp white stripes (`outfit_color = None`, `Hair0`)!
         let root = spawn_animated_player(
             commands,
             models,
@@ -167,8 +193,8 @@ pub fn spawn_match_bots(
             pos,
             Quat::from_rotation_y(yaw),
             initial_clip,
-            "Hair0",
-            None,
+            &hair_key,
+            outfit_color,
         );
 
         let reaction_delay = if idx % 4 == 1 {
@@ -180,7 +206,8 @@ pub fn spawn_match_bots(
         commands.entity(root).insert((
             GameMatchEntity,
             BotContestant {
-                name: (*name).to_string(),
+                roster_id,
+                name,
                 hp: 100.0,
                 alive: true,
                 safe: false,
@@ -195,6 +222,8 @@ pub fn spawn_match_bots(
                 dust_timer: fastrand::f32() * 0.14,
                 wander_timer: 0.5 + fastrand::f32() * 1.5,
                 wander_dir: Vec2::new(-yaw.sin(), -yaw.cos()),
+                glass_row: 0,
+                glass_choice: (idx + fastrand::usize(0..2)) % 2,
                 current_anim: initial_clip,
             },
         ));
@@ -247,7 +276,7 @@ pub struct DustPuffAssets {
     pub mat: Option<Handle<StandardMaterial>>,
 }
 
-/// Simulate all active bots (movement, terrain grounding, RLGL braking + LOS cover, animations, dust).
+/// Simulate all active bots (mode-aware AI for RLGL, Stepping Stones, Lights Out, Bomb Tag, Lava Rise, Brawl).
 #[allow(clippy::too_many_arguments)]
 pub fn tick_match_bots(
     time: Res<Time>,
@@ -261,6 +290,7 @@ pub fn tick_match_bots(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut vfx: MessageWriter<SpawnVfx>,
+    player_q: Query<&Position, With<FpsController>>,
     mut bots: Query<(&mut Transform, &mut BotContestant, &mut HumanoidAnimPlayer)>,
 ) {
     if !match_state.is_active() {
@@ -268,10 +298,18 @@ pub fn tick_match_bots(
     }
     let dt = time.delta_secs().min(0.05);
     let playing = matches!(match_state.phase, MatchPhase::Playing { .. });
-    let rl_snapshot = match &match_state.rules {
+    let rules_snapshot = match_state.rules.clone();
+    let rl_snapshot = match &rules_snapshot {
         ActiveModeRules::RedLightGreenLight(rl) => Some(rl.clone()),
         _ => None,
     };
+    let player_pos = player_q.single().ok().map(|p| p.0);
+    // Snapshot alive bot positions for Bomb Tag chase/flee steering
+    let alive_positions: Vec<(u32, Vec3)> = bots
+        .iter()
+        .filter(|(_, b, _)| b.alive)
+        .map(|(t, b, _)| (b.roster_id, t.translation))
+        .collect();
 
     let dust_mesh = dust_assets
         .mesh
@@ -346,8 +384,116 @@ pub fn tick_match_bots(
                     target_anim = "Idle2";
                 }
             }
+        } else if let ActiveModeRules::SteppingStones(ss) = &rules_snapshot {
+            if bot.safe {
+                target_anim = "Shuffling";
+                bot.yaw = yaw_facing(0.0, 1.0);
+            } else if bot.hit_stun <= 0.0 {
+                let target = if bot.glass_row < ss.row_zs.len() {
+                    let row = bot.glass_row;
+                    let rz = ss.row_zs[row];
+                    // If one side of this row already shattered, pick the surviving safe side!
+                    let shat = ss.row_shattered.get(row).copied().unwrap_or([false, false]);
+                    let side = if shat[0] && !shat[1] {
+                        1
+                    } else if shat[1] && !shat[0] {
+                        0
+                    } else {
+                        bot.glass_choice % 2
+                    };
+                    let rx = if side == 0 { ss.left_x } else { ss.right_x };
+                    if (tf.translation.z - rz).abs() < 1.35 && (tf.translation.x - rx).abs() < 2.2 {
+                        bot.glass_row += 1;
+                        bot.glass_choice = fastrand::usize(0..2);
+                    }
+                    Vec3::new(rx, ss.tile_y, rz)
+                } else {
+                    ss.finish_pos
+                };
+                let to_t = Vec3::new(
+                    target.x - tf.translation.x,
+                    0.0,
+                    target.z - tf.translation.z,
+                );
+                if let Some(dir) = to_t.try_normalize() {
+                    let spd = bot.base_speed * 0.78;
+                    desired_vel = dir * spd;
+                    bot.yaw = yaw_facing(dir.x, dir.z);
+                    target_anim = "Running";
+                    // Hop across the 6m gaps between glass panels when grounded near a tile edge
+                    if bot.velocity.y.abs() < 0.05 && to_t.length() > 3.2 && to_t.length() < 9.5 {
+                        bot.velocity.y = 6.6;
+                    }
+                }
+            }
+        } else if let ActiveModeRules::BombTag(bt) = &rules_snapshot {
+            if bot.hit_stun <= 0.0 {
+                let is_holder = bt.holder_id == Some(bot.roster_id);
+                if is_holder {
+                    // Chase nearest alive target (player or another bot) at full sprint!
+                    let mut best_p: Option<Vec3> = player_pos;
+                    let mut best_d = player_pos
+                        .map(|p| Vec2::new(p.x - tf.translation.x, p.z - tf.translation.z).length())
+                        .unwrap_or(f32::MAX);
+                    for &(oid, opos) in &alive_positions {
+                        if oid != bot.roster_id {
+                            let d = Vec2::new(opos.x - tf.translation.x, opos.z - tf.translation.z)
+                                .length();
+                            if d < best_d {
+                                best_d = d;
+                                best_p = Some(opos);
+                            }
+                        }
+                    }
+                    if let Some(tp) = best_p {
+                        let d = Vec3::new(tp.x - tf.translation.x, 0.0, tp.z - tf.translation.z);
+                        if let Some(dir) = d.try_normalize() {
+                            desired_vel = dir * (bot.base_speed * 1.05);
+                            bot.yaw = yaw_facing(dir.x, dir.z);
+                            target_anim = "Running";
+                        }
+                    }
+                } else if let Some(hid) = bt.holder_id {
+                    // Flee away from the bomb holder!
+                    let hpos = if hid == 0 {
+                        player_pos
+                    } else {
+                        alive_positions
+                            .iter()
+                            .find(|(id, _)| *id == hid)
+                            .map(|(_, p)| *p)
+                    };
+                    if let Some(hp) = hpos {
+                        let away = Vec3::new(tf.translation.x - hp.x, 0.0, tf.translation.z - hp.z);
+                        if away.length() < 26.0 {
+                            if let Some(dir) = away.try_normalize() {
+                                desired_vel = dir * (bot.base_speed * 0.90);
+                                bot.yaw = yaw_facing(dir.x, dir.z);
+                                target_anim = "Running";
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let ActiveModeRules::LavaRise(lava) = &rules_snapshot {
+            if bot.hit_stun <= 0.0 {
+                let to_goal = Vec3::new(
+                    lava.goal_pos.x - tf.translation.x,
+                    0.0,
+                    lava.goal_pos.z - tf.translation.z,
+                );
+                if let Some(dir) = to_goal.try_normalize() {
+                    let spd = bot.base_speed * 0.85;
+                    desired_vel = dir * spd;
+                    bot.yaw = yaw_facing(dir.x, dir.z);
+                    target_anim = "Running";
+                    if bot.velocity.y.abs() < 0.05 && fastrand::f32() < dt * 1.4 {
+                        bot.velocity.y = 7.4;
+                    }
+                }
+            }
         } else {
-            // Brawl / Free-For-All arena AI (works on all other 65 maps!)
+            // Lights Out & Arena Brawl AI: prowl and wander aggressively across the arena
             bot.wander_timer -= dt;
             if bot.wander_timer <= 0.0 {
                 bot.wander_timer = 1.2 + fastrand::f32() * 2.2;
@@ -355,7 +501,7 @@ pub fn tick_match_bots(
                 bot.wander_dir = Vec2::new(a.sin(), a.cos());
             }
             if bot.hit_stun <= 0.0 {
-                let spd = bot.base_speed * 0.72;
+                let spd = bot.base_speed * 0.76;
                 desired_vel = Vec3::new(bot.wander_dir.x * spd, 0.0, bot.wander_dir.y * spd);
                 bot.yaw = yaw_facing(bot.wander_dir.x, bot.wander_dir.y);
                 target_anim = "Running";
@@ -375,7 +521,13 @@ pub fn tick_match_bots(
         bot.velocity.y -= 18.0 * dt;
         let next_x = tf.translation.x + bot.velocity.x * dt;
         let next_z = tf.translation.z + bot.velocity.z * dt;
-        let ground_y = sample_ground_y(&spatial, next_x, tf.translation.y, next_z);
+        let is_glass_mode = matches!(rules_snapshot, ActiveModeRules::SteppingStones(_));
+        let ground_opt = try_sample_ground_y(&spatial, next_x, tf.translation.y, next_z);
+        let ground_y = if is_glass_mode {
+            ground_opt.unwrap_or(-200.0)
+        } else {
+            ground_opt.unwrap_or(tf.translation.y - BOT_GROUND_OFFSET)
+        };
         let mut next_y = tf.translation.y + bot.velocity.y * dt;
         if next_y <= ground_y + BOT_GROUND_OFFSET {
             next_y = ground_y + BOT_GROUND_OFFSET;

@@ -1797,12 +1797,13 @@ fn handle_button_clicks(
     (handles, mut cooldown): (Res<MenuAudioHandles>, ResMut<UiSfxCooldown>),
     fonts: Res<MenuFonts>,
     settings: Res<GameSettings>,
-    (mut settings_ui, mut picker, mut overlay, mut fade, mut loading_req): (
+    (mut settings_ui, mut picker, mut overlay, mut fade, mut loading_req, mut lobby): (
         ResMut<SettingsUiState>,
         ResMut<MapPickerState>,
         ResMut<ActiveOverlay>,
         ResMut<FadeState>,
         ResMut<crate::ui::loading::LoadingRequest>,
+        ResMut<crate::game::state::LobbySession>,
     ),
     mut images: ResMut<Assets<Image>>,
     mut exit: MessageWriter<AppExit>,
@@ -1841,6 +1842,7 @@ fn handle_button_clicks(
         play_btn_sfx(&mut commands, &handles, settings.master_volume());
         match action {
             MenuAction::StartGame => {
+                lobby.start_new_tournament((time.elapsed_secs_f64() * 1000.0) as u64 + 0xC4AB);
                 *loading_req = crate::ui::loading::LoadingRequest {
                     map_name: "Waiting room".into(),
                     mode_name: "Waiting Room".into(),

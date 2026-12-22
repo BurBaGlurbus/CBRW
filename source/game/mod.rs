@@ -8,6 +8,8 @@
 pub mod bots;
 pub mod combat;
 pub mod hud;
+pub mod lobby;
+pub mod modes;
 pub mod red_light;
 pub mod state;
 
@@ -21,15 +23,22 @@ use bevy::{
 };
 use fps_controller::player::controller::{FpsController, FpsInput, FpsLook, reset_player};
 use state::{
-    ActiveModeRules, GameplayAudio, GameplayManifest, GameplayVisualAssets, InventoryState,
-    MatchPhase, MatchState, PlayerVitals, RedLightState, SpectatorState, StartMatchRequest,
-    ensure_gameplay_imported, load_gameplay_audio, load_gameplay_visuals,
+    ActiveModeRules, BombTagState, GameModeKind, GameplayAudio, GameplayManifest,
+    GameplayVisualAssets, InventoryState, LavaRiseState, LightsOutState, LobbySession, MatchEvent,
+    MatchPhase, MatchState, PlayerAction, PlayerVitals, RedLightState, SpectatorState,
+    StartMatchRequest, SteppingStonesState, ensure_gameplay_imported, load_gameplay_audio,
+    load_gameplay_visuals,
 };
 use std::io;
 
 /// Returns true if launched with `--play-rlgl` or `--rlgl-preview`.
 pub fn is_play_rlgl_arg() -> bool {
     std::env::args_os().any(|a| a == "--play-rlgl" || a == "--rlgl-preview")
+}
+
+/// Returns true if launched with `--play-tournament` (enters Dorm Waiting Room -> 5-round tournament).
+pub fn is_play_tournament_arg() -> bool {
+    std::env::args_os().any(|a| a == "--play-tournament")
 }
 
 /// Returns true if launched with `--rlgl-preview` (captures `target/rlgl-preview.png` and exits).
@@ -42,10 +51,15 @@ pub fn install(app: &mut App) -> io::Result<()> {
     let manifest = ensure_gameplay_imported()?;
     let auto_play = is_play_rlgl_arg();
     let preview = is_rlgl_preview_arg();
+    let mut lobby_session = LobbySession::default();
+    if is_play_tournament_arg() {
+        lobby_session.start_new_tournament(0xC4AB_2026);
+    }
 
     app.insert_resource(manifest)
         .init_resource::<GameplayAudio>()
         .init_resource::<GameplayVisualAssets>()
+        .insert_resource(lobby_session)
         .insert_resource(MatchState {
             pending_auto_start: auto_play,
             preview_capture: preview,
@@ -55,7 +69,15 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .init_resource::<InventoryState>()
         .init_resource::<SpectatorState>()
         .add_message::<StartMatchRequest>()
+        .add_message::<PlayerAction>()
+        .add_message::<MatchEvent>()
         .add_systems(Startup, init_gameplay_assets)
+        .add_systems(OnEnter(AppMode::Dorm), lobby::setup_dorm_lobby)
+        .add_systems(
+            Update,
+            lobby::tick_dorm_lobby.run_if(in_state(AppMode::Dorm)),
+        )
+        .add_systems(OnExit(AppMode::Dorm), lobby::teardown_dorm_lobby)
         .add_systems(OnExit(AppMode::Map), cleanup_match_on_exit)
         .add_systems(
             Update,
@@ -65,6 +87,10 @@ pub fn install(app: &mut App) -> io::Result<()> {
                 red_light::tick_match_loop,
                 red_light::animate_giant_doll,
                 red_light::update_wall_scoreboards,
+                modes::stepping_stones::tick_stepping_stones,
+                modes::lights_out::tick_lights_out,
+                modes::bomb_tag::tick_bomb_tag,
+                modes::lava_rise::tick_lava_rise,
                 bots::tick_match_bots,
                 bots::tick_footstep_dust,
                 bots::tick_tracer_beams,
@@ -83,6 +109,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
                 hud::update_game_hud_status,
                 hud::update_game_hud_hotbar,
                 hud::update_game_hud_alerts_and_spectator,
+                hud::update_mode_status_banner,
                 tick_rlgl_preview_capture,
             )
                 .run_if(in_state(AppMode::Map)),
@@ -166,6 +193,7 @@ fn handle_start_match_requests(
     active_map: Res<ActiveMap>,
     manifest: Res<GameplayManifest>,
     visuals: Res<GameplayVisualAssets>,
+    lobby: Res<LobbySession>,
     spatial: SpatialQuery,
     mut assets: MatchSpawnAssets,
     mut match_state: ResMut<MatchState>,
@@ -194,11 +222,34 @@ fn handle_start_match_requests(
     inv.reset();
     spectator.reset();
 
+    // If local player was already eliminated in an earlier tournament round, start directly in spectator!
+    if lobby.active_tournament && !lobby.local_alive() {
+        vitals.alive = false;
+        vitals.hp = 0.0;
+        spectator.active = true;
+    }
+
+    let mode_kind = GameModeKind::for_level(active_map.id);
     let rlgl_arena = manifest.rlgl_for_level(active_map.id).cloned();
-    let is_rlgl = rlgl_arena.is_some();
+    let glass_arena = manifest.glass_for_level(active_map.id).cloned();
+    let lava_arena = manifest.lava_for_level(active_map.id).cloned();
+    let is_rlgl = mode_kind == GameModeKind::RedLightGreenLight && rlgl_arena.is_some();
+    let is_glass = mode_kind == GameModeKind::SteppingStones && glass_arena.is_some();
+
     let spawn_center = rlgl_arena
         .as_ref()
         .map(|a| Vec3::from_array(a.spawn_center))
+        .or_else(|| {
+            glass_arena.as_ref().and_then(|ga| {
+                ga.row_zs.first().map(|&first_z| {
+                    Vec3::new(
+                        (ga.left_x + ga.right_x) * 0.5,
+                        ga.tile_y + 2.0,
+                        first_z + 18.0,
+                    )
+                })
+            })
+        })
         .unwrap_or(active_map.spawn);
 
     if let Ok((p_ent, mut ptf, mut pvel, mut pctrl, mut pinp, mut plook)) = player_q.single_mut() {
@@ -215,13 +266,13 @@ fn handle_start_match_requests(
         reset_player(&mut pvel, &mut pctrl);
         pctrl.noclip = false;
         pinp.frozen = !req.immediate_play;
-        plook.yaw = 0.0; // Facing -Z straight downfield toward the Giant Doll!
+        plook.yaw = 0.0;
         plook.pitch = -3.0;
         vitals.last_look_yaw = plook.yaw;
         vitals.last_look_pitch = plook.pitch;
     }
 
-    // Spawn real 1:1 StatueFinal overalls doll + live 3D wall RoundTimer scoreboards!
+    // Spawn mode-specific world entities
     if let Some(arena) = &rlgl_arena {
         red_light::spawn_giant_doll(
             &mut commands,
@@ -244,6 +295,34 @@ fn handle_start_match_requests(
         );
     }
 
+    let ss_state = if let Some(ga) = &glass_arena {
+        let ss = SteppingStonesState::from_arena(ga, lobby.seed ^ (active_map.id as u64 * 997));
+        modes::stepping_stones::spawn_glass_bridge(
+            &mut commands,
+            &mut assets.meshes,
+            &mut assets.mats,
+            &ss,
+        );
+        Some(ss)
+    } else {
+        None
+    };
+
+    if mode_kind == GameModeKind::BombTag {
+        modes::bomb_tag::spawn_bomb_visual(
+            &mut commands,
+            &mut assets.models,
+            &mut assets.meshes,
+            &mut assets.mats,
+            &mut assets.images,
+        );
+    }
+
+    let roster_slice = if lobby.active_tournament {
+        Some(lobby.roster.as_slice())
+    } else {
+        None
+    };
     let bot_count = bots::spawn_match_bots(
         &mut commands,
         &mut assets.models,
@@ -254,10 +333,19 @@ fn handle_start_match_requests(
         &spatial,
         spawn_center,
         is_rlgl,
+        is_glass,
         match_state.preview_capture,
+        roster_slice,
     );
 
-    // Spawn world weapon pickups only on Arena Brawl maps (RLGL is 1:1 empty-handed!)
+    // Spawn world weapon pickups on Brawl & Lights Out (empty-handed on RLGL, Stepping Stones, Bomb Tag, Lava!)
+    let suppress_pickups = matches!(
+        mode_kind,
+        GameModeKind::RedLightGreenLight
+            | GameModeKind::SteppingStones
+            | GameModeKind::BombTag
+            | GameModeKind::LavaRise
+    );
     combat::spawn_arena_pickups(
         &mut commands,
         &manifest,
@@ -267,10 +355,10 @@ fn handle_start_match_requests(
         &mut assets.images,
         &spatial,
         spawn_center,
-        is_rlgl,
+        suppress_pickups,
     );
 
-    // Spawn 1:1 `GameUI` HUD using Steam's exact sprites (`Jeff_icon`, `HollowCircle`, weapon icons)
+    // Spawn 1:1 `GameUI` HUD using Steam's exact sprites (`Jeff_icon`, `HollowCircle`, `vignette`, `GradientLeftLong`)
     hud::spawn_game_hud(&mut commands, &visuals);
 
     match_state.round_number += 1;
@@ -279,13 +367,16 @@ fn handle_start_match_requests(
     match_state.transitioned_to_win = false;
     match_state.intro_dismissed = req.immediate_play;
     match_state.alert = None;
-    match_state.total_count = bot_count + 1;
-    match_state.alive_count = bot_count + 1;
+    let local_cnt = if vitals.alive { 1 } else { 0 };
+    match_state.total_count = bot_count + local_cnt;
+    match_state.alive_count = bot_count + local_cnt;
     match_state.safe_count = 0;
     match_state.chat_log.clear();
 
+    match_state.mode_title = mode_kind.title().into();
+    match_state.mode_description = mode_kind.description().into();
+
     if let Some(arena) = rlgl_arena {
-        match_state.mode_title = "Red Light Green Light".into();
         match_state.mode_description = arena.intro_description.clone();
         match_state.rules = ActiveModeRules::RedLightGreenLight(RedLightState::from_arena(&arena));
         match_state.phase = if req.immediate_play {
@@ -297,11 +388,43 @@ fn handle_start_match_requests(
                 remaining: arena.freeze_seconds,
             }
         };
+    } else if let Some(ss) = ss_state {
+        match_state.rules = ActiveModeRules::SteppingStones(ss);
+        match_state.phase = if req.immediate_play {
+            MatchPhase::Playing {
+                remaining: mode_kind.round_seconds(),
+            }
+        } else {
+            MatchPhase::Freeze { remaining: 5.0 }
+        };
+    } else if mode_kind == GameModeKind::LightsOut {
+        match_state.rules = ActiveModeRules::LightsOut(LightsOutState::default());
+        match_state.phase = if req.immediate_play {
+            MatchPhase::Playing {
+                remaining: mode_kind.round_seconds(),
+            }
+        } else {
+            MatchPhase::Freeze { remaining: 5.0 }
+        };
+    } else if mode_kind == GameModeKind::BombTag {
+        match_state.rules = ActiveModeRules::BombTag(BombTagState::default());
+        match_state.phase = if req.immediate_play {
+            MatchPhase::Playing {
+                remaining: mode_kind.round_seconds(),
+            }
+        } else {
+            MatchPhase::Freeze { remaining: 4.5 }
+        };
+    } else if let Some(la) = lava_arena {
+        match_state.rules = ActiveModeRules::LavaRise(LavaRiseState::from_arena(&la));
+        match_state.phase = if req.immediate_play {
+            MatchPhase::Playing {
+                remaining: mode_kind.round_seconds(),
+            }
+        } else {
+            MatchPhase::Freeze { remaining: 5.0 }
+        };
     } else {
-        match_state.mode_title = "Arena Brawl".into();
-        match_state.mode_description =
-            "Pick up weapons around the arena [E], shove players with LMB, and be the last one standing!"
-                .into();
         match_state.rules = ActiveModeRules::Brawl;
         match_state.phase = if req.immediate_play {
             MatchPhase::Playing { remaining: 90.0 }

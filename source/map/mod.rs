@@ -4,4 +4,6 @@ pub mod explorer;
 pub mod grass;
 pub mod standard;
 
-pub use explorer::{MapPickerState, has_cli_map_arg, install, open_map_picker};
+pub use explorer::{
+    MapLavaSurface, MapPickerState, MapStandardBatch, has_cli_map_arg, install, open_map_picker,
+};

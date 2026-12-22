@@ -21,13 +21,14 @@ use crate::{
             sample_ground_y, spawn_sniper_tracer,
         },
         state::{
-            ActiveModeRules, GameplayAudio, GameplayManifest, GameplayVisualAssets, MatchPhase,
-            MatchState, PlayerVitals, RlglArenaSpec, RlglTransition, SpectatorState,
+            ActiveModeRules, GameplayAudio, GameplayManifest, GameplayVisualAssets, LobbySession,
+            MatchPhase, MatchState, PlayerVitals, RlglArenaSpec, RlglTransition, SpectatorState,
             is_red_light_violation, step_red_light_cycle,
         },
     },
     ui::{
         fade::{FadeState, TransitionTarget},
+        loading::{LoadingDestination, LoadingRequest},
         win_screen::WinBannerConfig,
     },
     world::models::{HumanoidAnimPlayer, ModelsAssets, spawn_animated_player},
@@ -458,7 +459,15 @@ pub fn animate_giant_doll(
     }
 }
 
-/// Authoritative match state machine tick: Freeze countdown -> Active Play -> Red/Green cycles -> RoundOver -> WinScreen.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct RoundTransitionRes<'w> {
+    pub lobby: ResMut<'w, LobbySession>,
+    pub load_req: ResMut<'w, LoadingRequest>,
+    pub winner_res: ResMut<'w, WinBannerConfig>,
+    pub fade: ResMut<'w, FadeState>,
+}
+
+/// Authoritative match state machine tick: Freeze countdown -> Active Play -> Mode rules -> RoundOver -> Next Round / WinScreen.
 #[allow(clippy::too_many_arguments)]
 pub fn tick_match_loop(
     time: Res<Time>,
@@ -469,8 +478,7 @@ pub fn tick_match_loop(
     mut match_state: ResMut<MatchState>,
     mut vitals: ResMut<PlayerVitals>,
     mut spectator: ResMut<SpectatorState>,
-    mut winner_res: ResMut<WinBannerConfig>,
-    mut fade: ResMut<FadeState>,
+    mut tr: RoundTransitionRes,
     mut vfx: MessageWriter<SpawnVfx>,
     mut player_q: Query<(
         &Transform,
@@ -661,6 +669,10 @@ pub fn tick_match_loop(
                 }
             }
 
+            let is_race_mode = matches!(
+                match_state.rules,
+                ActiveModeRules::RedLightGreenLight(_) | ActiveModeRules::SteppingStones(_)
+            );
             let mut end_round = false;
             if next_rem <= 0.0 {
                 if let Some(rl) = &rl_snapshot {
@@ -675,9 +687,20 @@ pub fn tick_match_loop(
                             vfx.write(SpawnVfx::at("ExplodedPlayer", btf.translation + Vec3::Y));
                         }
                     }
+                } else if let ActiveModeRules::SteppingStones(ss) = &match_state.rules {
+                    if vitals.alive && !vitals.safe {
+                        vitals.apply_damage(999.0, "Ran out of time");
+                        spectator.active = true;
+                    }
+                    for (btf, mut bot) in &mut bots_q {
+                        if bot.alive && !bot.safe && !ss.is_pos_safe(btf.translation) {
+                            bot.alive = false;
+                            bot.death_collapse = 0.01;
+                        }
+                    }
                 }
                 end_round = true;
-            } else if rl_snapshot.is_some() {
+            } else if is_race_mode {
                 if alive_total == 0 || (alive_total > 0 && safe_total == alive_total) {
                     end_round = true;
                 }
@@ -686,8 +709,18 @@ pub fn tick_match_loop(
             }
 
             if end_round {
+                // Sync final round eliminations back into authoritative `LobbySession` roster
+                if !vitals.alive {
+                    tr.lobby.mark_eliminated(0);
+                }
+                for (_, bot) in &bots_q {
+                    if !bot.alive {
+                        tr.lobby.mark_eliminated(bot.roster_id);
+                    }
+                }
+
                 audio.play(&mut commands, "round_end", 0.72, vol);
-                let local_won = vitals.alive && (rl_snapshot.is_none() || vitals.safe);
+                let local_won = vitals.alive && (!is_race_mode || vitals.safe);
                 let winner_name = if local_won {
                     "You".to_string()
                 } else if !surviving_name.is_empty() {
@@ -695,19 +728,25 @@ pub fn tick_match_loop(
                 } else {
                     "Nobody".to_string()
                 };
-                winner_res.winner_name = winner_name.clone();
-                winner_res.prize_text = if local_won {
+                tr.winner_res.winner_name = winner_name.clone();
+                tr.winner_res.prize_text = if local_won {
                     "Won $1,000,000!".to_string()
                 } else {
                     format!("{} won the match!", winner_name)
                 };
+                let rem_survivors = tr.lobby.alive_count();
+                let sub = if tr.lobby.active_tournament && rem_survivors >= 2 {
+                    format!("{} survivors advance to the next round!", rem_survivors)
+                } else {
+                    format!("Winner: {}", winner_name)
+                };
                 match_state.push_alert(
                     if local_won {
-                        "ROUND WON!"
+                        "ROUND SURVIVED!"
                     } else {
                         "ROUND OVER!"
                     },
-                    format!("Winner: {}", winner_name),
+                    sub,
                     if local_won {
                         [1.0, 0.88, 0.24]
                     } else {
@@ -734,7 +773,36 @@ pub fn tick_match_loop(
             let next = remaining - dt;
             if next <= 0.0 && !match_state.transitioned_to_win && !match_state.preview_capture {
                 match_state.transitioned_to_win = true;
-                fade.start_transition(TransitionTarget::Mode(AppMode::WinScreen));
+                if tr.lobby.active_tournament {
+                    if let Some(next_slot) = tr.lobby.advance_after_round() {
+                        match_state.pending_auto_start = true;
+                        *tr.load_req = LoadingRequest {
+                            map_name: next_slot.map_name.into(),
+                            mode_name: next_slot.mode.title().into(),
+                            destination: LoadingDestination::Map {
+                                id: next_slot.level_id,
+                                name: next_slot.map_name.into(),
+                                category: next_slot.mode.title().into(),
+                            },
+                            duration_secs: 1.45,
+                            preview_frozen_pct: None,
+                        };
+                        tr.fade
+                            .start_transition(TransitionTarget::Mode(AppMode::Loading));
+                    } else {
+                        tr.winner_res.winner_name = tr.lobby.winner_name.clone();
+                        tr.winner_res.prize_text = if tr.lobby.winner_name == "You" {
+                            "Won $1,000,000!".to_string()
+                        } else {
+                            format!("{} won the tournament!", tr.lobby.winner_name)
+                        };
+                        tr.fade
+                            .start_transition(TransitionTarget::Mode(AppMode::WinScreen));
+                    }
+                } else {
+                    tr.fade
+                        .start_transition(TransitionTarget::Mode(AppMode::WinScreen));
+                }
             } else {
                 match_state.phase = MatchPhase::RoundOver {
                     remaining: next.max(0.0),

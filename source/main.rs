@@ -54,7 +54,7 @@ fn main() -> std::io::Result<()> {
         AppMode::VfxShowcase
     } else if map::has_cli_map_arg() || game::is_play_rlgl_arg() {
         AppMode::Map
-    } else if start_in_dorm() {
+    } else if start_in_dorm() || game::is_play_tournament_arg() {
         AppMode::Dorm
     } else {
         AppMode::Menu

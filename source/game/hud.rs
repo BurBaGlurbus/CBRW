@@ -9,8 +9,8 @@
 use crate::game::{
     bots::GameMatchEntity,
     state::{
-        GameplayManifest, GameplayVisualAssets, InventoryState, MatchPhase, MatchState,
-        PlayerVitals, SpectatorState,
+        ActiveModeRules, GameplayManifest, GameplayVisualAssets, InventoryState, MatchPhase,
+        MatchState, PlayerVitals, SpectatorState,
     },
 };
 use bevy::{picking::Pickable, prelude::*};
@@ -98,6 +98,12 @@ pub struct HudSpectatorBar;
 
 #[derive(Component)]
 pub struct HudSpectatorText;
+
+#[derive(Component)]
+pub struct HudModeStatusPill;
+
+#[derive(Component)]
+pub struct HudModeStatusText;
 
 pub fn spawn_game_hud(commands: &mut Commands, visuals: &GameplayVisualAssets) {
     let jeff_h = visuals.jeff_icon.clone();
@@ -447,7 +453,35 @@ pub fn spawn_game_hud(commands: &mut Commands, visuals: &GameplayVisualAssets) {
                     });
             });
 
-            // 6. Subtle Event Alert Banner (used only for SAFE! / ELIMINATED! / ROUND WON!)
+            // 6. Mode-specific status pill (Bomb Tag timer / Lava level / Lights Out — hidden on RLGL!)
+            root.spawn((
+                HudModeStatusPill,
+                Pickable::IGNORE,
+                Visibility::Hidden,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(50),
+                    top: px(128.0),
+                    width: px(420.0),
+                    margin: UiRect::left(px(-210.0)),
+                    padding: UiRect::axes(px(16.0), px(7.0)),
+                    justify_content: JustifyContent::Center,
+                    border_radius: BorderRadius::all(px(5.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.08, 0.08, 0.12, 0.72)),
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    HudModeStatusText,
+                    Pickable::IGNORE,
+                    Text::new(""),
+                    TextFont::from_font_size(17.0),
+                    TextColor(Color::WHITE),
+                ));
+            });
+
+            // 7. Subtle Event Alert Banner (used only for SAFE! / ELIMINATED! / ROUND WON!)
             root.spawn((
                 HudAlertBox,
                 Pickable::IGNORE,
@@ -1109,6 +1143,82 @@ pub fn update_game_hud_alerts_and_spectator(
             }
         } else {
             *sv = Visibility::Hidden;
+        }
+    }
+}
+
+/// Update the mode-specific live status pill (Bomb Tag countdown, Lava height, Lights Out, Stepping Stones).
+pub fn update_mode_status_banner(
+    match_state: Res<MatchState>,
+    mut pill_q: Query<(&mut Visibility, &mut BackgroundColor), With<HudModeStatusPill>>,
+    mut txt_q: Query<(&mut Text, &mut TextColor), With<HudModeStatusText>>,
+) {
+    let Ok((mut vis, mut bg)) = pill_q.single_mut() else {
+        return;
+    };
+    let Ok((mut txt, mut col)) = txt_q.single_mut() else {
+        return;
+    };
+    if !matches!(match_state.phase, MatchPhase::Playing { .. }) || match_state.alert.is_some() {
+        *vis = Visibility::Hidden;
+        return;
+    }
+    match &match_state.rules {
+        ActiveModeRules::BombTag(bt) => {
+            if let Some(hid) = bt.holder_id {
+                *vis = Visibility::Visible;
+                if hid == 0 {
+                    txt.0 = format!(
+                        "BOMB: {:.1}s - YOU HAVE IT! PASS WITH [LMB]",
+                        bt.bomb_timer.max(0.0)
+                    );
+                    col.0 = Color::srgb(1.0, 0.92, 0.85);
+                    *bg = BackgroundColor(Color::srgba(0.72, 0.08, 0.06, 0.86));
+                } else {
+                    txt.0 = format!(
+                        "BOMB: {:.1}s - Holder: {}",
+                        bt.bomb_timer.max(0.0),
+                        bt.holder_name
+                    );
+                    col.0 = Color::srgb(1.0, 0.82, 0.32);
+                    *bg = BackgroundColor(Color::srgba(0.10, 0.08, 0.08, 0.78));
+                }
+            } else {
+                *vis = Visibility::Hidden;
+            }
+        }
+        ActiveModeRules::LavaRise(lava) => {
+            *vis = Visibility::Visible;
+            let pct = ((lava.current_y - lava.start_y) / (lava.max_y - lava.start_y).max(1.0)
+                * 100.0)
+                .clamp(0.0, 100.0);
+            txt.0 = format!("LAVA RISING: {:+.1} m  ({:.0}%)", lava.current_y, pct);
+            col.0 = Color::srgb(1.0, 0.56, 0.18);
+            *bg = BackgroundColor(Color::srgba(0.18, 0.05, 0.02, 0.78));
+        }
+        ActiveModeRules::LightsOut(lo) if lo.lights_off => {
+            *vis = Visibility::Visible;
+            txt.0 = "LIGHTS OUT - SURVIVE IN THE DARK".into();
+            col.0 = Color::srgb(0.62, 0.76, 1.0);
+            *bg = BackgroundColor(Color::srgba(0.04, 0.06, 0.14, 0.80));
+        }
+        ActiveModeRules::SteppingStones(ss) => {
+            *vis = Visibility::Visible;
+            let broken: usize = ss
+                .row_shattered
+                .iter()
+                .map(|r| (r[0] as usize) + (r[1] as usize))
+                .sum();
+            txt.0 = format!(
+                "STEPPING STONES - {} ROWS  ({} BROKEN)",
+                ss.row_zs.len(),
+                broken
+            );
+            col.0 = Color::srgb(0.64, 0.92, 1.0);
+            *bg = BackgroundColor(Color::srgba(0.05, 0.10, 0.16, 0.74));
+        }
+        _ => {
+            *vis = Visibility::Hidden;
         }
     }
 }

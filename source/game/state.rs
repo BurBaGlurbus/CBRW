@@ -95,6 +95,32 @@ pub struct WeaponSpec {
     pub hit_sfx: String,
 }
 
+#[derive(Deserialize, Clone, Debug)]
+pub struct GlassArenaSpec {
+    pub level: u32,
+    #[allow(dead_code)]
+    pub name: String,
+    pub tile_size: [f32; 3],
+    pub tile_y: f32,
+    pub left_x: f32,
+    pub right_x: f32,
+    pub row_zs: Vec<f32>,
+    pub finish_z: f32,
+    pub finish_pos: [f32; 3],
+    pub fall_kill_y: f32,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct LavaArenaSpec {
+    pub level: u32,
+    #[allow(dead_code)]
+    pub name: String,
+    pub start_y: f32,
+    pub max_y: f32,
+    pub rise_speed: f32,
+    pub goal_pos: [f32; 3],
+}
+
 #[derive(Deserialize, Clone, Debug, Resource)]
 pub struct GameplayManifest {
     pub version: u32,
@@ -106,6 +132,10 @@ pub struct GameplayManifest {
     pub statue_meshes: Vec<StatuePartSpec>,
     pub weapons: Vec<WeaponSpec>,
     pub rlgl_arenas: Vec<RlglArenaSpec>,
+    #[serde(default)]
+    pub glass_arenas: Vec<GlassArenaSpec>,
+    #[serde(default)]
+    pub lava_arenas: Vec<LavaArenaSpec>,
 }
 
 impl GameplayManifest {
@@ -115,6 +145,14 @@ impl GameplayManifest {
 
     pub fn rlgl_for_level(&self, level_id: u32) -> Option<&RlglArenaSpec> {
         self.rlgl_arenas.iter().find(|a| a.level_id == level_id)
+    }
+
+    pub fn glass_for_level(&self, level_id: u32) -> Option<&GlassArenaSpec> {
+        self.glass_arenas.iter().find(|a| a.level == level_id)
+    }
+
+    pub fn lava_for_level(&self, level_id: u32) -> Option<&LavaArenaSpec> {
+        self.lava_arenas.iter().find(|a| a.level == level_id)
     }
 }
 
@@ -156,7 +194,7 @@ pub fn gameplay_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/gameplay")
 }
 
-/// Ensure `target/gameplay/gameplay.json` (version 3) exists, running `importers/import_gameplay.py` if needed.
+/// Ensure `target/gameplay/gameplay.json` (version 4) exists, running `importers/import_gameplay.py` if needed.
 pub fn ensure_gameplay_imported() -> io::Result<GameplayManifest> {
     let dir = gameplay_dir();
     let json_path = dir.join("gameplay.json");
@@ -167,7 +205,7 @@ pub fn ensure_gameplay_imported() -> io::Result<GameplayManifest> {
     if !needs_import {
         if let Ok(text) = fs::read_to_string(&json_path) {
             if let Ok(m) = serde_json::from_str::<GameplayManifest>(&text) {
-                if m.version >= 3 {
+                if m.version >= 4 {
                     return Ok(m);
                 }
             }
@@ -352,11 +390,444 @@ impl RedLightState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Pluggable Minigame Modes & Authoritative Tournament LobbySession
+// ---------------------------------------------------------------------------
+
+/// Pluggable Crab Game minigame modes wired into `LobbySession` and `MatchState`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GameModeKind {
+    RedLightGreenLight,
+    SteppingStones,
+    LightsOut,
+    BombTag,
+    LavaRise,
+    ArenaBrawl,
+}
+
+impl GameModeKind {
+    /// Resolve the signature Crab Game mode for any of the 67 ported maps.
+    pub fn for_level(level_id: u32) -> Self {
+        match level_id {
+            3 | 4 => Self::RedLightGreenLight,
+            5 | 45 => Self::SteppingStones,
+            2 => Self::LightsOut,
+            14 | 18 | 24 | 33 | 56 | 68 | 69 => Self::BombTag,
+            30 | 47 | 62 => Self::LavaRise,
+            _ => Self::ArenaBrawl,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::RedLightGreenLight => "Red Light Green Light",
+            Self::SteppingStones => "Stepping Stones",
+            Self::LightsOut => "Lights Out",
+            Self::BombTag => "Bomb Tag",
+            Self::LavaRise => "Floor is Lava",
+            Self::ArenaBrawl => "Arena Brawl",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::RedLightGreenLight => {
+                "Sprint toward the giant doll on GREEN LIGHT.\nFreeze both movement and camera on RED LIGHT - or hide behind rocks!\nReach the finish line before time runs out."
+            }
+            Self::SteppingStones => {
+                "Cross the glass bridge to the far platform.\nEach row has one solid glass panel and one fragile fake panel.\nWatch where others step - falling off eliminates you!"
+            }
+            Self::LightsOut => {
+                "The Dorm lights are about to go out!\nGrab melee weapons from the floor and survive in the dark.\nAnyone still standing when the timer hits zero advances."
+            }
+            Self::BombTag => {
+                "A live bomb is armed on one player!\nPunch or push another player (LMB) to pass the bomb before it detonates.\nLast survivors standing advance to the next round."
+            }
+            Self::LavaRise => {
+                "Molten lava is rising from below!\nClimb the platforms and stay above the lava until the timer ends.\nTouching the lava burns rapidly - reach high ground!"
+            }
+            Self::ArenaBrawl => {
+                "Grab weapons from the arena floor (E) and fight!\nPush, melee, or shoot opponents (LMB) to eliminate them.\nLast survivor standing wins the round."
+            }
+        }
+    }
+
+    pub fn round_seconds(self) -> f32 {
+        match self {
+            Self::RedLightGreenLight => 120.0,
+            Self::SteppingStones => 75.0,
+            Self::LightsOut => 55.0,
+            Self::BombTag => 65.0,
+            Self::LavaRise => 70.0,
+            Self::ArenaBrawl => 90.0,
+        }
+    }
+}
+
+/// Authoritative Stepping Stones / Glass Bridge state (`level5` & `level45`).
+#[derive(Clone, Debug)]
+pub struct SteppingStonesState {
+    pub finish_z: f32,
+    pub finish_pos: Vec3,
+    pub fall_kill_y: f32,
+    pub tile_y: f32,
+    pub tile_size: Vec3,
+    pub left_x: f32,
+    pub right_x: f32,
+    pub row_zs: Vec<f32>,
+    /// For each row, `true` means the right tile (`side == 1`) is solid and left (`side == 0`) shatters.
+    pub row_solid_right: Vec<bool>,
+    /// Tracks shattered `[left, right]` panels per row so AI bots remember safe paths.
+    pub row_shattered: Vec<[bool; 2]>,
+}
+
+impl SteppingStonesState {
+    pub fn from_arena(arena: &GlassArenaSpec, seed: u64) -> Self {
+        let mut s = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut row_solid_right = Vec::with_capacity(arena.row_zs.len());
+        for _ in 0..arena.row_zs.len() {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            row_solid_right.push(((s >> 33) & 1) == 1);
+        }
+        Self {
+            finish_z: arena.finish_z,
+            finish_pos: Vec3::from_array(arena.finish_pos),
+            fall_kill_y: arena.fall_kill_y,
+            tile_y: arena.tile_y,
+            tile_size: Vec3::from_array(arena.tile_size),
+            left_x: arena.left_x,
+            right_x: arena.right_x,
+            row_zs: arena.row_zs.clone(),
+            row_shattered: vec![[false, false]; arena.row_zs.len()],
+            row_solid_right,
+        }
+    }
+
+    pub fn is_tile_solid(&self, row: usize, side: usize) -> bool {
+        self.row_solid_right
+            .get(row)
+            .map(|&right_solid| (side == 1) == right_solid)
+            .unwrap_or(true)
+    }
+
+    pub fn is_pos_safe(&self, pos: Vec3) -> bool {
+        pos.z <= self.finish_z && pos.y > self.fall_kill_y + 4.0
+    }
+}
+
+/// Authoritative Lights Out state (`level2` Dorm).
+#[derive(Clone, Debug)]
+pub struct LightsOutState {
+    pub lights_off: bool,
+    pub dim_factor: f32,
+    pub flicker_phase: f32,
+    pub triggered_sfx: bool,
+}
+
+impl Default for LightsOutState {
+    fn default() -> Self {
+        Self {
+            lights_off: false,
+            dim_factor: 1.0,
+            flicker_phase: 0.0,
+            triggered_sfx: false,
+        }
+    }
+}
+
+/// Authoritative Bomb Tag state (Bitter Beach, Containers, Playground, Tiny Town).
+#[derive(Clone, Debug)]
+pub struct BombTagState {
+    /// Roster player ID (`0` = local player, `1..=11` = bot) currently holding the bomb.
+    pub holder_id: Option<u32>,
+    pub holder_name: String,
+    pub bomb_timer: f32,
+    pub pass_cooldown: f32,
+    pub fuse_sfx_timer: f32,
+    pub explosions: u32,
+}
+
+impl Default for BombTagState {
+    fn default() -> Self {
+        Self {
+            holder_id: None,
+            holder_name: String::new(),
+            bomb_timer: 12.0,
+            pass_cooldown: 0.0,
+            fuse_sfx_timer: 0.0,
+            explosions: 0,
+        }
+    }
+}
+
+/// Authoritative Floor is Lava / Lava Climb state (`level47`, `level62`, `level30`).
+#[derive(Clone, Debug)]
+pub struct LavaRiseState {
+    pub start_y: f32,
+    pub current_y: f32,
+    pub max_y: f32,
+    pub rise_speed: f32,
+    pub goal_pos: Vec3,
+    pub burn_sfx_timer: f32,
+}
+
+impl LavaRiseState {
+    pub fn from_arena(arena: &LavaArenaSpec) -> Self {
+        Self {
+            start_y: arena.start_y,
+            current_y: arena.start_y,
+            max_y: arena.max_y,
+            rise_speed: arena.rise_speed,
+            goal_pos: Vec3::from_array(arena.goal_pos),
+            burn_sfx_timer: 0.0,
+        }
+    }
+}
+
+/// One participant in a multi-round Crab Game tournament (local player = ID `0`, bots = `1..=11`).
+/// Designed as a clean, serializable server-authoritative roster for future `source/net/` multiplayer.
+#[derive(Clone, Debug)]
+pub struct RosterPlayer {
+    pub id: u32,
+    pub name: String,
+    pub is_local: bool,
+    pub alive: bool,
+    pub kills: u32,
+    pub hair_key: String,
+    pub outfit_color: Option<[f32; 3]>,
+}
+
+/// Scheduled round entry in a multi-round Crab Game tournament.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoundSlot {
+    pub level_id: u32,
+    pub map_name: &'static str,
+    pub mode: GameModeKind,
+}
+
+/// Default 5-round Crab Game tournament playlist rotating through every implemented minigame.
+pub const TOURNAMENT_SCHEDULE: &[RoundSlot] = &[
+    RoundSlot {
+        level_id: 4,
+        map_name: "Plains",
+        mode: GameModeKind::RedLightGreenLight,
+    },
+    RoundSlot {
+        level_id: 5,
+        map_name: "Glass Jump",
+        mode: GameModeKind::SteppingStones,
+    },
+    RoundSlot {
+        level_id: 2,
+        map_name: "Dorm",
+        mode: GameModeKind::LightsOut,
+    },
+    RoundSlot {
+        level_id: 14,
+        map_name: "Bitter Beach",
+        mode: GameModeKind::BombTag,
+    },
+    RoundSlot {
+        level_id: 47,
+        map_name: "Lava climb",
+        mode: GameModeKind::LavaRise,
+    },
+];
+
+pub const BOT_ROSTER_NAMES: &[&str] = &[
+    "Player 002",
+    "Player 067",
+    "Player 101",
+    "Player 199",
+    "Player 218",
+    "Player 240",
+    "Player 322",
+    "Player 369",
+    "Player 411",
+    "Player 456",
+    "Player 001",
+];
+
+/// Authoritative multi-round tournament session surviving across `Dorm -> Loading -> Map -> WinScreen`.
+#[derive(Resource, Clone, Debug)]
+pub struct LobbySession {
+    pub active_tournament: bool,
+    pub roster: Vec<RosterPlayer>,
+    pub schedule: Vec<RoundSlot>,
+    pub current_round: usize,
+    pub waiting_countdown: f32,
+    pub winner_name: String,
+    pub seed: u64,
+}
+
+impl Default for LobbySession {
+    fn default() -> Self {
+        Self {
+            active_tournament: false,
+            roster: Self::build_default_roster(),
+            schedule: TOURNAMENT_SCHEDULE.to_vec(),
+            current_round: 0,
+            waiting_countdown: 6.0,
+            winner_name: "You".into(),
+            seed: 0xC4AB_2026,
+        }
+    }
+}
+
+impl LobbySession {
+    pub fn build_default_roster() -> Vec<RosterPlayer> {
+        let mut r = Vec::with_capacity(12);
+        r.push(RosterPlayer {
+            id: 0,
+            name: "You".into(),
+            is_local: true,
+            alive: true,
+            kills: 0,
+            hair_key: "Hair0".into(),
+            outfit_color: None,
+        });
+        for (i, &name) in BOT_ROSTER_NAMES.iter().enumerate() {
+            r.push(RosterPlayer {
+                id: (i + 1) as u32,
+                name: name.into(),
+                is_local: false,
+                alive: true,
+                kills: 0,
+                hair_key: "Hair0".into(),
+                outfit_color: None,
+            });
+        }
+        r
+    }
+
+    pub fn start_new_tournament(&mut self, seed: u64) {
+        self.active_tournament = true;
+        self.roster = Self::build_default_roster();
+        self.schedule = TOURNAMENT_SCHEDULE.to_vec();
+        self.current_round = 0;
+        self.waiting_countdown = 6.0;
+        self.winner_name = "You".into();
+        self.seed = seed.wrapping_add(1);
+    }
+
+    pub fn mark_eliminated(&mut self, id: u32) {
+        if let Some(p) = self.roster.iter_mut().find(|p| p.id == id) {
+            p.alive = false;
+        }
+    }
+
+    pub fn alive_count(&self) -> u32 {
+        self.roster.iter().filter(|p| p.alive).count() as u32
+    }
+
+    pub fn alive_bots(&self) -> Vec<&RosterPlayer> {
+        self.roster
+            .iter()
+            .filter(|p| !p.is_local && p.alive)
+            .collect()
+    }
+
+    pub fn local_alive(&self) -> bool {
+        self.roster
+            .iter()
+            .find(|p| p.is_local)
+            .map(|p| p.alive)
+            .unwrap_or(false)
+    }
+
+    pub fn current_slot(&self) -> Option<RoundSlot> {
+        self.schedule.get(self.current_round).copied()
+    }
+
+    /// Advance the tournament after a round finishes.
+    /// Returns `Some(next_slot)` if `>= 2` players remain and another round is scheduled;
+    /// otherwise selects the tournament champion in `winner_name` and returns `None` (go to `WinScreen`).
+    pub fn advance_after_round(&mut self) -> Option<RoundSlot> {
+        let alive: Vec<&RosterPlayer> = self.roster.iter().filter(|p| p.alive).collect();
+        if alive.len() <= 1 {
+            self.winner_name = alive
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "You".into());
+            self.active_tournament = false;
+            return None;
+        }
+        if self.current_round + 1 < self.schedule.len() {
+            self.current_round += 1;
+            self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(17);
+            return self.current_slot();
+        }
+        // Final round finished with multiple survivors: local survivor or highest-kill survivor wins!
+        let champ = alive
+            .iter()
+            .max_by_key(|p| (p.is_local as u32 * 1000) + p.kills)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "You".into());
+        self.winner_name = champ;
+        self.active_tournament = false;
+        None
+    }
+}
+
+/// Clean client->authoritative-server action messages (ready for future `source/net/` transport).
+#[derive(Message, Clone, Debug)]
+#[allow(dead_code)]
+pub enum PlayerAction {
+    PassBomb {
+        from_id: u32,
+        to_id: u32,
+    },
+    StepGlassTile {
+        player_id: u32,
+        row: usize,
+        side: usize,
+    },
+}
+
+/// Clean authoritative-server->presentation event messages.
+#[derive(Message, Clone, Debug)]
+#[allow(dead_code)]
+pub enum MatchEvent {
+    Eliminated {
+        player_id: u32,
+        name: String,
+        reason: String,
+    },
+    BombPassed {
+        new_holder_id: u32,
+        new_holder_name: String,
+    },
+    GlassShattered {
+        row: usize,
+        side: usize,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub enum ActiveModeRules {
     FreeRoam,
     RedLightGreenLight(RedLightState),
+    SteppingStones(SteppingStonesState),
+    LightsOut(LightsOutState),
+    BombTag(BombTagState),
+    LavaRise(LavaRiseState),
     Brawl,
+}
+
+impl ActiveModeRules {
+    #[allow(dead_code)]
+    pub fn kind(&self) -> GameModeKind {
+        match self {
+            Self::RedLightGreenLight(_) => GameModeKind::RedLightGreenLight,
+            Self::SteppingStones(_) => GameModeKind::SteppingStones,
+            Self::LightsOut(_) => GameModeKind::LightsOut,
+            Self::BombTag(_) => GameModeKind::BombTag,
+            Self::LavaRise(_) => GameModeKind::LavaRise,
+            Self::FreeRoam | Self::Brawl => GameModeKind::ArenaBrawl,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -485,6 +956,8 @@ pub struct PlayerVitals {
     pub kills: u32,
     pub last_look_yaw: f32,
     pub last_look_pitch: f32,
+    /// Brief fall-damage immunity right after round spawn (for elevated SpawnZone maps like Lava Climb).
+    pub spawn_grace: f32,
 }
 
 impl Default for PlayerVitals {
@@ -500,6 +973,7 @@ impl Default for PlayerVitals {
             kills: 0,
             last_look_yaw: 0.0,
             last_look_pitch: 0.0,
+            spawn_grace: 2.2,
         }
     }
 }
@@ -842,12 +1316,14 @@ mod tests {
             hit_sfx: "bullet_hit".into(),
         };
         let manifest = GameplayManifest {
-            version: 2,
+            version: 4,
             audio: HashMap::new(),
             textures: HashMap::new(),
             statue_meshes: Vec::new(),
             weapons: vec![pistol.clone()],
             rlgl_arenas: Vec::new(),
+            glass_arenas: Vec::new(),
+            lava_arenas: Vec::new(),
         };
         let mut inv = InventoryState::default();
         assert_eq!(inv.pickup(&pistol), Some(0));
@@ -860,5 +1336,78 @@ mod tests {
         assert_eq!(slot.reserve, 17);
         assert!(inv.drop_selected().is_some());
         assert!(inv.active_slot().is_none());
+    }
+
+    #[test]
+    fn lobby_session_tournament_survivor_carryover_and_winner() {
+        let mut session = LobbySession::default();
+        session.start_new_tournament(42);
+        assert!(session.active_tournament);
+        assert_eq!(session.alive_count(), 12);
+        assert_eq!(
+            session.current_slot().unwrap().mode,
+            GameModeKind::RedLightGreenLight
+        );
+
+        for id in 1..=6 {
+            session.mark_eliminated(id);
+        }
+        assert_eq!(session.alive_count(), 6);
+        let next = session.advance_after_round().expect("Round 2 should start");
+        assert_eq!(next.mode, GameModeKind::SteppingStones);
+        assert_eq!(next.level_id, 5);
+        assert_eq!(session.alive_count(), 6);
+
+        for id in 7..=11 {
+            session.mark_eliminated(id);
+        }
+        assert!(session.advance_after_round().is_none());
+        assert!(!session.active_tournament);
+        assert_eq!(session.winner_name, "You");
+    }
+
+    #[test]
+    fn stepping_stones_assigns_one_solid_and_one_fragile_per_row() {
+        let arena = GlassArenaSpec {
+            level: 5,
+            name: "Glass Jump".into(),
+            tile_size: [6.0, 0.12, 4.0],
+            tile_y: 10.01,
+            left_x: -8.25,
+            right_x: 0.25,
+            row_zs: vec![-22.0, -32.0, -42.0, -52.0],
+            finish_z: -104.0,
+            finish_pos: [-9.5, 11.5, -114.0],
+            fall_kill_y: -14.0,
+        };
+        let ss = SteppingStonesState::from_arena(&arena, 12345);
+        for row in 0..arena.row_zs.len() {
+            assert_ne!(
+                ss.is_tile_solid(row, 0),
+                ss.is_tile_solid(row, 1),
+                "each row must have exactly 1 solid and 1 breakable panel"
+            );
+        }
+        assert!(ss.is_pos_safe(Vec3::new(-9.5, 11.5, -114.0)));
+        assert!(!ss.is_pos_safe(Vec3::new(0.0, 10.5, -52.0)));
+    }
+
+    #[test]
+    fn game_mode_resolution_matches_signature_maps() {
+        assert_eq!(GameModeKind::for_level(4), GameModeKind::RedLightGreenLight);
+        assert_eq!(GameModeKind::for_level(5), GameModeKind::SteppingStones);
+        assert_eq!(GameModeKind::for_level(2), GameModeKind::LightsOut);
+        assert_eq!(GameModeKind::for_level(14), GameModeKind::BombTag);
+        assert_eq!(GameModeKind::for_level(47), GameModeKind::LavaRise);
+        assert_eq!(GameModeKind::for_level(36), GameModeKind::ArenaBrawl);
+        assert_eq!(ActiveModeRules::Brawl.kind(), GameModeKind::ArenaBrawl);
+        assert_eq!(
+            ActiveModeRules::LightsOut(LightsOutState::default()).kind(),
+            GameModeKind::LightsOut
+        );
+        assert_eq!(
+            ActiveModeRules::BombTag(BombTagState::default()).kind(),
+            GameModeKind::BombTag
+        );
     }
 }

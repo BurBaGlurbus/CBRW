@@ -109,6 +109,18 @@ pub struct PauseMenuState {
 #[derive(Component, Clone)]
 struct MapEntity;
 
+/// Marker for dynamic molten lava ocean meshes (`CrabLiquidMaterial`) lifted by Floor is Lava mode.
+#[derive(Component, Clone, Copy)]
+pub struct MapLavaSurface;
+
+/// Original Unity Gamma lighting baseline on each `CrabStandardMaterial` map batch so Lights Out
+/// can dim and flicker the entire arena cleanly.
+#[derive(Component, Clone, Copy)]
+pub struct MapStandardBatch {
+    pub base_ambient: Vec3,
+    pub base_sun: Vec3,
+}
+
 #[derive(Component)]
 struct MapUnderwaterOverlay;
 
@@ -1138,19 +1150,48 @@ fn load_map_into_world(
         if b.count == 0 {
             continue;
         }
+        // On Stepping Stones (`level5` Glass Jump / `level45` Small Glass Jump), strip the flat
+        // horizontal `GlassBreakable` bridge panels (`y < 10.35`) out of the static translucent
+        // glass batch so `stepping_stones.rs` owns them as individually breakable/solid physics tiles.
+        let strip_glass_bridge =
+            (active_map.id == 5 || active_map.id == 45) && b.alpha_mode == "blend";
         let mut positions: Vec<[f32; 3]> = Vec::with_capacity(b.count);
         let mut normals: Vec<[f32; 3]> = Vec::with_capacity(b.count);
         let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(b.count);
-        for _ in 0..b.count {
-            positions.push(std::array::from_fn(|_| vfloats.next().unwrap()));
-            normals.push(std::array::from_fn(|_| vfloats.next().unwrap()));
-            uvs.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+        if strip_glass_bridge {
+            for _ in 0..(b.count / 3) {
+                let p0: [f32; 3] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let n0: [f32; 3] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let u0: [f32; 2] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let p1: [f32; 3] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let n1: [f32; 3] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let u1: [f32; 2] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let p2: [f32; 3] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let n2: [f32; 3] = std::array::from_fn(|_| vfloats.next().unwrap());
+                let u2: [f32; 2] = std::array::from_fn(|_| vfloats.next().unwrap());
+                if p0[1] < 10.35 && p1[1] < 10.35 && p2[1] < 10.35 {
+                    continue;
+                }
+                positions.extend_from_slice(&[p0, p1, p2]);
+                normals.extend_from_slice(&[n0, n1, n2]);
+                uvs.extend_from_slice(&[u0, u1, u2]);
+            }
+            if positions.is_empty() {
+                continue;
+            }
+        } else {
+            for _ in 0..b.count {
+                positions.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+                normals.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+                uvs.push(std::array::from_fn(|_| vfloats.next().unwrap()));
+            }
         }
+        let vert_count = positions.len() as u32;
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::RENDER_WORLD,
         );
-        mesh.insert_indices(bevy::mesh::Indices::U32((0..b.count as u32).collect()));
+        mesh.insert_indices(bevy::mesh::Indices::U32((0..vert_count).collect()));
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -1190,13 +1231,17 @@ fn load_map_into_world(
                 sun_dir: Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, 0.0),
                 alpha_blend: matches!(b.shader_kind.as_str(), "water" | "underwater"),
             });
-            commands.spawn((
+            let mut le = commands.spawn((
                 MapEntity,
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(mat),
+                Transform::IDENTITY,
                 NotShadowCaster,
                 NotShadowReceiver,
             ));
+            if b.shader_kind == "lava" {
+                le.insert(MapLavaSurface);
+            }
             continue;
         }
 
@@ -1296,7 +1341,15 @@ fn load_map_into_world(
             double_sided,
         });
         let _ = b.bump;
-        let mut ent = commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
+        let mut ent = commands.spawn((
+            MapEntity,
+            MapStandardBatch {
+                base_ambient: ambient_gamma,
+                base_sun: sun_color_gamma,
+            },
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(mat),
+        ));
         if !b.cast_shadows {
             ent.insert(NotShadowCaster);
         }

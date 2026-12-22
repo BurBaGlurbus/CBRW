@@ -6,7 +6,7 @@ use crate::{
         bots::{BotContestant, GameMatchEntity, damage_bot, sample_ground_y, spawn_sniper_tracer},
         state::{
             GameplayAudio, GameplayManifest, InventoryState, MatchPhase, MatchState,
-            PUNCH_COOLDOWN, PUNCH_DAMAGE, PUNCH_KNOCKBACK, PUNCH_RANGE, PlayerVitals,
+            PUNCH_COOLDOWN, PUNCH_DAMAGE, PUNCH_KNOCKBACK, PUNCH_RANGE, PlayerAction, PlayerVitals,
             SpectatorState, StartMatchRequest, WeaponSpec,
         },
     },
@@ -451,6 +451,7 @@ pub fn tick_player_combat(
     mut vitals: ResMut<PlayerVitals>,
     mut inv: ResMut<InventoryState>,
     mut vfx: MessageWriter<SpawnVfx>,
+    mut actions: MessageWriter<PlayerAction>,
     cam_q: Query<&GlobalTransform, With<FpsCamera>>,
     mut player_ctrl_q: Query<&mut FpsController>,
     mut bots_q: Query<(&Transform, &mut BotContestant)>,
@@ -608,6 +609,10 @@ pub fn tick_player_combat(
             if killed {
                 vitals.kills += 1;
             }
+            actions.write(PlayerAction::PassBomb {
+                from_id: 0,
+                to_id: bot.roster_id,
+            });
             vitals.hitmarker_flash = 1.0;
             vfx.write(SpawnVfx::at("MeleeHitObject", pos + Vec3::Y * 0.4));
             audio.play(&mut commands, hit_sfx, 0.65, vol);
@@ -622,6 +627,7 @@ pub fn tick_player_combat(
 /// Apply real `FpsController` fall damage (`Landed.damage`) & void out-of-bounds death.
 pub fn tick_player_hazards(
     mut commands: Commands,
+    time: Res<Time>,
     audio: Res<GameplayAudio>,
     settings: Res<GameSettings>,
     mut match_state: ResMut<MatchState>,
@@ -635,6 +641,7 @@ pub fn tick_player_hazards(
         landed.clear();
         return;
     }
+    vitals.spawn_grace = (vitals.spawn_grace - time.delta_secs()).max(0.0);
     let Ok((ptf, mut ctrl)) = player_q.single_mut() else {
         landed.clear();
         return;
@@ -646,6 +653,9 @@ pub fn tick_player_hazards(
 
     let vol = settings.master_volume();
     for ev in landed.read() {
+        if vitals.spawn_grace > 0.0 {
+            continue;
+        }
         if let Some(dmg) = ev.damage {
             if dmg > 0 {
                 damage_shake(&mut ctrl, (dmg as f32 / 60.0).clamp(0.25, 1.0));

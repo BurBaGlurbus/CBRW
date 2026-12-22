@@ -36,6 +36,13 @@ AUDIO_CLIPS = {
     "swing": "Swing",
     "hit1": "Hit1",
     "equip_bat": "equip_bat",
+    # Stepping Stones, Lights Out, Bomb Tag, and Lava Rise SFX
+    "glass_break": "GlassBreak",
+    "tag": "Tag",
+    "lights": "Lights",
+    "explode_player": "ExplodePlayer",
+    "bomb_fuse": "BombFuse",
+    "fire_damage": "FireDamage",
 }
 
 # Exact Steam UI sprites & StatueFinal textures -> (source_file, Texture2D m_Name, output_filename)
@@ -338,7 +345,15 @@ def main():
     # 1. Export gameplay audio clips (scan resources + sharedassets0..69 until all 17 are found)
     wanted_audio = {v: k for k, v in AUDIO_CLIPS.items()}
     audio_meta = {}
-    asset_files = ["resources.assets", "sharedassets0.assets", "sharedassets1.assets", "sharedassets2.assets", "sharedassets3.assets", "sharedassets4.assets"]
+    asset_files = [
+        "resources.assets",
+        "sharedassets0.assets",
+        "sharedassets1.assets",
+        "sharedassets2.assets",
+        "sharedassets3.assets",
+        "sharedassets4.assets",
+        "sharedassets47.assets",
+    ]
     for i in range(5, 70):
         asset_files.append(f"sharedassets{i}.assets")
     for fname in asset_files:
@@ -374,18 +389,76 @@ def main():
         extract_rlgl_arena(4, "Plains", [-2.651, 30.250, 133.992], 46.00),
     ]
 
+    # Measured Stepping Stones / Glass Bridge arenas (Bevy Z = -Unity Z)
+    glass_arenas = [
+        {
+            "level": 5,
+            "name": "Glass Jump",
+            "tile_size": [6.0, 0.12, 4.0],
+            "tile_y": 10.01,
+            "left_x": -8.25,
+            "right_x": 0.25,
+            "row_zs": [-22.0, -32.0, -42.0, -52.0, -62.0, -72.0, -82.0, -92.0],
+            "finish_z": -104.0,
+            "finish_pos": [-9.5, 11.5, -114.0],
+            "fall_kill_y": -14.0,
+        },
+        {
+            "level": 45,
+            "name": "Small Glass Jump",
+            "tile_size": [6.0, 0.12, 4.0],
+            "tile_y": 10.01,
+            "left_x": -4.80,
+            "right_x": 3.70,
+            "row_zs": [9.10, -0.90, -10.90],
+            "finish_z": -24.0,
+            "finish_pos": [-6.05, 11.5, -32.9],
+            "fall_kill_y": -14.0,
+        },
+    ]
+
+    # Measured Floor is Lava / Lava Climb arenas (Bevy Z = -Unity Z)
+    lava_arenas = [
+        {
+            "level": 47,
+            "name": "Lava climb",
+            "start_y": -15.0,
+            "max_y": 37.0,
+            "rise_speed": 0.68,
+            "goal_pos": [56.0, 41.0, 22.0],
+        },
+        {
+            "level": 62,
+            "name": "Lanky Lava",
+            "start_y": -8.9,
+            "max_y": 38.0,
+            "rise_speed": 0.64,
+            "goal_pos": [0.0, 40.0, 0.0],
+        },
+        {
+            "level": 30,
+            "name": "Lava Run",
+            "start_y": 54.0,
+            "max_y": 72.0,
+            "rise_speed": 0.30,
+            "goal_pos": [0.0, 72.0, 0.0],
+        },
+    ]
+
     manifest = {
-        "version": 3,
+        "version": 4,
         "audio": audio_meta,
         "textures": textures_meta,
         "statue_meshes": statue_meshes,
         "weapons": WEAPONS,
         "rlgl_arenas": rlgl_arenas,
+        "glass_arenas": glass_arenas,
+        "lava_arenas": lava_arenas,
     }
     manifest_path = os.path.join(OUT_DIR, "gameplay.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    print(f"Wrote {manifest_path} (version 3, {len(audio_meta)} audio, {len(textures_meta)} textures, {len(statue_meshes)} statue parts)")
+    print(f"Wrote {manifest_path} (version 4, {len(audio_meta)} audio, {len(textures_meta)} textures, {len(statue_meshes)} statue parts)")
 
 
 if __name__ == "__main__":
