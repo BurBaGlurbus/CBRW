@@ -1,6 +1,6 @@
 # CBRW — Crab Game Rust Rewrite
 
-A 1:1 Rust rewrite of **Crab Game** built on **Bevy 0.20** and **Avian 0.8**, porting the measured physics controller, Main Menu (`level0`), full 5-tab Settings system, winter Dorm sandbox, movement audio/particles, and all 67 playable maps from a legally owned local Steam install.
+A 1:1 Rust rewrite of **Crab Game** built on **Bevy 0.20** and **Avian 0.8**, porting the measured physics controller, Main Menu (`level0`), full 5-tab Settings system, winter Dorm, movement audio/particles, all 67 playable maps, and online play over Steam in the original's own network protocol from a legally owned local Steam install.
 
 Every movement constant, camera shake preset, UI transform, and settings default was reverse engineered from `GameAssembly.dll` and Unity scene assets; see [NOTES.md](NOTES.md) for the complete RVA-to-Rust evidence table and [CONTRIBUTING.md](CONTRIBUTING.md) for development workflow.
 
@@ -18,11 +18,14 @@ cargo run --release
 
 On first launch, `CBRW.exe` invokes the Python importers under `importers/` via `uv` (UnityPy 1.25.4 + NumPy) to convert assets from your local Steam install into the git-ignored `target/` cache. Proprietary game files are never committed to the repository.
 
+Online play needs the running Steam client, and is part of the default build. `cargo build --release --no-default-features` builds a program that does not know Steam; only the made-up lobby of `--demo-lobby` works there.
+
 ## Project structure
 
 ```text
 CBRW/
 ├── Cargo.toml                   # Builds target/release/CBRW.exe + fps_controller library
+├── build.rs                     # Loads steam_api64.dll late and copies it next to CBRW.exe
 ├── build.bat                    # Windows helper: build.bat [run | test]
 ├── README.md                    # Project overview, controls, CLI, and architecture
 ├── NOTES.md                     # Reverse-engineered RVAs, constants, and approximations
@@ -30,10 +33,20 @@ CBRW/
 ├── importers/                   # Local UnityPy importers (Steam Crab Game -> target/)
 │   ├── import_menu.py           # Main Menu scene, skinned character, fonts, and music
 │   ├── import_dorm.py           # Winter Dorm geometry, PBR maps, colliders, and HUD
-│   ├── import_map.py            # Universal importer for all 67 playable maps
-│   └── import_fx.py             # Movement SFX clips and smoke particle mesh
+│   ├── import_map.py            # Universal importer for all 67 playable maps and the win screen
+│   ├── map_rules.py             #   what rules need of a map: zones, moving parts, shared objects
+│   ├── map_signs.py             #   clocks and score boards on the walls
+│   ├── import_online.py         # Pictures, fonts, texts, and sounds of online play
+│   ├── import_models.py         # Players, crab, items, particle effects, and animations
+│   ├── import_fx.py             # Movement SFX clips and smoke particle mesh
+│   └── unity_*.py               # Shared readers: scenes, animations, fonts, particle systems
 ├── tests/
-│   └── sim.rs                   # Deterministic headless physics regression suite
+│   ├── sim.rs                   # Deterministic headless physics regression suite
+│   ├── net.rs                   # Bytes of the packets
+│   ├── net_session.rs           # One player's way through a lobby
+│   ├── net_host.rs              # Whole games of every mode, host and seven players in one process
+│   ├── online.rs                # The running game in a lobby in memory
+│   └── online_modes.rs          # The map parts and rules of every mode in the running game
 └── source/
     ├── main.rs                  # CBRW.exe entrypoint, AppMode state machine, CLI routing
     ├── lib.rs                   # Reusable fps_controller library root
@@ -44,25 +57,52 @@ CBRW/
     ├── settings/                # All 5 Crab Game settings tabs + live engine sync
     │   ├── config.rs            # GameSettings, KeyBindings, SettingsPlugin, JSON persistence
     │   └── ui.rs                # Gameplay, Controls, Graphics, Video, and Audio UI tabs
+    ├── net/                     # Crab Game's network protocol, without Bevy (library)
+    │   ├── wire.rs, packet.rs   # Byte layout and every packet
+    │   ├── transport.rs         # What the protocol needs of a network; a lobby in memory
+    │   ├── steam.rs, lobby.rs   # The real thing: Steam lobbies and messages, server list
+    │   ├── session.rs           # Join, load, spawn, follow the host from map to map
+    │   ├── client.rs, round.rs  # One player: what they may do, and what they know of the round
+    │   ├── movement.rs          # When movement is sent, and how that of others is smoothed
+    │   └── host/                # The lobby owner: rounds, spawns, items, rules of all modes
+    ├── online/                  # Connects net/ to the running game, headless (library)
+    │   ├── own.rs, others.rs    # The bodies of this player and of the others
+    │   ├── view.rs, controls.rs # The camera in life and death, and the keys
+    │   ├── combat.rs, things.rs # Punches, weapons, snowballs, and what can be picked up
+    │   ├── level.rs, motion.rs  # Solid ground, moving parts, and the shared clock
+    │   ├── hazards.rs           # Jump pads, hammers, lava, deadly zones
+    │   └── modes/               # Stones, tiles, platforms, blocks, stage, statue, boulders, crab
+    ├── lobby/                   # Online play as the player sees it
+    │   ├── browser.rs, hosting.rs, pause.rs, chat.rs, ...  # The windows
+    │   ├── journey.rs, loading.rs, winner.rs               # From map to map to the win screen
+    │   ├── hud/                 # Health, clock, items, panels of the modes, player list
+    │   ├── figures/             # Players, items, name tags, outlines, crab, bodies
+    │   ├── effects/             # Music, sounds, shots, damage numbers, steps of others
+    │   └── demo.rs, preview.rs  # The made-up lobby and the automatic tour
     ├── sound/                   # Shared PCM audio decoding, UI SFX, and menu music handles
-    │   └── mod.rs
-    ├── effect/                  # Movement visual effects and surface-aware audio cues
-    │   └── movement.rs          # Smoke bursts, wood/grass footsteps, slide loop, fall cues
+    │   └── placed.rs            # Sounds in the world: distance, direction, Doppler effect
+    ├── effect/                  # Visual effects
+    │   ├── movement.rs          # Smoke bursts, wood/grass footsteps, slide loop, fall cues
+    │   └── particles/           # Unity's particle systems and trails
     ├── ui/                      # Main Menu (level0) scene, character preview, and SDF text
-    │   └── menu.rs
+    │   ├── menu.rs, fade.rs, hover.rs
+    │   ├── caption.rs           # Texts of windows
+    │   └── writing.rs           # Texts in the world
     ├── world/                   # Built-in playable worlds
-    │   ├── dorm/                # Winter Dorm sandbox (scene, HUD, parallax relief shader)
+    │   ├── dorm/                # Winter Dorm (scene, HUD, ready board, parallax relief shader)
     │   └── test_level.rs        # Diagnostic movement test level (ramps, ice, ladder, water)
     └── map/                     # Universal 67-map loader, picker UI, Pause Menu, and HUD
-        └── explorer.rs
+        ├── explorer.rs          # Map Explorer
+        ├── import.rs, scene.rs  # Runs the importer; reads a map and puts it into the world
+        └── paint.rs, shield.rs  # Materials, meshes, and walls of light
 ```
 
 ## Features & controls
 
 ### Main Menu (`level0`)
 - Plays Crab Game's `MainTheme` soundtrack (`sa0#597`) with `1.0 s` fade-in alongside `Lobby` wind ambience (`sa0#591`).
-- **Start Game**: enter the winter Dorm sandbox.
-- **Find Game**: open the **67-Map Explorer** to load any playable Crab Game scene (`level2..level69`, excluding `WinScreen`).
+- **Start Game**: open a lobby of your own, or practice alone on one map.
+- **Find Game**: the list of open lobbies.
 - **Settings**: open the 5-tab Settings window (**Gameplay**, **Controls**, **Graphics**, **Video**, **Audio**), saved to `target/settings.json`:
   - **Gameplay**: Camera Shake, FOV (`50..120`), Sensitivity (`0..500`), Input Delay, Invert Horizontal/Vertical, Chat, Streamer Mode, Reset Save File.
   - **Controls**: Click-to-rebind keyboard and mouse inputs for all 13 bindings plus Hold to crouch.
@@ -71,7 +111,31 @@ CBRW/
   - **Audio**: Master volume, Music volume, Microphone usage/key, and Deafen Voice Chat.
 - **Inventory**: smooth transition to the cosmetics camera; drag the character to spin it.
 
-### In-game, Map Explorer & Noclip
+### Playing with others
+Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Start Game** or **Find Game**, and from then on shows your friends that you play Crab Game.
+
+- **Join**: choose a lobby in the list, or enter its number. **Host**: choose a name, the number of players, who can see the lobby, and the maps and modes to draw from. The pause menu copies the lobby's number and invites friends.
+- In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
+- All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Voice chat, cosmetics, and money do not exist here.
+- **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
+- What was tested: the protocol against the decompiled original, and whole games between copies of this program. A lobby shared with the original has not been tested yet; start with a private one among friends.
+
+Without Steam or other people, `--demo-lobby` shows the same windows and rounds with a made-up lobby.
+
+| Input in a lobby | Action |
+|---|---|
+| `E` | Pick up, or press the button, that has the white outline |
+| Left click | Punch, strike, shoot, or throw what you hold |
+| `1` `2` `3` `4` / `Q` | Choose an item / drop it |
+| `Enter` | Write into the chat (`Enter` sends, `Esc` closes) |
+| `Tab` (hold) | List of players |
+| `Esc` | Pause menu: number of the lobby, friends, settings, leave |
+| Left / right click, movement keys | While watching: the last / next player, or fly freely |
+| `LeftShift` + `U` + `I` | Hide or show everything that lies over the picture |
+
+### Alone: Dorm, Map Explorer & Noclip
+The Dorm (`--dorm`) and the 67-Map Explorer (`--map`, or `M` in the Dorm) work without a lobby and load any playable Crab Game scene (`level2..level69`, excluding `WinScreen`).
+
 | Input | Action |
 |---|---|
 | Left click | Capture mouse cursor (or throw carried snowball in Dorm) |
@@ -103,11 +167,15 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--dorm-preview` | Capture the 7 winter Dorm comparison views under `target/` |
 | `--map-preview <id\|name>` | Capture `target/map-<id>.png` for any imported map |
 | `--fx-preview` | Run a 180-frame step and slide particle preview |
+| `+connect_lobby <number>` | Join this Steam lobby right after the start |
+| `--demo-lobby` | Online play in a made-up lobby inside the program, without Steam and other people |
+| `--demo-mode <n>` `--demo-map <n>` | What its host chooses (the numbers of `source/net/tables.rs`) |
+| `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, or `--demo-winner` |
 
 Pre-export all 67 maps at once with:
 
 ```powershell
-uv run --no-project --with UnityPy==1.25.4 --with numpy python importers/import_map.py --all
+uv run --no-project --with UnityPy==1.25.4 --with numpy --with pillow python importers/import_map.py --all
 ```
 
 ## Testing & verification
@@ -120,9 +188,11 @@ cargo test --release --test sim -- --nocapture
 
 `tests/sim.rs` runs deterministic headless physics checks verifying walk speed, sprint speed, stop time, jump apex and airtime across render rates, slide boost, ice surfaces, ladder climbing, water drag, and push recovery.
 
+The tests of online play need neither Steam nor the game's files: `tests/net*.rs` run the protocol with its own clock and a lobby in memory, up to whole games of every mode with a host and seven players; `tests/online*.rs` run the game itself without a window in such a lobby.
+
 ## Using the player controller as a library
 
-The core physics controller, camera shake, and settings live in the `fps_controller` library crate (`source/lib.rs`):
+The core physics controller, camera shake, settings, and everything of online play that needs no window (`net`, `online`) live in the `fps_controller` library crate (`source/lib.rs`):
 
 ```rust
 use fps_controller::player::controller::*;
@@ -130,7 +200,7 @@ use fps_controller::settings::SettingsPlugin;
 
 app.add_plugins((
     DefaultPlugins,
-    PhysicsPlugins::default(),
+    physics_plugins(),
     FpsControllerPlugin,
     SettingsPlugin,
 ));
@@ -145,6 +215,6 @@ commands.spawn((
 ));
 ```
 
-- **World markers**: `Surface::Ice` / `Surface::IceButNotThatIcy` on ground colliders; `Water` + `Sensor` for sea zones; `Ladder` + `Sensor` (origin centered, `-Z` facing away from the wall); `PlayerLayer` on other players. Keep stacked ground colliders at least `0.5 m` apart because speculative contacts match the original game.
+- **World markers**: `Surface::Ice` / `Surface::IceButNotThatIcy` on ground colliders; `Water` + `Sensor` for sea zones; `Ladder` + `Sensor` (`-Z` facing away from the wall; below its origin one always climbs); `PlayerLayer` on other players. Keep stacked ground colliders at least `0.5 m` apart because speculative contacts match the original game.
 - **Hazards & shakes**: `push_player`, `bounce_player`, `reset_player`, `push_shake`, `damage_shake`, `gun_shake`, and `shake_camera(ShakePreset::HEAVY)`.
 - **Messages**: `Footstep`, `Landed` (with fall damage), `Jumped`, and `SlideStarted`.

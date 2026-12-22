@@ -1,6 +1,6 @@
 # Contributing to CBRW
 
-CBRW is a Rust and Bevy recreation of Crab Game focused on matching the original movement, audio, effects and winter dorm rendering. Contributions that improve measured fidelity are especially useful.
+CBRW is a Rust and Bevy recreation of Crab Game focused on matching the original movement, audio, effects and winter dorm rendering, and on playing online with the original's own protocol. Contributions that improve measured fidelity are especially useful.
 
 ## Mission for a coding agent
 
@@ -48,6 +48,8 @@ For rendering changes, also run `cargo run --release -- --dorm-preview`. Include
 
 For movement changes, run `cargo test --release --test sim -- --nocapture` and describe which original behavior or measurement the change targets. Keep raw measurements and source observations in `NOTES.md`.
 
+For online play, run the tests `net`, `net_session`, `net_host`, `online` and `online_modes`, and look at the change with `cargo run --release -- --lobby-preview --demo-mode <number>`, which needs neither Steam nor other people. Try it on Steam only in a private lobby with people who agreed to it. Hosts of the original ban automatically for some packets (see "What a guest has to know" in `NOTES.md`); never remove the checks that keep this client from sending them, and never make it pass for an unchanged original.
+
 ## Where changes belong
 
 - `source/player/controller.rs` contains movement, collision, noclip, and surface behavior.
@@ -55,13 +57,20 @@ For movement changes, run `cargo test --release --test sim -- --nocapture` and d
 - `source/player/capsule_mesh.rs` contains the Unity capsule collider mesh.
 - `source/settings/config.rs` and `source/settings/ui.rs` contain settings state, engine sync, persistence, and the 5-tab Settings UI.
 - `source/sound/mod.rs` contains shared PCM decoding, UI click SFX, and menu audio handles.
+- `source/sound/placed.rs` contains sounds that have a place in the world.
 - `source/effect/movement.rs` contains imported movement audio and smoke particle effects.
+- `source/effect/particles/` runs Unity's particle systems and trails, `source/effect/curve.rs` its curves.
 - `source/ui/menu.rs` contains the Main Menu (`level0`) scene, character preview, snow, and TMP SDF text renderer.
+- `source/ui/caption.rs` and `source/ui/writing.rs` draw the texts of windows and of signs in the world.
 - `source/world/dorm/` (`mod.rs`, `hud.rs`, `surface.wesl`) contains the winter Dorm scene, HUD, and relief shader.
 - `source/world/test_level.rs` contains the diagnostic movement test level.
-- `source/map/explorer.rs` contains the universal 67-map loader, picker UI, Pause Menu, and live HUD.
-- `importers/` (`import_menu.py`, `import_dorm.py`, `import_map.py`, `import_fx.py`) converts data from the local Unity installation into `target/`.
-- `tests/sim.rs` contains deterministic movement checks.
+- `source/map/explorer.rs` contains the picker UI for all 67 maps, Pause Menu, and live HUD.
+- `source/map/scene.rs` puts an imported map into the world, `source/map/paint.rs`, `glass.rs` and `shield.rs` contain its materials.
+- `source/net/` contains the network protocol without any of the game around it: packets (`packet.rs`), Steam (`steam.rs`), a player's side (`client.rs`, `session.rs`, `round.rs`) and the host's side with the rules of all modes (`host/`). Positions keep Unity's axes here.
+- `source/online/` connects that protocol to the running game: bodies, items, attacks, the camera, and the moving parts of every mode (`modes/`). It needs no window, so the tests can run it.
+- `source/lobby/` contains what is seen and heard of online play: windows, HUD (`hud/`), figures (`figures/`), effects and music (`effects/`), the stand-in for Steam (`demo.rs`) and the tour (`preview.rs`).
+- `importers/` (`import_menu.py`, `import_dorm.py`, `import_map.py`, `import_fx.py`, `import_models.py`, `import_online.py`) converts data from the local Unity installation into `target/`. The `map_*.py` files read the rules and signs of a map, the `unity_*.py` files Unity's formats.
+- `tests/sim.rs` contains deterministic movement checks. `tests/net*.rs` play whole games between a host and up to seven players in one process, `tests/online*.rs` run the game's schedules without a window.
 
 Prefer small, focused pull requests. Explain the evidence for a fidelity change, keep unrelated formatting changes out of the diff, and update tests or notes when behavior changes. Do not commit proprietary Crab Game binaries, decoded asset dumps, recordings or copied source code. Contributors should work from a legally obtained local installation and submit original code or permitted assets.
 

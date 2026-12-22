@@ -61,7 +61,7 @@ obfuscator also adds dead copies of most methods with junk constants (1707, 933,
 | Mouse | sensitivity 50, multiplier 1, Unity "Mouse X/Y" = counts x 0.1 |
 | Camera | FOV 85 from settings (prefab 80), near clip 0.18 |
 | Water | each map has one `UnderwaterZone` box (509 x 112 x 503) under the level: the sea |
-| Ladders | the code exists, but no shipped map or prefab uses the ladder trigger |
+| Ladders | 358 in 31 maps, 39 of them in the dorm. The climber is compared with the origin of the object, mostly 3 m above the lower end |
 | Player prefab overrides | extraGravity **50** (the constructor's 5 is replaced), whatIsGround 0x1c0 (Ground, Object, Player), whatIsGroundOnly 0xc0 (Ground, Object). No private field is serialized |
 | Camera hierarchy | Camera (look) -> Recoil -> Shake (MilkShake `Shaker`) -> Main Camera |
 | Shake presets (sharedassets2) | Push: one-shot, strength 1, roughness 8, fade 0.02 / 0.45, position 0.2, rotation (15, 1, 1). Damage: 0.8, 8, 0.05 / 0.45, (1, 1, 1), (2, 2, 2). GunShake: 0.4, 8, 0.05 / 0.2, (1, 1, 0), (5, 5, 5). HeavyShake: 1.5, 7, 0.05 / 1.5, (1, 1, 0.5), (1, 1, 1) |
@@ -146,10 +146,10 @@ counter-movement x0.5 give 1/8 of the normal braking). Water: sinks at up to 8.2
 
 ## Still not reproduced
 
-- The vault and network desync camera offsets, non-movement particles and audio, and applying fall damage to health (`Landed.damage` says what the game would deal; `DamageShake` has no caller in the game code, so it is exposed but not triggered).
-- Fall damage is also skipped in the game when the game mode id is 16; there is no game mode here.
+- The vault and network desync camera offsets. (`DamageShake` has no caller in the game code, so it is exposed but not triggered.)
+- Alone there is no health, so `Landed.damage` only says what the game would deal. Online `report_falls` reports it to the host, except in Death From Above, whose type is the 16 that the game checks for (its number in packets is 14).
 - Shake seeds come from a small xorshift instead of `UnityEngine.Random`, so the exact wobble differs while the shape and timing match.
-- The kinematic / spectator paths. `FpsController::dead` stops the tick and the frame update like the game's dead flag, but nothing sets it here.
+- `FpsController::dead` stops the tick and the frame update like the game's dead flag. Only online play sets it; its camera then watches others (`source/online/view.rs`).
 - Objects tagged "Water" that sit on ground layers (the `WaterTop` surfaces) are allowed by the game's head check; there is no marker for them here.
 - PhysX and Avian are different solvers. Contact order (`contacts[0]`), the contact offset (0.0001 in the game, Avian's tolerance is larger), depenetration and the exact resting height can differ by small amounts. The controller's own rules and numbers are the game's; the collision response under them is Avian's.
 - Scroll-wheel jump bindings and the rest of the key rebinding screen.
@@ -187,9 +187,10 @@ world-space. Other vertices and colliders use the full parent transform
 before reversing Z. Presents use their rest geometry. The dormant timer
 and inactive objects are omitted. Material conversions, interior lighting,
 shadow softness and bloom are tuned against the supplied footage.
-The screen, snowball interaction, HUD and spawn pose are local sandbox
-approximations. Snowballs use an aimed ray per frame with gravity and
-disappear on impact. No server or Steam networking is started.
+With `--dorm` the screen, snowball interaction, HUD and spawn pose are local
+sandbox approximations. Snowballs use an aimed ray per frame with gravity and
+disappear on impact. No server or Steam networking is started then. Online the
+same scene gets its objects, screen and HUD from the lobby (see Online play).
 
 ## Visual comparison pass
 
@@ -199,7 +200,7 @@ and the ready switch. It holds the second camera position fixed during the
 capture because small shifts near the snow pile change the visible pillar width.
 The HUD uses a 1440-unit reference height, the supplied Jeff_good portrait,
 Snowball_icon and the Atkinson Hyperlegible and Share Tech Mono distance fields.
-The population values and health display are fixed for solo play.
+The population values and health display are fixed for solo play (`--dorm`).
 
 The Steam scene has one active central point light with soft shadows plus a
 directional light. The Rust renderer uses their positions and direction, with
@@ -234,7 +235,7 @@ and as occlusion on the light surround. Brick 65 supplies occlusion.
 Color maps use sRGB decoding. The packed normals, heights and occlusion
 maps are sampled as linear data.
 
-`src/dorm/surface.wesl` applies tangent-space parallax to brick, tile,
+`source/world/dorm/surface.wesl` applies tangent-space parallax to brick, tile,
 marble and snow. The forward pass approximates indirect light around the
 door and ceiling strips using distance to the fixtures in world space.
 The roughness floor, reduced marble normal strength, mortar shading and
@@ -270,7 +271,7 @@ fonts, and audio clips in `level0`, `sharedassets0.assets` (`sa0`), and
 - **Skinned `CosmeticsPlayer` (`#1197`)**: Placed at Unity `(0, -2.057, -1.0)` (Bevy `(0, -2.057, 1.0)`), scale `(0.9925, 1.0315, 0.9925)`. Default visible outfit from `CosmeticsPlayer1` (`#4367`): `_PlayerModel` (`#1669`), `Sweater` (`#1674`), `Pants` (`#1677`), and `Hair1` (`#1675`). Unity 2020 vertex format `10` (`UInt32`) bone indices (with `Hair1` using 2-weight streams) are CPU-skinned in `import_menu.py` using the `level0` bone hierarchy and inverse bindposes, placing the standing barefoot heels at world `y = -4.002` on the `y = -4.0` snow floor.
 - **Snow `ParticleSystem` (`#1684`)**: Positioned at Unity `(8.718, 8.0, -5.5)`, Box `(75, 15, 100)`, emission rate `75/s`, max `1000`, lifetime `7.0 s`, prewarmed, start size `0.15..0.30`, constant Y force `-2.0`, Perlin noise (`strength = 0.5`, `frequency = 0.5`), size-over-lifetime curve (`0 -> 1 @ 0.0897 -> 0`), billboarded with `Circle` (`sa0#261`).
 - **Post-processing (`LobbyPP` `sa0#902`, `GamePP` `sa0#901`)**: `LobbyPP` specifies Bokeh `DepthOfField` with `focusDistance = 12.8 m`, `aperture = 0.5`, `focalLength = 46.0 mm`. Because Bevy derives focal length from vertical FOV (`sensor_height / (2 * tan(fov/2))`) rather than using Unity's hardcoded `24 mm` film height with an independent `46 mm` lens, Bevy's `DepthOfField` sets `sensor_height = 0.0531` and `aperture_f_stops = 0.226` to match Unity's exact circle-of-confusion scale `f^2 / (H * N) = 0.17633` at `60°` FOV. `Bloom` applies `GamePP`'s `threshold = 1.0`, `softKnee = 0.5`.
-- **UI (`CanvasScaler` `1920x1080`, `matchWidthOrHeight = 1.0`)**: Uses the exact imported `Vignette` (`sa0#307`, alpha `0.251`), `GradientLeftLong` (`sa0#267`, alpha `0.894`), `Logo_Full_Glow` (`sa0#340`), `SquareShadow` (`sa0#222`), and TMP SDF atlases `Roboto-Bold SDF` (`sa0#1080`) and `Roboto-Italic SDF` (`sa0#1081`) with `Roboto-Bold SDF_UNDERLAY` (`sa0#121`) black drop shadow at `(+0.7, -0.7)`. Steam-dependent panels (`Featured Items`, `Daily Quest`, `Find Game`, `Crafting`, `Inventory` items) render offline sandbox states without initializing Steamworks or networking.
+- **UI (`CanvasScaler` `1920x1080`, `matchWidthOrHeight = 1.0`)**: Uses the exact imported `Vignette` (`sa0#307`, alpha `0.251`), `GradientLeftLong` (`sa0#267`, alpha `0.894`), `Logo_Full_Glow` (`sa0#340`), `SquareShadow` (`sa0#222`), and TMP SDF atlases `Roboto-Bold SDF` (`sa0#1080`) and `Roboto-Italic SDF` (`sa0#1081`) with `Roboto-Bold SDF_UNDERLAY` (`sa0#121`) black drop shadow at `(+0.7, -0.7)`. Steam-dependent panels (`Featured Items`, `Daily Quest`, `Crafting`, `Inventory` items) render offline sandbox states. Steam is only started when `Start Game` or `Find Game` is opened (see Online play).
 
 ### Main Menu Unity-to-Bevy approximations
 
@@ -278,7 +279,7 @@ fonts, and audio clips in `level0`, `sharedassets0.assets` (`sa0`), and
 - `CosmeticsPlayer2.Update` (`0xD4F730`) subtracts `dt * clamp(|rotVel * 4|, 40, 1500) * sign(rotVel)` and snaps to `0` at `|rotVel| <= 0.1` (`DAT_1818b3030`). Below 200 FPS (`dt * 40 > 0.2`), the raw subtraction can step across `[-0.1, 0.1]` and oscillate; `DragRotate::step_vel` clamps the final step at zero crossing so spin settles cleanly at all frame rates while preserving the measured deceleration curve.
 - `Snow` uses Perlin billboard quads matching the measured emitter box, rate, lifetime, gravity, noise, and size curve rather than Unity's native Shuriken GPU solver.
 - Lighting intensity (`DirectionalLight` `4200 lux`, `GlobalAmbientLight` `340`), Bokeh max CoC diameter (`32 px`), and Bloom intensity (`0.15`) are calibrated for Bevy's linear PBR renderer against the reference capture (`target/menu.png`).
-- Steam store carousel items, daily quest progress, and item crafting are offline placeholders; `Start Game` transitions cleanly into the existing winter `Dorm` mode, `Find Game` opens the 67-map Explorer, and `Settings` opens the full 5-tab Settings window.
+- Steam store carousel items, daily quest progress, and item crafting are offline placeholders; `Start Game` opens the hosting window, `Find Game` the list of lobbies, and `Settings` the full 5-tab Settings window.
 
 ## Settings, Music, All 67 Maps & Noclip (`level0` + `level2..level69`)
 
@@ -296,17 +297,17 @@ fonts, and audio clips in `level0`, `sharedassets0.assets` (`sa0`), and
 
 ### All 67 playable maps (`importers/import_map.py` & `source/map/explorer.rs`)
 
-- **Build scene scan (`globalgamemanagers`)**: Crab Game contains 70 scenes total (`level0` Main Menu, `level1` Dorm, `level2..level69` playable maps except `level55` `WinScreen`). Zero maps use Unity `Terrain`; every map consists of active `MeshRenderer` meshes and `BoxCollider`/`SphereCollider`/`CapsuleCollider`/`MeshCollider` physics shapes.
+- **Build scene scan (`globalgamemanagers`)**: Crab Game contains 70 scenes total (`level0` Main Menu, `level1` `LoadingScreen`, `level2` Dorm, `level3..level69` playable maps except `level55` `WinScreen`). Zero maps use Unity `Terrain`; every map consists of active `MeshRenderer` meshes and `BoxCollider`/`SphereCollider`/`CapsuleCollider`/`MeshCollider` physics shapes.
 - **Importer (`importers/import_map.py`)**: Exports all 67 maps to the ignored `target/maps/` cache (`catalog.json`, `levelN/scene.json`, `levelN/vertices.bin`, and 178 deduplicated RGBA textures in `target/maps/textures/`), mirroring Unity's left-handed Z axis into Bevy's right-handed space, preserving UV tiling/offset, vertex colors, `_EMISSION` glow, cutout/transparent alpha modes, surface tags (`Ice`, `IceButNotThatIcy`, `Water`, `Ladder`), directional/point lights, sky clear color, and measured spawn positions (falling back to the highest central walkable floor collider when a scene has no explicit spawn transform).
-- **Facts for online games (`importers/map_rules.py`, `importers/map_signs.py`)**: `scene.json` has `"format": 2`; older caches are imported again. Its section `network` holds what the rules and the host need: spawn zones (`SpawnZone`), the two sides of Dodgeball, the kill height (`KillPlayerOutOfBounds`), objects with shared numbers, exact trigger shapes (safe zones, jump pads, bouncing objects, panes, tiles, stage buttons), the camera flight before a round (`MapCamera`, `RotateAround`, `CameraMove`) and the texts on walls. Its list `parts` holds everything that moves, breaks or belongs to one mode; triangles and colliders of a part are relative to it. All 62 online maps were compared with a second, independent extraction: 62 of 62 maps have the same spawn zones and kill heights, and the 82 panes, 322 tiles, 32 sliding and 38 turning objects, 31 safe zones, 27 jump pads, 61 + 8 bouncing objects and 533 shared objects agree. (`level23` is a leftover test scene and is left out.)
-- **Explorer & Noclip (`source/map/explorer.rs`, `source/player/controller.rs`)**: Press `N` in Dorm or any Map to toggle Noclip (`FpsController.noclip`), which swaps the player's collider to a `Sensor`, zeroes gravity/grounding forces, and flies freely along the camera look vector with your rebound movement keys (`WASD`), `Space` up, `C`/`Ctrl` down, `Shift` 3x turbo, and mouse wheel speed adjustment (`4..180 m/s`). Press `M` (or **Find Game** in the Main Menu) to open the 67-map picker, `[` / `]` to step through maps, `R` to respawn, and `Esc` for the in-game Pause Menu.
+- **Facts for online games (`importers/map_rules.py`, `importers/map_signs.py`)**: `scene.json` has `"format": 8`; older caches are imported again. Its section `network` holds what the rules and the host need: spawn zones (`SpawnZone`), the two sides of Dodgeball, the kill height (`KillPlayerOutOfBounds`), objects with shared numbers, exact trigger shapes (safe zones, jump pads, bouncing objects, panes, tiles, stage buttons), the camera flight before a round (`MapCamera`, `RotateAround`, `CameraMove`) and the texts on walls. Its list `parts` holds everything that moves, breaks or belongs to one mode; triangles and colliders of a part are relative to it. All 62 online maps were compared with a second, independent extraction: 62 of 62 maps have the same spawn zones and kill heights, and the 82 panes, 322 tiles, 32 sliding and 38 turning objects, 31 safe zones, 27 jump pads, 61 + 8 bouncing objects and 533 shared objects agree. (`level23` is a leftover test scene and is left out.)
+- **Explorer & Noclip (`source/map/explorer.rs`, `source/player/controller.rs`)**: Press `N` in Dorm or any Map to toggle Noclip (`FpsController.noclip`), which swaps the player's collider to a `Sensor`, zeroes gravity/grounding forces, and flies freely along the camera look vector with your rebound movement keys (`WASD`), `Space` up, `C`/`Ctrl` down, `Shift` 3x turbo, and mouse wheel speed adjustment (`4..180 m/s`). Press `M` to open the 67-map picker, `[` / `]` to step through maps, `R` to respawn, and `Esc` for the in-game Pause Menu.
 
 ### Settings & map approximations
 
-- Unity's `QualitySettings.maxQueuedFrames` (`Input Delay`), `masterTextureLimit` (`Texture Resolution`), `softParticles`, `Chat`, `Streamer Mode`, and Steam Voice Chat (`Microphone usage`, `Deafen`) are stored and persisted in `target/settings.json`; Bevy/wgpu does not expose a direct runtime texture mip-bias or soft-particle toggle, and Steam voice/chat networking is offline in this solo sandbox.
+- Unity's `QualitySettings.maxQueuedFrames` (`Input Delay`), `masterTextureLimit` (`Texture Resolution`), `softParticles`, and Steam Voice Chat (`Microphone usage`, `Deafen`) are stored and persisted in `target/settings.json` without an effect; Bevy/wgpu does not expose a direct runtime texture mip-bias or soft-particle toggle, and voice chat is not part of online play yet. `Chat` and `Streamer Mode` work online.
 - MSAA is left off so `DepthOfField` and `ScreenSpaceAmbientOcclusion` stay compatible; the `Anti Aliasing` option maps `Off / x2 / x4 / x8` to disabling `Fxaa` or raising `Fxaa` sensitivity (`Medium / High / Ultra`).
 - `Max FPS` uses a lightweight end-of-frame sleeper when VSync is off and `fps_limit < 500`.
-- Ported maps reproduce static environment geometry, materials, lights, and physics colliders for exploration; minigame round scripts (tile breaking, lava rising, bots, timers) are not simulated.
+- In the Map Explorer the maps stand still. Tiles, stones, lava, moving parts, timers and modes run in online play, for which Practice with the hosting window is enough.
 
 ## Rendering & Scheduler Optimizations
 
@@ -341,5 +342,172 @@ Measured directly from Crab Game's `GameAssembly.dll` (`Assembly-CSharp` `method
   - Settings Controls (`SettingsScrollContent`) and Map Picker (`MapPickerScrollContent`) now scroll in-place by updating `Node.top` without despawning/rebuilding the UI tree on every wheel tick.
   - Approximation: Crab Game's `ButtonSfx.OnPointerEnter` (`0x2257B0`) is an empty stub (`ret`) and `LocalAudio` (`0x182D8C0`, `level0` #4785) only bundles `BtnPress` (`sa0#581`) and `hitMarker` (`sa0#575`). To deliver responsive UI hover and scroll feedback as requested, `source/sound/mod.rs` synthesizes a lighter `1.42x` pitch-shifted, `0.065 s` enveloped tick (`derive_hover_clip`) from `BtnPress`, debounced via `UiSfxCooldown` (`35 ms` hover, `45 ms` scroll/slider, with `120 ms` rebuild suppression).
 
+## Online play
 
+The code is in `source/net` (the protocol, without Bevy's schedules), `source/online` (the running game, without a window) and `source/lobby` (everything that is seen and heard). It follows Crab Game 1.362 (`Application.version`, Steam app 1782210): the readable C of 422 classes from Il2CppDumper and Ghidra, doubtful places in the disassembly, and the serialized scenes, prefabs, clips, materials and script fields read with UnityPy. Every topic was worked out twice without knowledge of the other result, and the two were compared. The open host mods of lammas321 (MIT) served as a second opinion on packets and on what hosts do to clients; no code was taken from them. The address of the original's function stands beside every constant in the source. The obfuscator's dead copies are a trap here too: the call counts, not the name.
 
+### Function map
+
+| Game (RVA) | What it does | Rust |
+|---|---|---|
+| `Packet` (12a4280, 12a2980, 12a3bc0) | `i32` length, `i32` id, fields without padding, little endian. Texts are a count and ASCII; every other UTF-16 unit becomes `?` | `net::wire`, `net::packet` |
+| `SteamPacketManager` (9dcfb0, 9be290, 9b56e0) | Channel 0 host to client, channel 1 client to host **and player to player**. Clients listen only to the owner of the lobby, except for ids 0, 13 and 14. A packet to oneself is handled at once | `net::transport`, `net::session` |
+| `SteamManager.Start` (114f5f0), `OnEnable` (114ef90) | 250 000 bytes/s, a look for broken connections every 10 s, handshake with id 0 | `net::steam` |
+| `SteamManager.LobbyEnter` (1154970), `LobbyManager.StartLobby` (d123d0) | The nine settings of a lobby, version check, refusals | `net::lobby` |
+| `ClientHandle.ActuallyLoad` (d47df0), `LoadingScreen` (12ac400, 12ae680), `GameManager.RequestSpawn` (e2b0f0) | Load, ask every second to be let in (at most 10 s), ask for a body every 5 s | `net::session` |
+| `PlayerServerCommunication` (d8b920, d88880, d8c920) | Own position and view, unreliable, straight to every member: 10/7/4 positions and 5/2/1 views a second below 45 m, between, and from 80 m on, only after 0.1 m or 4 degrees | `net::movement` |
+| `OnlinePlayerMovement` (ae7090, ae8110, ae74d0, ae73b0) | The others glide after the last position with 13/s and bend with the view | `net::movement`, `online::others`, `lobby::figures` |
+| `GameManager.PlayerTookDamage` (e29340), `PlayerStatus` (103b3b0, 103c8c0) | Health counts only while the round is on and is known only to its owner | `net::round` |
+| `PunchPlayers.Punch` (ceb020), `ItemGun.TryUse` (118c560), `ItemMelee.TryUse` (14191a0), `ThrownSnowball` (172ff00, 172f5b0, 172f680) | The attacker decides what was hit and tells the host | `online::combat`, `online::aim` |
+| `DetectItems` (be4710, outline bddf00), `PlayerInventory` (1019530, 101a4c0, 101aee0) | What can be used, four slots, 0.5 s until an item is ready | `online::things`, `net::hands` |
+| `MoveCamera` (136c720, 13724c0, 136fa40), `MapCamera` (124f3f0) | 4 s with the own body, then orbit or free flight; the flight over the map before a round | `online::view` |
+| `GameLoop` (e15aa0, e15680, e16180), `GameMode` (105cb90, 105c450, 105d330), `ServerHandle`, `GameServer` | The host: rounds, spawns, items, all modes | `net::host` |
+
+`source/net/packet.rs` lists all packets (0–36 from clients, 1–78 from the host) with their fields and says who sends them.
+
+### What a guest has to know
+
+- **Movement never goes through the host.** Whoever has no connection to a member does not see them. The first messages of a new connection are often lost on today's Steam, so the client asks for the map every 3 s (the original every 10 s), greets the host first and the others once it has answered.
+- Lobbies of the community's FloatingPlayerPatch have the setting `lammas123.FloatingPlayerPatch`: their host passes movement on as packets 22 and 23. The client then only talks to the host.
+- The host counts whoever lives when packet 9 arrives as a starter of the next round. Late comers watch until the lobby is back in the dorm. The map is played as long as the host says; only the host ends rounds and the win screen (11.0 s).
+- Kicks and bans come as packet 8, but whoever comes back after a ban hears nothing any more, and the original then stays on the loading screen. This client leaves after 15 unanswered questions in a row, or when Steam no longer lists it as a member.
+- **What a host punishes:** using or reporting damage with the Rifle (0) or the Double Barrel (3), damage sources below −2, and negative sources against somebody else lead to an automatic ban by the original (`ServerHandle.UseItem` bfb4e0, `PlayerDamage` bebb60). The client cannot send any of them (`FORBIDDEN_ITEMS`, tested). Hosts with CrabGameAntiCrasher also drop non-finite numbers, directions that are neither zero nor of length 1, and too frequent packets (positions 10/s, views 5/s, held item 5/s, drops 0.5 s apart, item uses at the weapon's own rate); the sending rules stay below all of these.
+- **Changed and unchanged installations.** The lobby setting `AllMaps` does not speak of maps: it is `False` when the host's game has no traces of mods, and the original then refuses clients that have some. This program is not the original, so it never pretends: it hosts with `AllMaps` = `True`, hides unchanged hosts in the list unless asked, and asks before it joins one. The hidden fields with which the original reports mod loaders are not imitated.
+
+### Evidence without a live lobby
+
+The protocol has not met an original game yet; that needs a private lobby with people who agree. Until then:
+
+- `tests/net.rs` compares bytes with packets worked out by hand from the original's writers. `tests/net_session.rs` checks the times and answers of one player. `tests/net_host.rs` plays every mode from the dorm to the winner with a host and seven players in one process and fails when anybody sends something a host complains about, or when two players disagree on scores, roles, clocks or who is alive.
+- `tests/online.rs` and `tests/online_modes.rs` run the game's schedules without a window: moving parts, stones, tiles, slabs, lava, the crab, snowballs, melee, pick up and drop.
+- `--lobby-preview` walks through the windows and one round of any mode with a made-up host and writes pictures; the pictures were compared with the recording of the dorm and with the original's layouts, not with recordings of the modes, because there are none.
+
+### Physics
+
+- **Layers.** Player (8) meets 6, 7, 8, 13, 14; Ground (6) meets 7, 8, 10, 16, 17; Object (7) meets 6, 7, 8, 10, 17; Item (10) meets 6, 7, 10; Projectile (17) meets 6, 7, 13; GroundOnly (16) meets 6; Default (0) only itself; Water (4) and Interact (9) nothing. Bullets see 6, 7 and 13, "ground" is 6, 7 and 8. Unity's rays ignore what they start inside of, sphere casts do not.
+- **Avian loses contacts when it recycles them.** With the default `recycle_distance`, 87 of 300 pushes against a player standing at a wall were swallowed; with 0 none of 300. `FpsControllerPlugin` therefore sets it to 0.
+- Moving platforms, hammers and doors are kinematic bodies that get the speed (goal − now) / 0.02 s in every step and jump when that is more than 1 m or 0.8 rad. Their goals come from the clock that the host sends every 5 s, so all players see the same.
+- Dropped items get the original's box, the material "Item" (friction 0.6, the larger one counts), Unity's largest spin (7 rad/s) and sleep threshold. Every computer rolls them alone, as in the original; only the start and the pick up go through the host.
+- **Weapons push nothing.** `BulletPrefab.SetBullet` (100d6f0) and the blade (141eb50) only push objects with a `PhysicsObject`, and no online map has one that a bullet can hit. Bodies and their parts do stop bullets.
+- **Ladders exist.** 31 maps have 358 of them, 39 in the dorm. The climber is compared with the origin of the object, which is mostly 3 m above the lower end, not with the middle of the box. The worst difference to the importer's places is 0.005 m.
+- Snow piles and four decorations of the dorm are on layers that no player meets; one can walk through them.
+- `Mathf.RoundToInt` rounds halves to the even number, and `System.Random` of the .NET Framework is rebuilt in `online/modes/blocks.rs`, because the falling blocks of all players come from one seed.
+- A light that Bevy moves in `PostUpdate` must not be despawned in the same schedule afterwards: `update_point_light_bounding_spheres` queues a plain insert for it and panics. Effects end in `Last`.
+
+### Colours
+
+- The original computes light and blends in gamma space, Bevy in linear light. Opaque surfaces only need the usual conversion; whatever lets light through needs more. Over a background `b` the original shows `a·c + (1 − a)·b`, and Bevy `light + (1 − strength)·b` with everything raised to 2.2. `map::paint::Cover::tint` takes `light = (a·c)^2.2` and the strength that is exact over black and over white, averaged over the three channels. In between it is up to 0.1 darker (light layers over middle grey). Windows (`kit::glass`), texts (`writing.wesl`) and walls of light (`shield.wesl`) use the same rule.
+- Black pictures over the screen keep `(1 − a)^2.2` of the light. Three ordinary layers with 1, 1 and 0.2 of the darkness give `(1 − a)²·(1 − 0.2a)`, within 0.01 of it (`kit::spawn_shade`: loading, pause, win screen).
+- A ratio of brightness is raised to 2.2 as well: Lights Out lowers the ambient light from 0.7735849 to 0.09, which leaves 0.0088 of the light. Black squared exponential fog needs √2.2 times Unity's density for the same picture.
+- With Bevy's default exposure a white surface is exactly 1.0 under a sun of 3135.6 lx, and under an ambient light of 998 nits (both measured by rendering).
+- Blend rules, read in the disassembled shaders: "Sprites/Default" and "TextMeshPro/Sprite" are ordinary; "Legacy Shaders/Particles/Alpha Blended Premultiply" (`Default-Line`) shows `c·a + b·(1 − a²)`; "Mobile/Particles/Additive" adds `c·a` and ignores the material's colour. "Standard" ignores vertex colours, so lit particles have the material's colour, whatever their start colour says.
+- Once ambient occlusion is on, Bevy 0.20.1 lights every surface with the normals of the prepass, also the translucent ones, which are not in that prepass. Glass was lit like the wall behind it, and in front of the sky like nothing. `map::glass::GlassMaterial` keeps its own normals; the item in the hand does the same.
+- **Reliefs of the maps.** Unity packs normal maps as DXT5nm: the red is 1, the lean to the right is in the alpha, the lean upwards in the green. The maps took the red for the lean, so all 805 surfaces with a relief, in every one of the 67 maps, leaned far to one side: floors in the sun looked as if in the shade and took no shadows. `map::paint::unpack_relief` does what `UnpackScaleNormal` does, with the material's `_BumpScale` (0.2 to 3). Mean colours of `--map-preview` before and after: sand of level3 (87, 72, 53) and (194, 163, 118), wood of level38 (60, 39, 24) and (135, 88, 49), bricks of level48 (105, 92, 78) and (163, 140, 110). There is no recording of these maps to compare with; the dorm and the menu already unpacked theirs.
+- The textures of the maps have smaller copies now, as in the original, so far floors do not flicker. `QualitySettings` of the build starts with the level "Very Low", where anisotropic filters are off; that nothing chooses another level is inferred, because no readable class calls `SetQualityLevel`.
+
+### Map data (`scene.json` format 8)
+
+- Every batch, collider and sign of something that moves, breaks or belongs to one mode names its `part`. Colliders also name the material they are drawn with (`look`), because the pieces of a hit wall are made of it. Of the 2573 solid colliders 36 have none.
+- Signs (`importers/map_signs.py`): 69 round clocks, 69 freeze clocks, 68 hat boards, 15 hill boards, the three texts and the coloured panel of Bustling Buttons and the countdown of the dorm. The coloured panel covers the texts in the original too, the round clock of the dorm hangs inside the large screen, and that of the tile map level41 behind the wall of clouds.
+- Kinds of parts by level: statue 3, 4, 46; stones 5, 6, 15, 16, 17, 35, 45, 49; platforms 10, 51, 52, 54; falling blocks 19, 31, 32; slab 38, 39, 40; stage 43; boulders and rising lava 47; pulsing lava 62; crab 64, 65, 66; walls of light 43, 50, 59, 60, 61, 63; a shaking camera on the train 25. The shadow of the slab grows only below the slab.
+- 23 levels have snow piles (6 to 41 each). Other shared objects are the ready button of the dorm, the stones, and leftovers in 23, 46 and 53.
+- "Stylized/Water" (water, lava, milk) stays one colour with some glow. "AdultLink/HoloShield" (the walls of light and the crab's ring) is repeated: with `f = (1 − N·V)²` as the opacity its colour is `main · brightness(pattern at 0.1·uv + t·(0.1, −0.1)) + edge · f`; the four materials of the game differ only in the two colours, which reach 7.1 times white.
+- `level55`, the win screen, is imported like a map but is not in the catalog.
+
+### Figures
+
+- A humanoid pose of Unity says where the centre of the body is. That centre is `Σ mass(b)·centre(b)` over the 20 body bones, where the centre of a bone is the mean of certain joints (`MIDDLES` in `figures/human.rs`). With it the avatar's own rest pose comes out with an error of 5e-7. How a twist is shared between a bone and its child follows public descriptions of Unity.
+- `OnlinePlayer` (sharedassets2 go332) uses the controller "PlayerModel": walk and run blend by speed (13 m/s is full, followed with 5/s), crouch, slide from 10 m/s, jump and fall; the arms reach for the grips of the held item with two bones, and swing with the clip "Melee0". `PlayerEyes` (174a0b0, 174ad00, 174a130) looks at the nearest head within 30 m and 70 degrees, chosen every second.
+- Names hang 0.027 m above the head, 0.408 m high, and are cut with an ellipsis at 3.97 m.
+- Hair is dark (0.1533, 0.1063, 0.0861) until the packet with somebody's inventory is known and (0.4151, 0.2350, 0.1351) afterwards and on ragdolls, because the original only then dresses them. The cosmetics themselves are not drawn.
+- Teams wear the clothes of `TileManager.TeamToClothes` and `DodgeballSpawnManager.TeamToClothes`.
+- Outlines (`DetectItems.Outline` bddf00, "Custom/Outline Mask" and "Outline Fill") are as wide as 7 thousandths of the distance, so they look the same from everywhere: things that can be used are outlined through walls, tagged players and the crown only where they are seen. The original marks the inside in a stencil buffer, here the picture's alpha does it.
+
+### The item in the hand
+
+- `Gun` keeps it at (0.79, −0.79, 1.52) + (−0.45, 0.25, −0.54) below the camera. `SpeedBob` (11441f0) shakes it by (0.12, 0.08, 0.1) m from 4 m/s on, `1146ad0` lets it lag 0.01 m for every m/s (at most 0.6 m), the mouse drags it by 0.012 m a unit, and `Rotation` (1145520) turns it by (80, −40, 1.5) degrees for each metre. Everything follows with 10, 15 or 20 per second.
+- Its own camera sees 60 degrees. `hand.wesl` moves the vertices as if the main camera did, and into the nearest tenth of the depth range.
+- **Check against the recording** (2026.12.20, a snowball is taken at 14.4167 s): the upper edge of the ball in pixels of 1440, one value for each 1/60 s.
+
+| | | | | | | | | | | | | | | | | |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Recording | 1131 | 1235 | 1269 | 1248 | 1211 | 1144 | 1101 | 1072 | 1040 | 1027 | 1003 | 989 | 979 | 960 | 952 | 941 |
+| Rust | 1148 | 1262 | 1288 | 1265 | 1219 | 1166 | 1115 | 1069 | 1031 | 1000 | 975 | 956 | 941 | 930 | 921 | 914 |
+
+  The player moved the mouse meanwhile, which this comparison leaves out.
+- Recoil: `ItemData.recoil` (Rifle 10, Pistol 6, Revolver 40, Double Barrel 35) turns the view and really moves the aim; it rises with 40/s and comes back with 4/s. `viewModelRecoil` (1, 1), (1, 2), (1.5, 3), (1.5, 2) throws the gun back by 0.5 m and up by 20 degrees for each unit.
+- A shot starts at the tip that is drawn in the hand (`Muzzle`). The tips of all guns are turned by 180 degrees in the prefabs. All guns use `BulletPrefab` (go268), only the Revolver the one with paint (go269); they fly 500 m/s, and 200 m/s when a shot has several.
+
+### Particles and marks
+
+`importers/unity_particles.py` exports every value of the 31 effects that online play shows, and `source/effect/particles` runs them. Rules that are easy to get wrong:
+
+- `moveWithTransform` 0 means that particles live in the space of their object, 1 in the world. Scaling mode "Local" only counts the object's own scale. Steps are at most 0.03 s (TimeManager), whatever the simulation speed.
+- What a speed has above its limit shrinks by `(1 − dampen)^(60·dt)`. After a hit `v' = (v − n(v·n)(1 + bounce))·(1 − dampen)`. A point of a trail lives for its share of the life of its particle. Billboards never fill more than half of the picture's height.
+- `BulletPrefab` lets the tracer and the smoke line run from the tip to the hit; `ItemMelee` (141eb50), not its copies 1420ac0 and 141c890, puts the marks. `Decals` (117ce40, 1174440) keeps 50 marks for each map; a cut and a bullet hole are 0.2 m wide, paint 0.6 m.
+- `GlassBreak.BreakGlass` (1087450), `LavaPiece.Break` and `FinalBreak` (17b7b80, 17ba580) choose the pieces by the map: glass in 5 and 45, ice in 6, 35 and 52, rock in 15, 16, 17, 49, 51 and 54, sand in 10.
+- Never shown in the original, so left out: `ObjectHitFx` (go225), the swing trails of Katana and Bomb, and the projected circle below the crab's marks, whose projector ignores the ground.
+- A material that is drawn for the first time is missing for some frames, because its pipeline is still being built. The particles' materials, a figure, the outlines, a text and the own hand hang 1000 m behind every new camera for two seconds.
+
+### Texts
+
+- TextMeshPro's pictures hold the distance to the edge of 95 letters; everything else comes from Liberation Sans, which is drawn into such a picture by the importer. The distance grows by about 1/12 for every point of the font, and the shader blurs the edge over √2 pixels. Texts of the world are drawn with exactly that on the graphics card (`ui/writing.rs`), those of the windows on the processor (`ui/caption.rs`). A bold text without a bold font moves the edge from 0.5 to 0.416 and adds 0.07 em between letters.
+- Children and pictures of interface nodes must exist before `UiSystems::Prepare` and before the asset events of the same frame, otherwise they are missing for one frame: every changing number blinked.
+
+### Sounds and music
+
+- `source/lobby/effects/sounds.rs` lists every sound of a round with its loudness, pitch and range from the audio sources in the prefabs. Logarithmic sources fall with `near / distance` up to `far`; others follow their own curve. Doppler uses 343 m/s.
+- `FallDamage` (0.65, pitch 0.9 to 1.1) is played by `PlayerStatus.DamagePlayer` (103b3b0) for all damage with the source −2, so also for lava, blocks and the train, and not when somebody lands.
+- `MusicController` (13a9aa0, 13aabb0): the loudness is the setting squared, songs fade. The song belongs to the mode; Bomb Tag speeds it up towards the end, Lights Out changes to "Scary" with the light. Alerts come before the music starts, and the music stops at once when a round ends.
+- `RedLightStatue` (1450bd0, 1450ae0, 1450b90): the alarm sounds only at the host.
+- Steps of others (`FootstepOnTouch` 1703c70): a ball of 0.166 m on each toe; every collider that it newly touches is one step, with smoke, and heard up to 20 m (10 m from 20 living players on). No map has an object with the tag "Grass", so the grass steps are never heard.
+
+### Damage and deaths
+
+- Numbers (`CombatUtility.DamageNumbers` 11be1f0, prefab go237) rise 1.5 m, 0.4 m towards the shooter and up to 0.5 m aside, following with 12/s, and fade from 0.5 s to 1.25 s. A snowball's number goes straight up.
+- `GameManager.PlayerDied` (e28c10): the killer 1 means "burst", in every mode; any other killer leaves a body that falls, except in Practice, where nothing is left. The body flies away from the attacker with 12 m/s (`MakeRagdoll.CreateRagdoll` 1073fa0, 1074d00).
+- **Bursting** (go345): ten parts of 10 kg get 650 Ns outwards, that is 65 m/s, and stay until the scene ends.
+- **Falling** (go224): 23 balls of 1 kg and 0.17 m, joined by character joints. The joints' limits (twist −20 to 70 degrees, swing 40) are Unity's defaults and were not measured; that the 70 degrees bend forwards is inferred. The ball of the neck is 0.133 m here, because the full one overlaps the shoulders at rest.
+- Bodies held by Avian's joints keep trembling with up to 0.15 m/s and 3 rad/s and would never sleep. Their sleeping thresholds therefore start at Unity's 0.1 m/s and grow by 0.05 m/s and 1 rad/s each second. Of 24 falls from 1.9 to 6.7 m, 20 came to rest with fixed thresholds and all 24 with growing ones, after 4 s on average and 6 s at most.
+- The ground of the Toxic Train (`ScrollingGroundCollider` 14ccb00) pushes bodies back with 1000 N in every step and removes them after 4 s.
+- The joints need Avian's feature `xpbd_joints`, which is why it was switched on.
+
+### The crab
+
+- It appears 2.5 s after the start and attacks 5 s later. Damage per snowball is c / (living players), with c = 5, 6, 7, 8 and 5 for 1, 2 to 4, 5 to 10, 11 to 20 and more players; the difficulty rises at 75, 50 and 25 health.
+- Fire balls fall with 90 m/s along a ray of 5000 m; the mark on the ground closes in the time that this takes. At the outer rim of a blast the push is slightly negative, so it pulls.
+- The clips "CrabDeath" and "Dead" switch the push of the hips off. Places of its attacks, seen from its middle: slam (0, −5.074, −26.523) at 1.9833 s, spikes (0.005, −4.708, −21.87) at 0.7333 s and (0.005, −8.044, −21.482) at 0.8333 s. An ignored test compares them with the clips.
+- Quirks that are kept: its legs walk all the time while it has a target, because the original asks for a timer by a name that the obfuscator has changed; its health bar never goes away.
+
+### Win screen (`level55`)
+
+- `WinManager.Start` (14251e0) and `CameraController` (1402cf0, 14063c0): four cameras, the first three for 1.0 s each. 0.2 s after every cut a lamp goes on with the sound "Lights" at pitch 1.0, 0.96 and 0.99 (`EnableAudio` 124f630). With the last one come music, cheering, the dance "Shuffling" and the money. The host ends it 11.0 s after its own start; the clip's hanging arms at about 6.5 s belong to the dance.
+- Depth of field: Bevy blurs with `f² / (sensor · aperture)`, which reproduces Unity's 12.8 m, 0.5, 46 mm of the menu.
+- Unity's soft spot (unity default resources 10001) keeps full light up to 0.6 of the tangent of the half angle and is dark at 1.05. Bevy's falloff between 0.69 and 0.93 of the tangent is nearest, with a mean error of 0.009 of the written brightness.
+
+### Host
+
+- All 17 modes of the lobby settings, the dorm and Practice are run by `net::host`, with the rules, spawns and choices of `GameServer` and `GameLoop`: 20 s countdown (3 s when all are ready) from 60 % and at least two ready players, 11 s freeze, 7 s after a round, 10 s for loading, prize 1,000,000 for each living player.
+- Changed on purpose: questions of players who are in a map before the host are kept, not lost; whoever is let in by the time limit counts as loaded; packets that would break clients in their loading screen are left out; Bustling Buttons skips players who are dead or gone; a round whose last bomber left ends 5 s after the fuse. Money does not exist.
+- Kept although odd: a seeker who catches the last other player is eliminated with them; the sides of Dodgeball are drawn once.
+
+### Known differences
+
+- **Not there:** voice chat, cosmetics, the players' Steam pictures, "Inventory" in the pause menu, Steam's overlay window for invitations (friends are invited from a list instead), sounds that belong to maps (wind, sea, radios, the hum of walls of light), distance fog (34 of the 67 maps have it), reflections of the surroundings, the reverberation of the win screen's lamps.
+- **Rolls differently everywhere, as in the original:** dropped items, bodies, boulders between two packets.
+- **Decided by geometry instead of by the solver:** being caught by the slab (more than 0.05 m inside a solid cell), the ring of the crab (a solid ring against a cylinder), what the eyes point at (ready button and snow piles are balls for the search).
+- **Left out:** the push of the 90 m/s ball itself, the start turn of a dropped Double Barrel, shadows of the muzzle's light, rounded corners of trails, collisions of particles with anything but the map.
+- **Follows public descriptions instead of the engine's code:** the field of the particles' noise, gravity of scaled particle systems, independent random numbers for each axis, and how a placed sound is spread over two speakers.
+- Shadow strengths between 0 and 1 (level3, level46) are full shadows. Doors of level9 and level22 and two balls of level48 do not move. Hurtboxes stand still while the figure moves.
+- The loading film is a turning ring, message boxes grow with their text, long names end in an ellipsis, and texts scale with the height of the window only.
+- The hosting window starts with "Lobby code only" instead of "Public".
+- A client that is still loading when the host lets it in waits 2 s instead of asking at once, asks for the platforms of The Floor Is Lava again every 5 s until they come, and does not send chat lines that nobody could see.
+- The original's player collides as Unity's **cylinder** mesh (10206) and not as the capsule (10208) that the controller uses. The controller was left alone; this is a movement question of its own.
+
+### Suggested next steps
+
+1. A private lobby with an original client: movement seen from both sides, one full round, then a capture as reference for the modes.
+2. Distance fog of the 34 maps: the values are in `scene.json` already.
+3. The setting "Texture Resolution": the original drops the largest `3 - setting` copies of every texture (`UpdateTextureQuality` 1053630), which `lod_min_clamp` can do now that the maps have smaller copies.
+4. The cylinder of the player's body, measured with `tests/sim.rs`.
+5. Sounds of the maps.
