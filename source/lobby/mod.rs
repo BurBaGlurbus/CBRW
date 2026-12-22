@@ -21,7 +21,11 @@ mod service;
 mod signs;
 mod winner;
 
-use crate::{AppMode, settings::ui::SettingsUiState};
+use crate::{
+    AppMode,
+    map::explorer::{MapPickerState, PauseMenuState, close_map_picker},
+    settings::ui::{SettingsUiState, close_settings},
+};
 use bevy::{
     input::InputSystems,
     picking::PickingSystems,
@@ -37,6 +41,7 @@ use fps_controller::{
     online::{Online, OnlineSystems},
 };
 use kit::NeedsPointer;
+use pause::Pause;
 
 /// The window that is open over the main menu.
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -97,8 +102,36 @@ fn hold_pointer(
     }
 }
 
+/// Every scene of the original has windows of its own, which are closed at the start. An
+/// invitation can be accepted while any of them is open, and a lobby can end meanwhile.
+fn close_windows(
+    mut panel: ResMut<NextState<Panel>>,
+    mut pause: ResMut<Pause>,
+    mut settings: ResMut<SettingsUiState>,
+    (mut maps, mut explorer): (ResMut<MapPickerState>, ResMut<PauseMenuState>),
+) {
+    panel.set_if_different(Panel::Closed);
+    pause.set_if_neq(Pause::Closed);
+    if settings.open {
+        close_settings(&mut settings);
+    }
+    if maps.open {
+        close_map_picker(&mut maps);
+    }
+    if explorer.open {
+        (explorer.open, explorer.dirty) = (false, true);
+    }
+}
+
+fn keep_windows_in_their_scenes(app: &mut App) {
+    for scene in [AppMode::Menu, AppMode::Dorm, AppMode::Map] {
+        app.add_systems(OnExit(scene), close_windows);
+    }
+}
+
 pub fn install(app: &mut App) {
     app.init_state::<Panel>();
+    keep_windows_in_their_scenes(app);
     kit::install(app);
     art::install(app);
     field::install(app);
@@ -157,4 +190,49 @@ fn name_of(round: &Round, link: &dyn Link, player: PlayerId, hides_names: bool) 
 /// The program shows everything by itself and takes pictures of it.
 pub fn is_automatic() -> bool {
     std::env::args_os().any(|arg| arg == "--lobby-preview")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::state::app::StatesPlugin;
+
+    #[test]
+    fn no_window_outlives_its_scene() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<AppMode>()
+            .init_state::<Panel>()
+            .init_resource::<Pause>()
+            .init_resource::<SettingsUiState>()
+            .init_resource::<MapPickerState>()
+            .init_resource::<PauseMenuState>();
+        keep_windows_in_their_scenes(&mut app);
+        let enter = |app: &mut App, scene| {
+            let mut next = app.world_mut().resource_mut::<NextState<AppMode>>();
+            next.set(scene);
+            app.update();
+            app.update();
+        };
+        // The lobby has ended before the scene does, so nobody is online any more.
+        for scene in [AppMode::Menu, AppMode::Dorm, AppMode::Map] {
+            enter(&mut app, scene);
+            let world = app.world_mut();
+            world.resource_mut::<NextState<Panel>>().set(Panel::Browser);
+            *world.resource_mut::<Pause>() = Pause::Menu;
+            world.resource_mut::<SettingsUiState>().open = true;
+            world.resource_mut::<MapPickerState>().open = true;
+            world.resource_mut::<PauseMenuState>().open = true;
+            app.update();
+            assert_eq!(app.world().resource::<State<Panel>>(), &Panel::Browser);
+
+            enter(&mut app, AppMode::Loading);
+            let world = app.world();
+            assert_eq!(world.resource::<State<Panel>>(), &Panel::Closed);
+            assert_eq!(*world.resource::<Pause>(), Pause::Closed);
+            assert!(!world.resource::<SettingsUiState>().open);
+            assert!(!world.resource::<MapPickerState>().open);
+            assert!(!world.resource::<PauseMenuState>().open);
+        }
+    }
 }

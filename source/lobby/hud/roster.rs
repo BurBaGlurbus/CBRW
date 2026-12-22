@@ -2,6 +2,7 @@
 
 use super::Every;
 use crate::{
+    AppMode,
     lobby::{
         WindowInput,
         art::Picture,
@@ -27,7 +28,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use fps_controller::{
-    net::{packet::PlayerId, round::Round, transport::Link},
+    net::{packet::PlayerId, round::Round},
     online::Online,
     settings::GameSettings,
 };
@@ -83,8 +84,10 @@ struct Row {
 
 /// Players with a body come first, then the other members of the lobby
 /// (`PlayerList.UpdateList` `0x14501D0`).
-fn rows(round: &Round, link: &dyn Link, hides_names: bool) -> Vec<Row> {
-    let members = link.members();
+fn rows(online: &Online, round: &Round, hides_names: bool) -> Vec<Row> {
+    let link = online.link();
+    let mut members = link.members();
+    members.retain(|id| online.lists(*id));
     let players = round.players().filter(|(id, _)| members.contains(id));
     let mut rows: Vec<Row> = players
         .map(|(id, player)| {
@@ -115,8 +118,8 @@ fn rows(round: &Round, link: &dyn Link, hides_names: bool) -> Vec<Row> {
 
 fn open_or_close(
     mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
+    mode: Res<State<AppMode>>,
+    (keys, mouse): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     (settings, windows): (Res<GameSettings>, Res<SettingsUiState>),
     (pause, typing): (Res<Pause>, Res<Typing>),
     online: Res<Online>,
@@ -128,7 +131,7 @@ fn open_or_close(
         && typing.0.is_none()
         && online.round().is_some();
     if is_wanted && rosters.is_empty() {
-        spawn(&mut commands);
+        spawn(&mut commands, *mode.get());
     } else if !is_wanted {
         for roster in &rosters {
             commands.entity(roster).despawn();
@@ -136,7 +139,7 @@ fn open_or_close(
     }
 }
 
-fn spawn(commands: &mut Commands) {
+fn spawn(commands: &mut Commands, scene: AppMode) {
     let window = Node {
         position_type: PositionType::Relative,
         padding: UiRect::all(unit(GAP)),
@@ -147,7 +150,7 @@ fn spawn(commands: &mut Commands) {
         counts: Every::at_once(COUNT),
     };
     commands
-        .spawn((roster, screen(LAYER)))
+        .spawn((roster, DespawnOnExit(scene), screen(LAYER)))
         .with_children(|screen| {
             let mut window = screen.spawn((window, BackgroundColor(WINDOW)));
             window.with_children(spawn_content);
@@ -250,13 +253,12 @@ fn show(
     mut counts: Query<&mut Caption, With<Count>>,
 ) {
     let Some(round) = online.round() else { return };
-    let link = online.link();
     for mut roster in &mut rosters {
         // The list itself comes a frame after its window.
         if let Ok(list) = lists.single()
             && roster.lists.is_due(time.delta_secs())
         {
-            let rows = rows(round, link, settings.streamer_mode);
+            let rows = rows(&online, round, settings.streamer_mode);
             commands
                 .entity(list)
                 .despawn_related::<Children>()
@@ -269,7 +271,7 @@ fn show(
         }
         if roster.counts.is_due(time.delta_secs()) {
             let limit = round.rules().max_players;
-            let text = format!("({} / {limit})", link.members().len());
+            let text = format!("({} / {limit})", online.link().members().len());
             for mut count in &mut counts {
                 Caption::set(&mut count, &text, Color::WHITE);
             }

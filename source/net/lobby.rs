@@ -133,12 +133,16 @@ impl LobbyInfo {
     /// accepted because Steam may deliver the settings later than the lobby.
     pub fn refusal(&self) -> Option<Refusal> {
         if !self.version.is_empty() && self.version != GAME_VERSION {
-            let shown = plain_text(&self.version);
-            return Some(Refusal::WrongVersion {
-                host: shown.chars().take(LONGEST_VERSION).collect(),
-            });
+            let host = self.shown_version();
+            return Some(Refusal::WrongVersion { host });
         }
         (self.host == HostKind::Unmodified).then_some(Refusal::UnmodifiedHost)
+    }
+
+    /// The version as it may be written on the screen.
+    pub fn shown_version(&self) -> String {
+        let version = plain_text(&self.version);
+        version.chars().take(LONGEST_VERSION).collect()
     }
 }
 

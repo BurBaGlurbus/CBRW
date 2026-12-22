@@ -405,6 +405,7 @@ pub fn ask_about_host(lobby: u64) -> Prompt {
 /// The lobby says what comes next.
 fn follow(
     mut commands: Commands,
+    mode: Res<State<AppMode>>,
     mut news: MessageReader<OnlineNews>,
     service: Res<Service>,
     mut journey: ResMut<Journey>,
@@ -438,6 +439,8 @@ fn follow(
                     AppMode::Map
                 });
             }
+            // Every win screen has one winner.
+            News::Round(Effect::Winner { .. }) if *mode.get() == AppMode::WinScreen => {}
             News::Round(Effect::Winner { .. }) => {
                 // It can also come while a map is loaded.
                 journey.turn_to(None);
@@ -562,9 +565,10 @@ pub fn install(app: &mut App) {
         .add_systems(
             Update,
             (
+                // What the player wants counts more than what the lobby has said before.
+                follow,
                 set_out,
                 arrive,
-                follow,
                 unload,
                 change_scene.run_if(resource_exists::<FadeState>),
                 follow_the_rules,

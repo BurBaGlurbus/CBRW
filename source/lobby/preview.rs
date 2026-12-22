@@ -127,8 +127,9 @@ const ARRIVAL: &[Step] = &[
     Do(|world| world.resource_mut::<Hosting>().show_practice()),
     Wait(0.5),
     Picture("hosting-practice"),
+    Do(|world| open(world, Panel::Browser)),
+    Wait(0.5),
     Do(|world| {
-        open(world, Panel::Closed);
         world.write_message(Travel::Join {
             lobby: demo::LOBBY,
             agreed: false,

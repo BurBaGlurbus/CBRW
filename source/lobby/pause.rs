@@ -14,7 +14,6 @@ use super::{
     service::Service,
 };
 use crate::{
-    AppMode,
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     ui::{
         caption::{Caption, Face, Side},
@@ -387,14 +386,6 @@ fn spawn_maps(root: &mut ChildSpawnerCommands, here: i32) {
         });
 }
 
-/// Every scene of the original has its own menu, which is closed at the start.
-fn close(mut pause: ResMut<Pause>, mut settings: ResMut<SettingsUiState>) {
-    pause.set_if_neq(Pause::Closed);
-    if settings.open {
-        close_settings(&mut settings);
-    }
-}
-
 /// A watcher's camera waits behind the menu.
 fn hold_camera(pause: Res<Pause>, mut paused: ResMut<Paused>) {
     paused.set_if_neq(Paused(*pause != Pause::Closed));
@@ -412,7 +403,4 @@ pub fn install(app: &mut App) {
             Update,
             (show, hold_camera).run_if(resource_changed::<Pause>),
         );
-    for scene in [AppMode::Dorm, AppMode::Map] {
-        app.add_systems(OnExit(scene), close.run_if(is_online));
-    }
 }

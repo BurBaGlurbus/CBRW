@@ -358,14 +358,12 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, lobby: &LobbyInfo) {
             children![Caption::new(state, 26.0, color).fitting(100.0, 14.0)],
         ));
         spawn_tag(row, lobby);
+        let version = lobby.shown_version();
         let (version, color) = if right_version {
-            (lobby.version.clone(), VERSION)
+            (version, VERSION)
         } else {
             let text = "(Wrong version, try updating your game)";
-            (
-                format!("{} {text}", lobby.version),
-                Color::srgb(1.0, 0.0, 0.0),
-            )
+            (format!("{version} {text}"), Color::srgb(1.0, 0.0, 0.0))
         };
         let version = Caption::new(version, 21.0, color).face(Face::Italic);
         row.spawn((

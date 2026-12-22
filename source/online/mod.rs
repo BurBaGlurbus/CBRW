@@ -381,6 +381,13 @@ impl Online {
         self.host.is_some()
     }
 
+    /// Whether somebody in Steam's lobby belongs on the list of players. Only the host knows
+    /// who has just come or has been sent away.
+    pub fn lists(&self, member: PlayerId) -> bool {
+        let host = self.host.as_ref();
+        host.is_none_or(|host| host.has_begun_to_load(member))
+    }
+
     /// This player does something that others may have to hear.
     pub fn act<T>(&mut self, action: impl FnOnce(&mut Client, &mut dyn Link) -> T) -> T {
         action(&mut self.client, &mut *self.link)

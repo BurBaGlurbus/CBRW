@@ -449,7 +449,9 @@ fn a_late_player_watches_until_the_lobby_is_back() {
     game.play();
     let late = game.join(9);
     late.load_time = 0.2;
+    assert!(!game.host.has_begun_to_load(9), "nobody knows the map yet");
     game.run(5.0);
+    assert!(game.host.has_begun_to_load(9));
     let late = game.seat(9);
     assert!(late.took_place(|news| *news == News::Round(Effect::Watching)));
     assert!(!late.round().is_alive());
@@ -599,6 +601,7 @@ fn a_kicked_player_can_come_back_but_a_banned_one_cannot() {
     let banned = told(LeaveReason::Banned);
     assert!(game.seat(4).took_place(|news| *news == banned));
     for id in [3, 4] {
+        assert!(!game.host.has_begun_to_load(id), "off the list at once");
         game.seats.retain(|seat| seat.id != id);
         game.lobby.leave(id);
     }

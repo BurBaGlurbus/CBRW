@@ -338,6 +338,13 @@ impl Host {
         std::mem::take(&mut self.dismissed)
     }
 
+    /// Whether somebody belongs to the lobby and loads or shows the current map.
+    pub fn has_begun_to_load(&self, player: PlayerId) -> bool {
+        self.members
+            .get(player)
+            .is_some_and(|member| member.loading)
+    }
+
     /// Whether the lobby plays rounds, so that newcomers can only watch.
     pub fn playing(&self) -> bool {
         self.started
@@ -590,7 +597,7 @@ impl Host {
                 | ClientPacket::GameModeLoaded
         );
         // Otherwise it still belongs to the round before.
-        let has_this_map = self.members.get(from).is_some_and(|member| member.loading);
+        let has_this_map = self.has_begun_to_load(from);
         let mut kept = self.early.iter();
         let is_new = !kept.any(|(who, old)| *who == from && old.id() == packet.id());
         if waits && has_this_map && is_new {

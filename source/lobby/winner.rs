@@ -241,25 +241,31 @@ fn hear(
     mut commands: Commands,
     mode: Res<State<AppMode>>,
     online: Res<Online>,
+    ceremony: Option<ResMut<Ceremony>>,
     mut news: MessageReader<OnlineNews>,
 ) {
-    for OnlineNews(item) in news.read() {
-        let News::Round(Effect::Winner { winner, prize }) = item else {
-            continue;
-        };
-        if *mode.get() == AppMode::WinScreen {
-            continue;
-        }
-        let player = online.round().and_then(|round| round.player(*winner));
-        commands.insert_resource(Ceremony {
-            name: online.link().name(*winner),
-            prize: *prize,
-            is_dressed: *winner == online.me() || player.is_some_and(|player| player.is_dressed),
-            loader: Some(thread::spawn(|| scene::load(PLAYGROUND, |_| ()))),
-            progress: None,
-            lamp: Vec::new(),
-        });
+    let winners = news.read().filter_map(|OnlineNews(item)| match item {
+        News::Round(Effect::Winner { winner, prize }) => Some((*winner, *prize)),
+        _ => None,
+    });
+    let Some((winner, prize)) = winners.last() else {
+        return;
+    };
+    if *mode.get() == AppMode::WinScreen {
+        return;
     }
+    // A loader cannot be stopped, and a changed host may name winners all the time.
+    let loader = ceremony.and_then(|mut ceremony| ceremony.loader.take());
+    let loader = loader.unwrap_or_else(|| thread::spawn(|| scene::load(PLAYGROUND, |_| ())));
+    let player = online.round().and_then(|round| round.player(winner));
+    commands.insert_resource(Ceremony {
+        name: online.link().name(winner),
+        prize,
+        is_dressed: winner == online.me() || player.is_some_and(|player| player.is_dressed),
+        loader: Some(loader),
+        progress: None,
+        lamp: Vec::new(),
+    });
 }
 
 fn spawn_eye(mut commands: Commands) {
