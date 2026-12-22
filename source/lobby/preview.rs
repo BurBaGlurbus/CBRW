@@ -1,8 +1,8 @@
 //! A tour through online play that nobody has to steer (`--lobby-preview`). It visits the
 //! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`. In a round of
 //! Crab Fight (`--demo-mode 18`) it shows every attack of the crab. Instead of a round it
-//! shows all particle effects with `--demo-effects`, and what weapons do with
-//! `--demo-weapons`.
+//! shows all particle effects with `--demo-effects`, what weapons do with `--demo-weapons`,
+//! and how players die with `--demo-deaths`.
 
 use super::{
     Panel,
@@ -17,7 +17,9 @@ use super::{
     pause::Pause,
 };
 use crate::{AppMode, effect::particles, sound::placed::Spot};
-use avian3d::prelude::{LinearVelocity, Position, SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{
+    LinearVelocity, Position, SpatialQuery, SpatialQueryFilter, XpbdVelocityProjection,
+};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
@@ -28,6 +30,7 @@ use fps_controller::{
         convert::{look_along, vector},
         items::{BOMB, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
         packet::{HostPacket, ModeState, PlayerId},
+        round::NO_KILLER,
         tables::ModeKind,
     },
     online::{
@@ -60,6 +63,8 @@ enum Step {
     Until(&'static str, fn(&World) -> bool),
     /// Looks at the nearest guest for so many seconds.
     Watch(f32),
+    /// Looks at the body that has fallen over for so many seconds.
+    Follow(f32),
     Picture(&'static str),
     /// Stays in the air from now on and looks at the second point. Both are seen from the
     /// place of the crab, or from the start of the map if there is none.
@@ -79,7 +84,9 @@ enum Step {
     Show(Fx, Option<Vec3>, f32, f32),
 }
 
-use Step::{Clip, Do, FaceWall, LookBeside, Picture, Rest, Show, Sit, Stand, Until, Wait, Watch};
+use Step::{
+    Clip, Do, FaceWall, Follow, LookBeside, Picture, Rest, Show, Sit, Stand, Until, Wait, Watch,
+};
 
 /// The first three of a [`Show`].
 type Exhibit = (Fx, Option<Vec3>, f32);
@@ -354,6 +361,40 @@ const ARMOURY: &[Step] = &[
 ];
 
 /// What the guests of the demo hold in the [`ARMOURY`].
+/// A guest falls over, another one bursts, and then the player dies.
+const DEATHS: &[Step] = &[
+    Do(|_| demo::order([])),
+    Do(|world| visit_guest(world, 0)),
+    Watch(1.0),
+    Do(|world| slow_down(world, true)),
+    Do(|world| kill(world, GUESTS_WEAPONS[0].0, GUESTS_WEAPONS[1].0)),
+    Wait(0.5),
+    Picture("death-hit"),
+    Do(|world| slow_down(world, false)),
+    Follow(0.4),
+    Picture("death-falls"),
+    Follow(5.0),
+    Picture("death-lies"),
+    Do(|world| visit_guest(world, 1)),
+    Watch(1.0),
+    Do(|world| slow_down(world, true)),
+    Do(|world| kill(world, GUESTS_WEAPONS[1].0, NO_KILLER)),
+    Wait(0.3),
+    Picture("death-bursts"),
+    Wait(0.7),
+    Picture("death-parts"),
+    Do(|world| slow_down(world, false)),
+    Wait(2.5),
+    Picture("death-remains"),
+    Do(|world| visit_guest(world, 2)),
+    Watch(1.0),
+    Do(|world| kill(world, demo::ME, GUESTS_WEAPONS[2].0)),
+    Wait(0.4),
+    Picture("death-own"),
+    Wait(2.0),
+    Picture("death-own-later"),
+];
+
 const GUESTS_WEAPONS: [(PlayerId, i32); 4] = [(3, PISTOL), (4, REVOLVER), (5, BOMB), (6, KATANA)];
 
 fn show_weapon((player, item): (PlayerId, i32)) -> HostPacket {
@@ -365,6 +406,7 @@ fn steps() -> Vec<Step> {
     let round = match demo::option("--demo-mode") {
         _ if is_given("--demo-effects") => GALLERY,
         _ if is_given("--demo-weapons") => ARMOURY,
+        _ if is_given("--demo-deaths") => DEATHS,
         mode if mode.is_some() && mode == ModeKind::CrabFight.number() => CRAB,
         _ => ROUND,
     };
@@ -538,6 +580,22 @@ fn guests_shoot(world: &mut World, times: i32) {
     }
 }
 
+/// Lets the host say that somebody has died from a blow. A guest falls away from this player.
+fn kill(world: &mut World, player: PlayerId, killer: PlayerId) {
+    let online = world.resource::<Online>();
+    let place = |id| online.body_of(id).map(|body| body.translation);
+    let other = if player == demo::ME { killer } else { demo::ME };
+    let way = place(player)
+        .zip(place(other))
+        .map(|(here, there)| there - here);
+    let direction = vector(way.unwrap_or(Vec3::Y).normalize_or(Vec3::Y));
+    demo::order([HostPacket::PlayerDied {
+        player,
+        killer,
+        direction,
+    }]);
+}
+
 fn slow_down(world: &mut World, is_slow: bool) {
     let mut time = world.resource_mut::<Time<Virtual>>();
     time.set_relative_speed(if is_slow { SLOW_MOTION } else { 1.0 });
@@ -571,6 +629,11 @@ fn find_wall(space: SpatialQuery, own: Query<&Position, With<FpsLook>>) -> Optio
     nearest.map(|(_, place, sight)| (place, sight))
 }
 
+fn turn_to(look: &mut FpsLook, way: Vec3) {
+    look.yaw = (-way.x).atan2(-way.z).to_degrees();
+    look.pitch = way.y.atan2(way.xz().length()).to_degrees();
+}
+
 /// Turns the view to the nearest guest.
 fn watch(world: &mut World) {
     let mut others = world.query_filtered::<&Transform, With<OtherPlayer>>();
@@ -579,9 +642,20 @@ fn watch(world: &mut World) {
     for (place, mut look) in own.iter_mut(world) {
         let ways = others.iter().map(|other| other - place.translation);
         if let Some(way) = ways.min_by(|a, b| a.length().total_cmp(&b.length())) {
-            look.yaw = (-way.x).atan2(-way.z).to_degrees();
-            look.pitch = way.y.atan2(way.xz().length()).to_degrees() - 5.0;
+            turn_to(&mut look, way);
+            look.pitch -= 5.0;
         }
+    }
+}
+
+/// Turns the view to the middle of all falling bones.
+fn follow(world: &mut World) {
+    let mut bones = world.query_filtered::<&Position, With<XpbdVelocityProjection>>();
+    let bones: Vec<Vec3> = bones.iter(world).map(|place| place.0).collect();
+    let middle = bones.iter().sum::<Vec3>() / bones.len().max(1) as f32;
+    let mut own = world.query::<(&Transform, &mut FpsLook)>();
+    for (place, mut look) in own.iter_mut(world) {
+        turn_to(&mut look, middle - place.translation);
     }
 }
 
@@ -684,9 +758,7 @@ fn sit(world: &mut World, (place, sight): (Vec3, Vec3)) {
     for (mut position, mut velocity, mut look) in own.iter_mut(world) {
         position.0 = place;
         velocity.0 = Vec3::ZERO;
-        let way = sight - place;
-        look.yaw = (-way.x).atan2(-way.z).to_degrees();
-        look.pitch = way.y.atan2(way.xz().length()).to_degrees();
+        turn_to(&mut look, sight - place);
     }
 }
 
@@ -707,6 +779,10 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
         Wait(seconds) => tour.waited >= seconds,
         Watch(seconds) => {
             watch(world);
+            tour.waited >= seconds
+        }
+        Follow(seconds) => {
+            follow(world);
             tour.waited >= seconds
         }
         Until(what, happens) => {

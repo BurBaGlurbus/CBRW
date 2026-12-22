@@ -38,7 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ME: PlayerId = 1;
+pub const ME: PlayerId = 1;
 const HOST: (PlayerId, &str) = (2, "Ferris");
 /// One of the names has a letter that the original's fonts lack.
 const GUESTS: [(PlayerId, &str); 4] = [(3, "Corro"), (4, "Jörg"), (5, "Pinchy"), (6, "Bubbles")];
