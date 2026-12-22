@@ -2,12 +2,13 @@
 
 use super::{
     sounds::{
-        self, EMPTY, EXPLOSION, FUSE, HIT_MARKER, HIT_PLAYER, PICKUP, PUNCH, SNOWBALL_BURSTS,
+        self, EMPTY, EXPLOSION, FUSE, HIT_MARKER, HIT_PLAYER, HURT, PICKUP, PUNCH, SNOWBALL_BURSTS,
         SNOWBALL_FLIES, SNOWBALL_MARKER, Speaker,
     },
     sparks::Sparks,
 };
 use crate::{
+    effect::MovementBank,
     lobby::{
         figures::{Fx, ItemModel, WICK},
         is_online,
@@ -18,7 +19,7 @@ use bevy::prelude::*;
 use fps_controller::{
     controller::FpsCamera,
     net::{
-        client::News,
+        client::{HURT_BY_WORLD, News},
         items::{BOMB, SNOWBALL, Slot, item},
         packet::PlayerId,
         round::{Effect, Remains},
@@ -112,6 +113,7 @@ fn hear(
 
 fn hear_news(
     online: Res<Online>,
+    bank: Option<Res<MovementBank>>,
     mut news: MessageReader<OnlineNews>,
     mut speaker: Speaker,
     mut sparks: Sparks,
@@ -123,6 +125,15 @@ fn hear_news(
         match *item {
             News::Round(Effect::Punched) => {
                 speaker.play(PUNCH);
+            }
+            // `PlayerStatus.DamagePlayer` `0x103B3B0`: a fall or a deadly place.
+            News::Round(Effect::Hurt {
+                item: HURT_BY_WORLD,
+                ..
+            }) => {
+                if let Some(bank) = &bank {
+                    speaker.play_clip(bank.fall(), HURT, Spot::At(Vec3::ZERO));
+                }
             }
             News::Round(Effect::Died { player, killer, .. })
                 if round.remains(killer) == Some(Remains::Parts) =>

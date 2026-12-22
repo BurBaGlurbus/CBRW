@@ -26,7 +26,7 @@ const LONGEST_REPETITION: usize = 4;
 /// What the original writes in place of the words on its list.
 const REPLACEMENT: &str = "muck";
 /// `item` in [`ClientPacket::DamagePlayer`] for falls and deadly places.
-const HURT_BY_WORLD: i32 = -2;
+pub const HURT_BY_WORLD: i32 = -2;
 /// The same for things in the map that hit players: hammers, boulders and the crab.
 const HURT_BY_THING: i32 = -1;
 /// `object` in [`ClientPacket::DamagePlayer`] when nothing was thrown.

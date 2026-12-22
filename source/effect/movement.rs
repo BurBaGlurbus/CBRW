@@ -2,7 +2,7 @@ use super::curve::{Key, value_at};
 use crate::sound::{PcmClip, decode_pcm_chunk};
 use avian3d::prelude::Position;
 use bevy::{asset::RenderAssetUsages, audio::Volume, mesh::PrimitiveTopology, prelude::*};
-use fps_controller::{controller::*, shake::perlin_noise};
+use fps_controller::{controller::*, online::Online, shake::perlin_noise};
 use std::{io, path::PathBuf, process::Command};
 
 #[derive(Resource)]
@@ -82,7 +82,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .add_systems(Startup, prepare)
         .add_systems(
             PostUpdate,
-            (update_smoke, play)
+            (
+                update_smoke,
+                play,
+                // Online any damage by the world sounds like that (`lobby::effects`).
+                fall.run_if(not(resource_exists::<Online>)),
+            )
                 .chain()
                 .after(MovementEvents)
                 .before(TransformSystems::Propagate),
@@ -101,6 +106,11 @@ impl Bank {
     /// The clips of a step on everything but grass.
     pub fn steps(&self) -> &[Handle<PcmClip>] {
         &self.clips[..4]
+    }
+
+    /// The clip of a hard landing.
+    pub fn fall(&self) -> &Handle<PcmClip> {
+        &self.clips[8]
     }
 
     /// The smoke of a step.
@@ -187,7 +197,6 @@ fn play(
     bank: Res<Bank>,
     mut steps: MessageReader<Footstep>,
     mut jumps: MessageReader<Jumped>,
-    mut lands: MessageReader<Landed>,
     mut slides: MessageReader<SlideStarted>,
     players: Query<(Entity, &Position, &FpsController)>,
     grass: Query<(), With<Grass>>,
@@ -210,11 +219,6 @@ fn play(
     for jump in jumps.read() {
         if let Ok((_, pos, _)) = players.get(jump.entity) {
             burst(&mut commands, &bank, pos.0);
-        }
-    }
-    for land in lands.read() {
-        if land.damage.is_some() {
-            once(&mut commands, &bank.clips[8], 0.65, range(0.9, 1.1));
         }
     }
     for _ in slides.read() {
@@ -240,6 +244,12 @@ fn play(
                 PlaybackSettings::LOOP.with_volume(Volume::Linear(c.slide_volume)),
             ));
         }
+    }
+}
+
+fn fall(mut commands: Commands, bank: Res<Bank>, mut lands: MessageReader<Landed>) {
+    for _ in lands.read().filter(|land| land.damage.is_some()) {
+        once(&mut commands, bank.fall(), 0.65, range(0.9, 1.1));
     }
 }
 
