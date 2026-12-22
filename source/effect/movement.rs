@@ -91,10 +91,22 @@ pub fn install(app: &mut App) -> io::Result<()> {
 }
 
 #[derive(Resource)]
-struct Bank {
+pub struct Bank {
     clips: [Handle<PcmClip>; 9],
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
+}
+
+impl Bank {
+    /// The clips of a step on everything but grass.
+    pub fn steps(&self) -> &[Handle<PcmClip>] {
+        &self.clips[..4]
+    }
+
+    /// The smoke of a step.
+    pub fn puff(&self, commands: &mut Commands, at: Vec3) {
+        burst(commands, self, at);
+    }
 }
 
 fn prepare(

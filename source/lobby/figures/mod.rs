@@ -19,7 +19,7 @@ mod skeleton;
 pub use crab::CrabHips;
 pub use hand::{CarryItem, WICK};
 pub use models::{Fx, Models, Workshop};
-pub use players::PoseDolls;
+pub use players::{Doll, PoseDolls};
 
 use super::{Panel, is_online};
 use crate::{

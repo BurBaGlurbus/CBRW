@@ -10,6 +10,7 @@ mod rounds;
 mod shots;
 mod sounds;
 mod sparks;
+mod steps;
 
 pub use sparks::Sparks;
 
@@ -25,6 +26,7 @@ pub fn install(app: &mut App) {
     sparks::install(app);
     shots::install(app);
     numbers::install(app);
+    steps::install(app);
     for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
         app.add_systems(OnExit(scene), sounds::fall_silent);
     }

@@ -36,6 +36,9 @@ const WIDEST_GLANCE: f32 = 70.0;
 /// The object "Head" of this player's own body, above its middle.
 pub const OWN_FACE: Vec3 = Vec3::new(0.0, 0.911, 0.0);
 
+/// The middle of the ball that feels the ground, seen from the bone "Toe". [SA2 #699, #700]
+const SOLE: Vec3 = Vec3::new(0.0, 0.0411, -0.0161);
+
 /// The skins that are seen. "shirt" lies below them and only lends its outline.
 const WORN: [&str; 4] = ["body", "sweater", "trousers", "hair"];
 /// `PlayerCustomization.HatOutline` `0x144AF60` and the outlines of the roles.
@@ -58,9 +61,11 @@ pub struct Doll {
     is_dressed: bool,
     /// The outline that is there now.
     line: Option<(Line, Vec<Entity>)>,
-    /// Places in the world: the mouth, which others look at, and the point below the name.
+    /// Places in the world: the mouth, which others look at, the point below the name, and the
+    /// soles.
     face: Vec3,
     pub crest: Vec3,
+    pub feet: Option<[Vec3; 2]>,
 }
 
 impl Doll {
@@ -94,6 +99,7 @@ impl Doll {
             line: None,
             face: Vec3::ZERO,
             crest: Vec3::ZERO,
+            feet: None,
         }
     }
 
@@ -310,6 +316,7 @@ fn pose_dolls(
     let node = |name: &str| models.player.node(name);
     let (head, mouth, crest) = (node("Head"), node("Jaw_upper"), node("NamePosition"));
     let eyes: Vec<usize> = ["Eye.L", "Eye.R"].into_iter().filter_map(node).collect();
+    let toes = node("Toe.L").zip(node("Toe.R"));
 
     for (entity, model, above, turn, mut doll) in &mut dolls {
         let Some(player) = round.player(model.0).filter(|player| player.alive) else {
@@ -355,6 +362,8 @@ fn pose_dolls(
         };
         doll.face = outside(mouth);
         doll.crest = outside(crest);
+        doll.feet =
+            toes.map(|(left, right)| [left, right].map(|toe| place * skeleton.whole(toe) * SOLE));
         for (&node, place) in doll.puppet.nodes.iter().zip(&skeleton.places) {
             if let Ok((mut transform, _)) = joints.get_mut(node) {
                 *transform = *place;

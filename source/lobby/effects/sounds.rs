@@ -144,6 +144,8 @@ pub const LIGHTS: Sound = Sound::flat(&["Lights"], 0.75);
 pub const TAG: Sound = Sound::placed(&["Tag"], 0.6, falling(5.0, 500.0)).pitched(0.8, 1.2);
 
 // Players
+/// Its clips are those of the own steps.
+pub const STEP: Sound = Sound::placed(&[], 0.5, curve(50.0, &ITEM_CURVE)).pitched(0.8, 1.1);
 pub const PUNCH: Sound = Sound::flat(&["Punch1", "Punch2"], 0.5).pitched(0.9, 1.15);
 pub const HIT_MARKER: Sound = Sound::flat(&["Hitmarker"], 0.8);
 pub const SNOWBALL_MARKER: Sound = Sound::flat(&["Hitmarker"], 0.9);

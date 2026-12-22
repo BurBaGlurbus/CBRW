@@ -5,7 +5,7 @@ pub mod curve;
 pub mod movement;
 pub mod particles;
 
-pub use movement::{Grass, game_data, preview};
+pub use movement::{Bank as MovementBank, Grass, game_data, preview};
 
 use bevy::prelude::*;
 use std::io;
