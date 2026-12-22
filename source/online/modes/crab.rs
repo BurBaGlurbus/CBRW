@@ -8,6 +8,7 @@ use super::super::map::{CrabBone, MapFacts, MapWorld};
 use super::super::motion::MovingBody;
 use super::super::{Online, OnlineNews};
 use super::crab_attacks::{Blast, LANDING, Quake, Ring, SPIKES_START, burn_ground, call_spikes};
+use crate::controller::OBJECTS;
 use crate::net::client::News;
 use crate::net::convert::vector;
 use crate::net::packet::{HostPacket, ModeState, PlayerId};
@@ -522,6 +523,7 @@ fn spawn_bone(commands: &mut Commands, number: usize, bone: &CrabBone, place: Tr
         place,
         RigidBody::Kinematic,
         Collider::compound(shape),
+        OBJECTS,
     ));
     if let Some(bounce) = bone.bounce {
         body.insert(bounce);

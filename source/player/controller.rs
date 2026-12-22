@@ -689,8 +689,8 @@ impl FpsController {
 
 /// Unity's layers "Player", "GroundOnly", "Item" and "Object": some bodies of an online game
 /// only collide with the map, so players have a layer of their own. Everything else has Avian's
-/// first one. Of the objects only the remains of dead players are here, the others are parts of
-/// the map.
+/// first one. Of the objects only the crab and the remains of dead players are here, the others
+/// are parts of the map.
 pub const MAP_BIT: u32 = 1;
 const PLAYER_BIT: u32 = 1 << 1;
 const GROUND_ONLY_BIT: u32 = 1 << 2;

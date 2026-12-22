@@ -924,6 +924,43 @@ fn spikes_come_out_of_their_mark() {
     assert_eq!(game.round().health(), FULL_HEALTH - 40);
 }
 
+/// The crab stands between the sky and the ground, and belongs to neither.
+#[test]
+fn nobody_is_safe_under_the_crab() {
+    let mut game = crab_game(60.0, 0.0);
+    game.run(1.6);
+    game.forget_cues();
+    let attack = |place: Vec3, attack| HostPacket::CrabAttack {
+        position: vector(place),
+        attack,
+    };
+    // A ball bursts on its back. Somebody beside it is far below, but gets all of it.
+    put(&mut game, Vec3::new(8.0, STANDING, -0.6));
+    let health = game.round().health();
+    hear(&mut game, attack(Vec3::new(4.5, 45.0, 0.0), 0));
+    game.run(0.2);
+    let mark = |game: &mut Game| {
+        let world = game.app.world_mut();
+        let mut marks = world.query_filtered::<&Transform, With<Mark>>();
+        marks.single(world).expect("one mark").translation
+    };
+    let place = mark(&mut game);
+    assert!(is_near(place, [4.5, FLOOR, 0.0]), "{place}");
+    game.run(0.5);
+    let burst = game.crab_cues().iter().find_map(|cue| match cue {
+        CrabCue::BallBursts { place, .. } => Some(*place),
+        _ => None,
+    });
+    let burst = burst.expect("a burst");
+    assert!(is_near(burst, [4.5, FLOOR + 5.0 + 1.75, 0.0]), "{burst}");
+    assert_eq!(game.round().health(), health - 45);
+
+    hear(&mut game, attack(Vec3::new(2.0, 3.0, 1.0), 1));
+    game.run(0.5);
+    let place = mark(&mut game);
+    assert!(is_near(place, [2.0, FLOOR, 1.0]), "{place}");
+}
+
 #[test]
 fn the_crab_turns_to_its_target_and_its_body_pushes() {
     let mut game = crab_game(80.0, 0.0);

@@ -106,7 +106,8 @@ const RING_INSIDE: f32 = 9.0;
 const RING_OUTSIDE: f32 = 10.0;
 const RING_BOTTOM: f32 = -0.613;
 const RING_TOP: f32 = 0.253;
-/// Its `BouncePlayer`.
+/// Its `BouncePlayer`. It throws away from a place below the middle.
+const RING_THROWER: Vec3 = Vec3::new(0.0, -0.18, 0.0);
 const RING_PUSH: f32 = 30.0;
 const RING_LIFT: f32 = 20.0;
 const RING_DAMAGE: i32 = 35;
@@ -126,7 +127,7 @@ impl Quake<'_, '_> {
         for (camera, eyes) in &self.cameras {
             if let Ok(mut player) = self.players.get_mut(camera.player) {
                 let distance = eyes.translation.distance(place);
-                shake_from_afar(&mut player, ShakePreset::MEDIUM, distance, reach);
+                shake_from_afar(&mut player, ShakePreset::HEAVY, distance, reach);
             }
         }
     }
@@ -280,10 +281,11 @@ pub(super) fn call_spikes(commands: &mut Commands, world: &MapWorld, place: Vec3
     commands.spawn((mark, unseen(on_ground(world, place))));
 }
 
-/// `CrabFightCrabAttackWarning.SetWarning`.
+/// `CrabFightCrabAttackWarning.SetWarning`. A mark also lies on the ground when the crab
+/// stands above it, and the spikes hit whoever hides there.
 fn on_ground(world: &MapWorld, place: Vec3) -> Vec3 {
     let sight = straight_down(place + Vec3::Y * MARK_RISE, MARK_FALL);
-    let ground = world.obstacle(sight);
+    let ground = world.ground(sight);
     ground.map_or(place, |hit| sight.from - Vec3::Y * hit.distance)
 }
 
@@ -335,7 +337,7 @@ pub(in super::super) fn fall(
         transform.translation.y -= hit.map_or(way.length, |hit| hit.distance);
         if let Some(hit) = hit {
             let place = transform.translation;
-            commands.spawn(ball_blast(place, hit, world.is_player(hit.entity)));
+            commands.spawn(ball_blast(place, hit, world.is_ground(hit.entity)));
             quake.shake(place, BALL.quake);
             cues.write(CrabCue::BallBursts {
                 place,
@@ -348,10 +350,10 @@ pub(in super::super) fn fall(
     }
 }
 
-/// Whoever is near when a ball hits somebody feels all of it.
-fn ball_blast(place: Vec3, hit: Contact, on_somebody: bool) -> Blast {
+/// Whoever is near when a ball hits a player, the crab or a dead body feels all of it.
+fn ball_blast(place: Vec3, hit: Contact, on_ground: bool) -> Blast {
     let mut blast = Blast::new(BALL, place + look_along(hit.normal) * BALL_BLAST);
-    if on_somebody {
+    if !on_ground {
         blast.blow.full = f32::INFINITY;
     }
     blast
@@ -411,7 +413,8 @@ pub(in super::super) fn spread(
                 continue;
             }
             ring.rests = RING_REST;
-            let away = (position.0 - transform.translation).normalize_or_zero();
+            let thrower = transform.transform_point(RING_THROWER);
+            let away = (position.0 - thrower).normalize_or_zero();
             velocity.y = 0.0;
             let push = away * RING_PUSH + Vec3::Y * RING_LIFT;
             push_player(&mut velocity, &mut controller, push);
@@ -453,10 +456,10 @@ mod tests {
             normal: Vec3::Y,
         };
         let far = Vec3::new(1.25, 0.0, 3.0);
-        let on_ground = ball_blast(Vec3::ZERO, hit, false);
+        let on_ground = ball_blast(Vec3::ZERO, hit, true);
         assert!((on_ground.middle - Vec3::new(1.25, 0.0, -0.58)).length() < 1e-3);
         assert_eq!(on_ground.meets(far).unwrap().1, 37);
-        assert_eq!(ball_blast(Vec3::ZERO, hit, true).meets(far).unwrap().1, 45);
+        assert_eq!(ball_blast(Vec3::ZERO, hit, false).meets(far).unwrap().1, 45);
     }
 
     #[test]

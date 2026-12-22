@@ -4,7 +4,6 @@ use super::super::super::clock::Repeat;
 use super::super::super::facts::share;
 use super::super::super::items::{BAT, KATANA, KNIFE, PIPE, PISTOL, STICK};
 use super::super::super::packet::{HostPacket, ModeState, PlayerId};
-use super::super::super::tables::ModeKind;
 use super::super::{Host, World};
 use super::{Rules, take_due};
 use bevy::math::Vec3;
@@ -241,11 +240,9 @@ impl Host {
         });
     }
 
+    /// The crab does not care about the end of the round. It goes on until the next map.
     pub(super) fn run_crab(&mut self, world: &dyn World) {
         let now = self.now;
-        if self.phase() != ModeState::Playing {
-            return;
-        }
         let Rules::Crab(crab) = &mut self.rules else {
             return;
         };
@@ -351,9 +348,6 @@ impl Host {
     /// A hit takes the same from the crab, whatever the weapon (`0x1398FF0`).
     pub(in super::super) fn hurt_crab(&mut self) {
         let players = self.living().len();
-        if self.kind() != ModeKind::CrabFight || self.phase() != ModeState::Playing {
-            return;
-        }
         let Rules::Crab(crab) = &mut self.rules else {
             return;
         };
@@ -394,7 +388,7 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::super::super::super::round::Round;
-    use super::super::super::super::tables::MODES;
+    use super::super::super::super::tables::{MODES, ModeKind};
     use super::super::super::super::transport::MemoryLobby;
     use super::super::super::HostSettings;
     use super::*;

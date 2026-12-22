@@ -55,13 +55,16 @@ fn clip_of(motion: Motion) -> &'static str {
 fn appear(
     mut commands: Commands,
     workshop: Res<Workshop>,
-    boss: Res<Boss>,
+    (boss, facts): (Res<Boss>, Res<MapFacts>),
     crabs: Query<(), With<Crab>>,
 ) {
     let Some(models) = workshop.models() else {
         return;
     };
-    if !boss.is_there() || !crabs.is_empty() {
+    // In the frame in which a map ends, its figure is gone and the rules still have the crab.
+    // Another one would stay in the next map.
+    let has_ended = facts.crab.is_none();
+    if !boss.is_there() || has_ended || !crabs.is_empty() {
         return;
     }
     let (commands, crab) = (&mut commands, &models.crab);

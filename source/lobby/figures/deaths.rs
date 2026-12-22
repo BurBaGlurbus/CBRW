@@ -16,7 +16,13 @@ use fps_controller::{
         convert::vector,
         round::{Effect, Remains},
     },
-    online::{Online, OnlineNews, SceneThing, level::Deadly, loose, map::Volume, view::FALLEN},
+    online::{
+        Online, OnlineNews, SceneThing,
+        level::{Deadly, OfMap},
+        loose,
+        map::Volume,
+        view::FALLEN,
+    },
 };
 use std::{array, f32::consts::PI};
 
@@ -78,7 +84,7 @@ const SWEPT_SECONDS: f32 = 4.0;
 
 /// All that is left of one player.
 #[derive(Component)]
-#[require(SceneThing)]
+#[require(OfMap, SceneThing)]
 #[relationship_target(relationship = PieceOf, linked_spawn)]
 struct Leftovers(Vec<Entity>);
 
@@ -331,6 +337,7 @@ mod tests {
         super::models::{Node, read_player},
         *,
     };
+    use crate::map::scene::clear;
     use bevy::{ecs::world::CommandQueue, time::TimeUpdateStrategy};
     use fps_controller::controller::physics_plugins;
     use std::{collections::HashMap, time::Duration};
@@ -366,6 +373,17 @@ mod tests {
         for _ in 0..(seconds / FRAME).round() as u32 {
             app.update();
         }
+    }
+
+    fn count_remains(app: &mut App) -> usize {
+        let world = app.world_mut();
+        let mut remains = world.query_filtered::<(), Or<(
+            With<Bone>,
+            With<Joint>,
+            With<SphericalJoint>,
+            With<Leftovers>,
+        )>>();
+        remains.iter(world).count()
     }
 
     fn order(app: &mut App, action: impl FnOnce(&mut Commands)) {
@@ -532,14 +550,23 @@ mod tests {
         let ahead = ahead.fold(f32::MIN, f32::max);
         assert!(ahead < -20.0, "a bone is still at {ahead} m");
         run(&mut app, 3.0);
-        let world = app.world_mut();
-        let mut left = world.query_filtered::<(), Or<(
-            With<Bone>,
-            With<Joint>,
-            With<SphericalJoint>,
-            With<Leftovers>,
-        )>>();
-        assert_eq!(left.iter(world).count(), 0);
+        assert_eq!(count_remains(&mut app), 0);
+    }
+
+    #[test]
+    fn nothing_falls_into_the_next_map() {
+        let mut app = world();
+        let figure = simple_figure();
+        order(&mut app, |commands| {
+            drop_bones(&figure, commands, Transform::IDENTITY, Vec3::ZERO);
+        });
+        run(&mut app, 0.1);
+        assert!(count_remains(&mut app) > 0);
+        let end_map = |mut commands: Commands, of_map: Query<Entity, With<OfMap>>| {
+            clear(&mut commands, &of_map);
+        };
+        app.world_mut().run_system_cached(end_map).unwrap();
+        assert_eq!(count_remains(&mut app), 0);
     }
 
     #[test]

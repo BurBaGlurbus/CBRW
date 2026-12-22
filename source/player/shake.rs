@@ -141,7 +141,7 @@ impl ShakePreset {
         position_influence: Vec3::new(1.0, 1.0, 0.0),
         rotation_influence: Vec3::splat(5.0),
     };
-    /// `heavyShake` ("HeavyShake").
+    /// `heavyShake` ("HeavyShake"): also what the crab does.
     pub const HEAVY: Self = Self {
         shake_type: ShakeType::OneShot,
         strength: 1.5,
@@ -151,7 +151,7 @@ impl ShakePreset {
         position_influence: Vec3::new(1.0, 1.0, 0.5),
         rotation_influence: Vec3::splat(1.0),
     };
-    /// "MediumShake": blocks that land, and what the crab does.
+    /// "MediumShake": blocks that land.
     pub const MEDIUM: Self = Self {
         shake_type: ShakeType::OneShot,
         strength: 1.0,

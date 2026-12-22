@@ -3,7 +3,7 @@
 use super::level::{Bounce, Fence, OfStatue, PartKind, Parts};
 use super::modes::platforms;
 use super::others::OtherPlayer;
-use crate::controller::{FpsController, Ladder, PlayerLayer, WHAT_IS_GROUND, Water};
+use crate::controller::{FpsController, Ladder, MAP_BIT, PlayerLayer, WHAT_IS_GROUND, Water};
 use crate::net::convert::vector;
 use crate::net::host::{MapObject, SpawnArea, World};
 use crate::net::packet::PlayerId;
@@ -395,6 +395,7 @@ pub struct MapWorld<'w, 's> {
     not_ground: Query<'w, 's, (), NotGround>,
     players: Query<'w, 's, Option<&'static OtherPlayer>, AnyPlayer>,
     statue: Query<'w, 's, (), With<OfStatue>>,
+    layers: Query<'w, 's, &'static CollisionLayers>,
 }
 
 /// The way of a bullet, or of a ball if it has a thickness.
@@ -431,9 +432,9 @@ type NotGround = Or<(
 )>;
 
 impl MapWorld<'_, '_> {
-    /// The ground straight below, in Bevy's axes.
+    /// The ground straight below, in Bevy's axes (`RaycastExtensions` `0xCC9EE0`).
     pub fn ground_below(&self, from: Vec3) -> Option<Vec3> {
-        let filter = SpatialQueryFilter::from_mask(WHAT_IS_GROUND);
+        let filter = SpatialQueryFilter::from_mask(MAP_BIT);
         let hit = self.spatial.cast_ray_predicate(
             from,
             Dir3::NEG_Y,
@@ -456,12 +457,21 @@ impl MapWorld<'_, '_> {
         self.first(path, &|entity| self.is_solid(entity))
     }
 
-    pub fn is_player(&self, entity: Entity) -> bool {
-        self.players.contains(entity)
+    /// The first wall or floor on the way. The crab and what is left of dead players carry
+    /// others, but they are not the map.
+    pub fn ground(&self, path: Path) -> Option<Contact> {
+        self.first(path, &|entity| self.is_ground(entity))
+    }
+
+    /// Whether this is what [`Self::ground`] looks for (Unity's layer "Ground").
+    pub fn is_ground(&self, entity: Entity) -> bool {
+        let layers = self.layers.get(entity);
+        !self.not_ground.contains(entity)
+            && layers.is_ok_and(|layers| layers.memberships.has_all(MAP_BIT))
     }
 
     fn is_solid(&self, entity: Entity) -> bool {
-        !self.not_ground.contains(entity) || self.is_player(entity)
+        !self.not_ground.contains(entity) || self.players.contains(entity)
     }
 
     /// The first of the wanted bodies on the way.

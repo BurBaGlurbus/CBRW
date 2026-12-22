@@ -1076,6 +1076,38 @@ fn damaged_and_misplaced_packets_change_nothing() {
     assert_eq!(game.seat(2).round().players().count(), 3);
 }
 
+/// It goes on until the next map, and players can still hurt it.
+#[test]
+fn the_crab_does_not_stop_with_the_round() {
+    let mut game = Game::with_mode(3, ModeKind::CrabFight);
+    game.start();
+    game.play();
+    game.run_until(300.0, "the time is over", |game| {
+        let mut seats = game.seats.iter();
+        seats.all(|seat| seat.round().phase() == ModeState::Ended)
+    });
+    let health = |game: &mut Game| -> Vec<f32> {
+        let heard = game.seat(2).heard.drain(..);
+        heard
+            .filter_map(|(_, packet)| match packet {
+                HostPacket::CrabHealth { health } => Some(health),
+                _ => None,
+            })
+            .collect()
+    };
+    health(&mut game);
+    game.run(3.0);
+    assert_eq!(health(&mut game), [100.0; 3]);
+    // Without a weapon there is nothing to check for the host.
+    let hit = ClientPacket::DamageCrab {
+        item: -1,
+        object: -1,
+    };
+    game.seat(3).force(&hit);
+    game.run(2.0);
+    assert_eq!(health(&mut game), [98.0; 2]);
+}
+
 #[test]
 fn practice_lets_the_dead_play_on() {
     let mut game = Game::with_host(|link| Host::practice(0.0, link, 17));
