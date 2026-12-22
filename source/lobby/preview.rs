@@ -1,33 +1,38 @@
 //! A tour through online play that nobody has to steer (`--lobby-preview`). It visits the
-//! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`.
+//! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`. In a round of
+//! Crab Fight (`--demo-mode 18`) it shows every attack of the crab, and with
+//! `--demo-effects` all particle effects instead of a round.
 
 use super::{
     Panel,
     art::Art,
     chat, demo,
+    effects::Sparks,
     field::Typing,
+    figures::Fx,
     hosting::Hosting,
     journey::{self, Travel},
     notice::Notices,
     pause::Pause,
 };
-use crate::AppMode;
+use crate::{AppMode, effect::particles, sound::placed::Spot};
 use avian3d::prelude::{LinearVelocity, Position};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
 use fps_controller::{
-    controller::FpsLook,
+    controller::{FpsCamera, FpsLook},
     net::{
-        convert::vector,
+        convert::{look_along, vector},
         items::{HeldItem, SNOWBALL},
-        packet::ModeState,
+        packet::{HostPacket, ModeState},
         tables::ModeKind,
     },
     online::{
         Online,
         combat::CombatCue,
+        modes::crab::{Boss, Motion},
         others::OtherPlayer,
         things::{Reach, Target, Usable},
         view::View,
@@ -38,7 +43,14 @@ use std::{fs, path::PathBuf};
 
 /// Nothing in the tour takes longer than this, in seconds.
 const LONGEST_WAIT: f32 = 150.0;
+/// The crab has passed a point in its clip for sure.
+const LONGEST_CLIP: f32 = 12.0;
+/// Saving a picture stops the game for a moment. After so many frames everything runs as usual.
+const SETTLING: u32 = 10;
+/// Some effects are over after a few frames.
+const SLOW_MOTION: f32 = 0.2;
 
+#[derive(Clone, Copy)]
 enum Step {
     Do(fn(&mut World)),
     Wait(f32),
@@ -47,11 +59,23 @@ enum Step {
     /// Looks at the nearest guest for so many seconds.
     Watch(f32),
     Picture(&'static str),
+    /// Stays in the air from now on and looks at the second point. Both are seen from the
+    /// place of the crab, or from the start of the map if there is none.
+    Sit([f32; 3], [f32; 3]),
+    /// Goes on when the crab has come so far in this clip.
+    Clip(Motion, f32),
+    /// An effect, the way that it is turned to if its caller chooses that, how many metres
+    /// ahead it starts, and the seconds until the picture.
+    Show(Fx, Option<Vec3>, f32, f32),
 }
 
-use Step::{Do, Picture, Until, Wait, Watch};
+use Step::{Clip, Do, Picture, Show, Sit, Until, Wait, Watch};
 
-const TOUR: &[Step] = &[
+/// The first three of a [`Show`].
+type Exhibit = (Fx, Option<Vec3>, f32);
+
+/// Everything up to the start of the first round.
+const ARRIVAL: &[Step] = &[
     Wait(1.0),
     Do(|world| open(world, Panel::Browser)),
     Until("the pictures", |world| {
@@ -124,6 +148,9 @@ const TOUR: &[Step] = &[
         let round = world.get_resource::<Online>().and_then(Online::round);
         round.is_some_and(|round| round.phase() == ModeState::Playing)
     }),
+];
+
+const ROUND: &[Step] = &[
     Wait(1.5),
     Picture("round"),
     Do(visit),
@@ -148,6 +175,141 @@ const TOUR: &[Step] = &[
     Wait(1.5),
     Picture("round-over"),
 ];
+
+/// The host stops playing when the crab comes, and says what the tour needs.
+const CRAB: &[Step] = &[
+    Until("the crab", |world| world.resource::<Boss>().is_there()),
+    Do(|_| demo::order([])),
+    Sit([15.0, 4.0, -31.0], [0.0, -1.0, -8.0]),
+    Clip(Motion::Spawn, 0.9),
+    Picture("crab-comes"),
+    Clip(Motion::Spawn, 1.55),
+    Picture("crab-lands"),
+    Clip(Motion::Idle, 0.5),
+    Picture("crab-waits"),
+    Do(|_| animate(0)),
+    Clip(Motion::Jump, 1.2),
+    Picture("crab-jumps"),
+    Clip(Motion::Jump, 2.25),
+    Picture("crab-jump-ends"),
+    Clip(Motion::Jump, 2.8),
+    Picture("crab-ring"),
+    Clip(Motion::Idle, 0.5),
+    Do(|_| animate(1)),
+    Clip(Motion::Slam, 1.4),
+    Picture("crab-aims"),
+    Clip(Motion::Slam, 2.15),
+    Picture("crab-slams"),
+    Clip(Motion::Idle, 0.5),
+    Do(|_| animate(2)),
+    Clip(Motion::Rain, 1.0),
+    Do(|world| attack(world, 0, [-6.0, 70.0, -24.0])),
+    Wait(0.6),
+    Picture("crab-ball"),
+    Do(|world| attack(world, 0, [-10.0, 70.0, -20.0])),
+    Wait(0.95),
+    Picture("crab-ball-bursts"),
+    Clip(Motion::Idle, 0.5),
+    Do(|_| animate(3)),
+    Clip(Motion::Spikes, 0.9),
+    Picture("crab-digs"),
+    Do(|world| attack(world, 1, [-4.0, 0.0, -24.0])),
+    Wait(0.7),
+    Picture("crab-mark"),
+    Wait(0.1),
+    Picture("crab-spikes"),
+    Clip(Motion::Idle, 0.5),
+    Do(|_| animate(4)),
+    Clip(Motion::JumpDouble, 3.1),
+    Picture("crab-lands-again"),
+    Clip(Motion::Idle, 0.5),
+    // The seat is on the right side of the crab, which turns there.
+    Do(|world| {
+        let player = world.resource::<Online>().me();
+        demo::order([
+            HostPacket::CrabTarget { player },
+            HostPacket::CrabHealth { health: 40.0 },
+        ]);
+    }),
+    Wait(2.0),
+    Picture("crab-turns"),
+    Sit([3.0, 2.0, -17.0], [0.0, 3.0, 0.0]),
+    Wait(1.2),
+    Picture("crab-face"),
+    Sit([15.0, 4.0, -31.0], [0.0, -1.0, 0.0]),
+    Do(|_| {
+        demo::order([HostPacket::CrabHealth { health: 0.0 }]);
+        animate(5);
+    }),
+    Clip(Motion::Death, 1.2),
+    Picture("crab-dies"),
+    Clip(Motion::Dead, 0.0),
+    Wait(1.0),
+    Picture("crab-dead"),
+];
+
+/// All particle effects of the original: the small ones over the ground, the large ones in
+/// the open air.
+const GALLERY: &[Step] = &[
+    Do(|_| demo::order([])),
+    Sit([24.0, -2.0, -50.0], [24.5, -18.0, -80.0]),
+    Wait(4.0),
+    Show(Fx::SnowballBurst, Some(Vec3::Y), 3.0, 0.15),
+    Show(Fx::Muzzle, Some(Vec3::X), 2.5, 0.01),
+    Show(Fx::Bullet, Some(Vec3::X), 6.0, 0.02),
+    Show(Fx::PaintBullet, Some(Vec3::X), 6.0, 0.02),
+    Show(Fx::PlayerHit, Some(Vec3::Y), 3.0, 0.1),
+    Show(Fx::MeleeHit, Some(Vec3::Y), 2.0, 0.05),
+    Show(Fx::BulletHit, Some(Vec3::Y), 2.0, 0.05),
+    Show(Fx::Fuse, None, 2.5, 1.0),
+    Show(Fx::Tag, None, 5.0, 0.4),
+    Show(Fx::FireBall, Some(Vec3::Y), 3.0, 0.5),
+    Sit([24.0, -2.0, -50.0], [34.0, -2.6, -90.0]),
+    Wait(0.5),
+    Show(Fx::KingZone, None, 14.0, 2.0),
+    Show(Fx::PlayerExplosion, None, 8.0, 0.25),
+    Show(Fx::GlassBreaks, None, 9.0, 0.3),
+    Show(Fx::IceBreaks, None, 9.0, 0.3),
+    Show(Fx::RockBreaks, None, 9.0, 0.3),
+    Show(Fx::SandPlatformCracks, None, 12.0, 0.6),
+    Show(Fx::SandPlatformBreaks, None, 12.0, 0.3),
+    Show(Fx::RockPlatformCracks, None, 12.0, 0.6),
+    Show(Fx::RockPlatformBreaks, None, 12.0, 0.3),
+    Show(Fx::IcePlatformCracks, None, 12.0, 0.6),
+    Show(Fx::IcePlatformBreaks, None, 12.0, 0.3),
+    Show(Fx::BlockLands, Some(Vec3::Y), 20.0, 0.5),
+    Show(Fx::SlabLands, Some(Vec3::Y), 80.0, 0.7),
+    Show(Fx::CrabLands, None, 40.0, 0.4),
+    Show(Fx::SpikesStart, None, 30.0, 0.4),
+    Show(Fx::Spikes, None, 30.0, 0.25),
+    Show(Fx::BallBursts, Some(Vec3::Y), 15.0, 0.3),
+    Show(Fx::Ring, None, 30.0, 0.5),
+];
+
+fn steps() -> Vec<Step> {
+    let shows_effects = std::env::args().any(|arg| arg == "--demo-effects");
+    let round = match demo::option("--demo-mode") {
+        _ if shows_effects => GALLERY,
+        mode if mode.is_some() && mode == ModeKind::CrabFight.number() => CRAB,
+        _ => ROUND,
+    };
+    ARRIVAL.iter().chain(round).copied().collect()
+}
+
+/// Tells the crab which clip to play.
+fn animate(animation: i32) {
+    demo::order([HostPacket::CrabAnimation { animation }]);
+}
+
+/// Lets the crab send a fire ball (0) or spikes (1) to a place that is seen from it.
+fn attack(world: &mut World, attack: i32, place: [f32; 3]) {
+    let place = world
+        .resource::<Boss>()
+        .place()
+        .transform_point(place.into());
+    let position = vector(place);
+    demo::order([HostPacket::CrabAttack { position, attack }]);
+}
 
 fn open(world: &mut World, panel: Panel) {
     world.resource_mut::<NextState<Panel>>().set(panel);
@@ -269,21 +431,104 @@ fn hold(world: &mut World, key: KeyCode, is_held: bool) {
     }
 }
 
-fn file(name: &str) -> PathBuf {
-    PathBuf::from(format!("target/lobby-{name}.png"))
+struct Tour {
+    steps: Vec<Step>,
+    step: usize,
+    /// Seconds in this step, and frames.
+    waited: f32,
+    frames: u32,
+    /// Seconds of an effect that runs.
+    shown: Option<f32>,
+    is_taken: bool,
+    /// Where the player is held, and what they look at.
+    seat: Option<(Vec3, Vec3)>,
 }
 
-#[derive(Default)]
-struct Tour {
-    step: usize,
-    /// Seconds in this step.
-    waited: f32,
-    is_taken: bool,
+impl Default for Tour {
+    fn default() -> Self {
+        Self {
+            steps: steps(),
+            step: 0,
+            waited: 0.0,
+            frames: 0,
+            shown: None,
+            is_taken: false,
+            seat: None,
+        }
+    }
+}
+
+impl Tour {
+    /// Returns whether the picture is there.
+    fn take(&mut self, world: &mut World, name: &str) -> bool {
+        let file = PathBuf::from(format!("target/lobby-{name}.png"));
+        if self.is_taken {
+            return file.exists() || self.waited > 5.0;
+        }
+        self.is_taken = true;
+        let _ = fs::remove_file(&file);
+        world
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(file));
+        false
+    }
+
+    /// Returns whether the picture of an effect that has begun so many seconds ago is there.
+    fn show(&mut self, world: &mut World, exhibit: Exhibit, seconds: f32) -> bool {
+        let mut time = world.resource_mut::<Time<Virtual>>();
+        let Some(shown) = &mut self.shown else {
+            if self.frames > SETTLING {
+                self.shown = Some(0.0);
+                time.set_relative_speed(SLOW_MOTION);
+                let _ = world.run_system_cached_with(start, exhibit);
+            }
+            return false;
+        };
+        *shown += time.delta_secs();
+        if *shown < seconds || !self.take(world, &format!("fx-{:?}", exhibit.0)) {
+            return false;
+        }
+        let mut time = world.resource_mut::<Time<Virtual>>();
+        time.set_relative_speed(1.0);
+        let mut shows = world.query_filtered::<Entity, With<particles::Show>>();
+        for show in shows.iter(world).collect::<Vec<_>>() {
+            world.despawn(show);
+        }
+        true
+    }
+}
+
+/// Starts an effect in front of the camera.
+fn start(
+    In((fx, way, distance)): In<Exhibit>,
+    cameras: Query<&GlobalTransform, With<FpsCamera>>,
+    mut sparks: Sparks,
+) {
+    for camera in &cameras {
+        let spot = Spot::At(camera.translation() + camera.forward() * distance);
+        match way {
+            Some(way) => sparks.play_turned(fx, spot, look_along(way)),
+            None => sparks.play(fx, spot),
+        };
+    }
+}
+
+/// Holds the player at a place in the air.
+fn sit(world: &mut World, (place, sight): (Vec3, Vec3)) {
+    let mut own = world.query::<(&mut Position, &mut LinearVelocity, &mut FpsLook)>();
+    for (mut position, mut velocity, mut look) in own.iter_mut(world) {
+        position.0 = place;
+        velocity.0 = Vec3::ZERO;
+        let way = sight - place;
+        look.yaw = (-way.x).atan2(-way.z).to_degrees();
+        look.pitch = way.y.atan2(way.xz().length()).to_degrees();
+    }
 }
 
 fn tour(world: &mut World, mut tour: Local<Tour>) {
     tour.waited += world.resource::<Time<Real>>().delta_secs();
-    let Some(step) = TOUR.get(tour.step) else {
+    tour.frames += 1;
+    let Some(&step) = tour.steps.get(tour.step) else {
         world.write_message(AppExit::Success);
         return;
     };
@@ -292,10 +537,10 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             action(world);
             true
         }
-        Wait(seconds) => tour.waited >= *seconds,
+        Wait(seconds) => tour.waited >= seconds,
         Watch(seconds) => {
             watch(world);
-            tour.waited >= *seconds
+            tour.waited >= seconds
         }
         Until(what, happens) => {
             let is_over = tour.waited > LONGEST_WAIT;
@@ -305,25 +550,33 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             }
             is_over || happens(world)
         }
-        Picture(name) => {
-            let file = file(name);
-            if !tour.is_taken {
-                tour.is_taken = true;
-                let _ = fs::remove_file(&file);
-                world
-                    .spawn(Screenshot::primary_window())
-                    .observe(save_to_disk(file));
-                false
-            } else {
-                file.exists() || tour.waited > 5.0
-            }
+        Picture(name) => tour.take(world, name),
+        Sit(place, sight) => {
+            let origin = world.resource::<Boss>().place();
+            tour.seat = Some((
+                origin.transform_point(place.into()),
+                origin.transform_point(sight.into()),
+            ));
+            true
         }
+        Clip(motion, seconds) => {
+            let (now, next) = world.resource::<Boss>().playing();
+            let clips = [Some(now), next.map(|(next, _)| next)];
+            let mut clips = clips.into_iter().flatten();
+            let is_there = clips.any(|clip| clip.motion == motion && clip.seconds >= seconds);
+            is_there || tour.waited > LONGEST_CLIP
+        }
+        Show(fx, way, distance, seconds) => tour.show(world, (fx, way, distance), seconds),
     };
+    if let Some(seat) = tour.seat {
+        sit(world, seat);
+    }
     if is_done {
-        *tour = Tour {
-            step: tour.step + 1,
-            ..default()
-        };
+        tour.step += 1;
+        tour.waited = 0.0;
+        tour.frames = 0;
+        tour.shown = None;
+        tour.is_taken = false;
     }
 }
 

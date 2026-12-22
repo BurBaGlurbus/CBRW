@@ -19,7 +19,7 @@ use fps_controller::{
             key,
         },
         movement::OwnMovement,
-        packet::{Delivery, PlayerId},
+        packet::{CHANNEL_FROM_HOST, Delivery, HostPacket, PlayerId},
         round::Effect,
         tables::{MAPS, MODES, ModeKind, net_map},
         transport::{Connection, Incoming, Link, MemoryLink, MemoryLobby},
@@ -31,7 +31,7 @@ use fps_controller::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -70,12 +70,27 @@ const REMARKS: [&str; 6] = [
     "one more round",
 ];
 
+/// What the host of the demo says instead of its own words, once somebody has put something
+/// in here.
+static ORDERS: Mutex<Option<Vec<HostPacket>>> = Mutex::new(None);
+
+/// Lets the host say this, and nothing of its own any more.
+pub fn order(packets: impl IntoIterator<Item = HostPacket>) {
+    let mut orders = ORDERS.lock().unwrap_or_else(PoisonError::into_inner);
+    orders.get_or_insert_default().extend(packets);
+}
+
+fn take_orders() -> Option<Vec<HostPacket>> {
+    let mut orders = ORDERS.lock().unwrap_or_else(PoisonError::into_inner);
+    orders.as_mut().map(std::mem::take)
+}
+
 pub fn is_wanted() -> bool {
     std::env::args_os().any(|arg| arg == "--demo-lobby" || arg == "--lobby-preview")
 }
 
 /// The number behind an option of the command line.
-fn option(name: &str) -> Option<usize> {
+pub fn option(name: &str) -> Option<usize> {
     let mut args = std::env::args().skip_while(|arg| arg != name);
     args.nth(1)?.parse().ok()
 }
@@ -353,7 +368,15 @@ fn run_host(lobby: &MemoryLobby, link: MemoryLink, end: &AtomicBool) {
     app.cleanup();
     let mut guests = Guests::new(LOBBY_SIZE as usize - 2);
     while !end.load(Ordering::Relaxed) {
-        app.update();
+        match take_orders() {
+            None => app.update(),
+            Some(orders) => app.world_mut().resource_mut::<Online>().act(|_, link| {
+                for packet in orders {
+                    let message = packet.encode();
+                    link.send(ME, CHANNEL_FROM_HOST, Delivery::Reliable, &message);
+                }
+            }),
+        }
         guests.update(lobby);
         thread::sleep(Duration::from_secs_f64(1.0 / RATE));
     }
