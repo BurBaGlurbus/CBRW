@@ -3,15 +3,11 @@
 //! Preparing a map takes up to a few seconds and needs nothing of the world. Online play does
 //! it in another thread while the loading screen shows.
 
-use super::import::{ensure_map_imported, maps_dir};
-use bevy::{
-    asset::RenderAssetUsages,
-    ecs::system::SystemParam,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    mesh::{Indices, PrimitiveTopology},
-    prelude::*,
-    render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
+use super::{
+    import::{ensure_map_imported, maps_dir},
+    paint::{Look, Paint, Textures, build_mesh, parse, read_vectors},
 };
+use bevy::{ecs::system::SystemParam, prelude::*};
 use fps_controller::{
     online::{
         level::{BuiltLevel, Level, OfMap, Parts, Piece},
@@ -20,20 +16,8 @@ use fps_controller::{
     },
     settings::NoDynamicShadow,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use std::{collections::HashMap, fs, io, path::Path};
-
-/// Colour and texture of one batch of triangles.
-#[derive(Deserialize, Clone)]
-struct Paint {
-    color: [f32; 4],
-    glow: [f32; 3],
-    gloss: f32,
-    metallic: f32,
-    alpha_mode: String,
-    texture: Option<(String, u32, u32)>,
-    normal: Option<(String, u32, u32)>,
-}
 
 #[derive(Deserialize)]
 struct BatchData {
@@ -78,13 +62,6 @@ struct SceneData {
     batches: Vec<BatchData>,
     #[serde(default)]
     parts: Vec<PartData>,
-}
-
-/// A material whose textures are still numbers.
-struct Look {
-    material: StandardMaterial,
-    texture: Option<usize>,
-    normal: Option<usize>,
 }
 
 struct Batch {
@@ -132,137 +109,17 @@ pub struct MapAssets<'w> {
     images: ResMut<'w, Assets<Image>>,
 }
 
-/// Reads the textures of a map. Several maps share the files.
-#[derive(Default)]
-struct Textures {
-    images: Vec<Image>,
-    known: HashMap<(String, bool), Option<usize>>,
-}
-
-impl Textures {
-    fn read(&mut self, root: &Path, of: &(String, u32, u32), is_color: bool) -> Option<usize> {
-        let (name, width, height) = of;
-        let images = &mut self.images;
-        let entry = self.known.entry((name.clone(), is_color));
-        *entry.or_insert_with(|| {
-            let pixels = fs::read(root.join(format!("{name}.rgba"))).ok()?;
-            let size = Extent3d {
-                width: *width,
-                height: *height,
-                depth_or_array_layers: 1,
-            };
-            if pixels.len() != 4 * (*width as usize) * (*height as usize) {
-                return None;
-            }
-            let format = if is_color {
-                TextureFormat::Rgba8UnormSrgb
-            } else {
-                TextureFormat::Rgba8Unorm
-            };
-            let usage = RenderAssetUsages::RENDER_WORLD;
-            let mut image = Image::new(size, TextureDimension::D2, pixels, format, usage);
-            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                ..ImageSamplerDescriptor::linear()
-            });
-            images.push(image);
-            Some(images.len() - 1)
-        })
-    }
-}
-
-impl Look {
-    fn new(paint: &Paint, textures: &mut Textures, root: &Path) -> Self {
-        let [red, green, blue, alpha] = paint.color;
-        let [glow_red, glow_green, glow_blue] = paint.glow;
-        let alpha_mode = match paint.alpha_mode.as_str() {
-            "blend" => AlphaMode::Blend,
-            "mask" => AlphaMode::Mask(0.5),
-            _ => AlphaMode::Opaque,
-        };
-        let is_opaque = alpha_mode == AlphaMode::Opaque;
-        let mut read = |of: &Option<_>, is_color| {
-            let of = of.as_ref()?;
-            textures.read(root, of, is_color)
-        };
-        Self {
-            texture: read(&paint.texture, true),
-            normal: read(&paint.normal, false),
-            material: StandardMaterial {
-                base_color: Color::srgba(red, green, blue, alpha),
-                flip_normal_map_y: true,
-                perceptual_roughness: (1.0 - paint.gloss).clamp(0.12, 1.0),
-                metallic: paint.metallic.clamp(0.0, 1.0),
-                emissive: LinearRgba::new(glow_red, glow_green, glow_blue, 1.0),
-                alpha_mode,
-                double_sided: !is_opaque,
-                cull_mode: is_opaque.then_some(Face::Back),
-                ..default()
-            },
-        }
-    }
-
-    fn add(
-        self,
-        images: &[Handle<Image>],
-        materials: &mut Assets<StandardMaterial>,
-    ) -> Handle<StandardMaterial> {
-        let image = |texture: Option<usize>| texture.map(|texture| images[texture].clone());
-        materials.add(StandardMaterial {
-            base_color_texture: image(self.texture),
-            normal_map_texture: image(self.normal),
-            ..self.material
-        })
-    }
-}
-
-/// The floats of a file, in groups.
-fn read_vectors<const N: usize>(file: &Path) -> io::Result<Vec<[f32; N]>> {
-    let bytes = fs::read(file)?;
-    let (words, _) = bytes.as_chunks();
-    let floats: Vec<f32> = words.iter().map(|word| f32::from_le_bytes(*word)).collect();
-    Ok(floats.as_chunks().0.to_vec())
-}
-
-/// Each vertex is a position, a normal and a place in the texture.
-fn build_mesh(vertices: &[[f32; 8]], has_normal_map: bool) -> Mesh {
-    let count = u32::try_from(vertices.len()).unwrap_or(0);
-    let positions: Vec<_> = vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
-    let normals: Vec<_> = vertices.iter().map(|v| [v[3], v[4], v[5]]).collect();
-    let uvs: Vec<_> = vertices.iter().map(|v| [v[6], v[7]]).collect();
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_indices(Indices::U32((0..count).collect()))
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    if has_normal_map {
-        let _ = mesh.generate_tangents();
-    }
-    mesh
-}
-
-fn parse<T: DeserializeOwned>(text: &str) -> io::Result<T> {
-    serde_json::from_str(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
-
-/// Reads a map, and imports it before if that has not happened yet.
-pub fn load(id: u32) -> io::Result<LoadedMap> {
+/// Reads a map, and imports it before if that has not happened yet. `report` gets the share
+/// that is done.
+pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
     let folder = ensure_map_imported(id)?;
     let text = fs::read_to_string(folder.join("scene.json"))?;
     let scene: SceneData = parse(&text)?;
     let level: Level = parse(&text)?;
-    let corners: Vec<Vec3> = read_vectors(&folder.join("colliders.bin"))?
-        .into_iter()
-        .map(Vec3::from_array)
-        .collect();
+    let corners = read_corners(&folder)?;
     let vertices: Vec<[f32; 8]> = read_vectors(&folder.join("vertices.bin"))?;
 
-    let root = maps_dir().join("textures");
-    let mut textures = Textures::default();
+    let mut textures = Textures::new(maps_dir().join("textures"));
     let mut batches = Vec::new();
     let mut rest = &vertices[..];
     for data in scene.batches {
@@ -270,12 +127,14 @@ pub fn load(id: u32) -> io::Result<LoadedMap> {
             return Err(io::Error::other(format!("level{id} has too few vertices")));
         };
         rest = others;
+        report(1.0 - rest.len() as f32 / vertices.len() as f32);
         if mine.is_empty() {
             continue;
         }
-        let look = Look::new(&data.paint, &mut textures, &root);
+        let look = Look::new(&data.paint, &mut textures);
+        let corners = (0..u32::try_from(mine.len()).unwrap_or(0)).collect();
         batches.push(Batch {
-            mesh: build_mesh(mine, look.normal.is_some()),
+            mesh: build_mesh(mine, corners, look.has_normal_map()),
             look,
             part: data.part,
             scroll: data.scroll,
@@ -284,7 +143,7 @@ pub fn load(id: u32) -> io::Result<LoadedMap> {
     let open_looks = scene.parts.iter().enumerate();
     let open_looks = open_looks
         .filter_map(|(part, data)| Some((part, data.open.as_ref()?)))
-        .map(|(part, paint)| (part, Look::new(paint, &mut textures, &root)))
+        .map(|(part, paint)| (part, Look::new(paint, &mut textures)))
         .collect();
     let srgb = |[red, green, blue]: [f32; 3]| Color::srgb(red, green, blue);
     Ok(LoadedMap {
@@ -302,15 +161,28 @@ pub fn load(id: u32) -> io::Result<LoadedMap> {
     })
 }
 
+/// The ground of a map and what the rules know about it, without its looks.
+pub fn load_ground(id: u32) -> io::Result<BuiltLevel> {
+    let (level, corners) = read_level(id)?;
+    Ok(level.build(&corners))
+}
+
 /// Only what the rules of an online game need to know about a map that is built elsewhere.
 pub fn load_facts(id: u32) -> io::Result<BuiltLevel> {
-    let folder = ensure_map_imported(id)?;
-    let level: Level = parse(&fs::read_to_string(folder.join("scene.json"))?)?;
-    let corners: Vec<Vec3> = read_vectors(&folder.join("colliders.bin"))?
-        .into_iter()
-        .map(Vec3::from_array)
-        .collect();
+    let (level, corners) = read_level(id)?;
     Ok(level.without_ground().build(&corners))
+}
+
+fn read_level(id: u32) -> io::Result<(Level, Vec<Vec3>)> {
+    let folder = ensure_map_imported(id)?;
+    let level = parse(&fs::read_to_string(folder.join("scene.json"))?)?;
+    Ok((level, read_corners(&folder)?))
+}
+
+/// The corners of the triangles that players can stand on.
+fn read_corners(folder: &Path) -> io::Result<Vec<Vec3>> {
+    let corners = read_vectors(&folder.join("colliders.bin"))?;
+    Ok(corners.into_iter().map(Vec3::from_array).collect())
 }
 
 impl LoadedMap {

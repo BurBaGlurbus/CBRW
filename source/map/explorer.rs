@@ -431,7 +431,7 @@ fn load_map_into_world(
 ) {
     let map = match prepared.0.take() {
         Some(map) if map.id == active_map.id => map,
-        _ => scene::load(active_map.id).expect("Failed to import map"),
+        _ => scene::load(active_map.id, |_| ()).expect("Failed to import map"),
     };
     active_map.name.clone_from(&map.name);
     active_map.category.clone_from(&map.category);
