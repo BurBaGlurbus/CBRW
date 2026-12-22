@@ -32,6 +32,7 @@ use fps_controller::{
     },
     settings::GameSettings,
 };
+use std::cmp::Reverse;
 
 /// So far in front of the walls the texts are, in metres. The coloured surface covers them.
 const IN_FRONT: f32 = 0.02;
@@ -282,7 +283,9 @@ fn write_scores(
         }
         let is_sorted = board.rankings.is_due(time.delta_secs());
         if is_sorted {
-            board.table.sort_by_key(|(player, _)| -score(player));
+            board
+                .table
+                .sort_by_key(|(player, _)| Reverse(score(player)));
         }
         if !board.looks.is_due(time.delta_secs()) {
             continue;

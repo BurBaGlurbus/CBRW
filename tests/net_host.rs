@@ -10,12 +10,14 @@ use fps_controller::net::items::{HeldItem, Item, SNOWBALL, Slot};
 use fps_controller::net::lobby::key;
 use fps_controller::net::movement::OwnMovement;
 use fps_controller::net::packet::{
-    CHANNEL_TO_HOST, ClientPacket, Delivery, HostPacket, LeaveReason, ModeState, PlayerId,
+    CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, Delivery, HostPacket, LeaveReason, ModeState,
+    PeerPacket, PlayerId,
 };
 use fps_controller::net::round::{Effect, Round};
 use fps_controller::net::session::{Leaving, Stage};
 use fps_controller::net::tables::{DORM, MODES, ModeKind, PRACTICE, WAITING_ROOM};
 use fps_controller::net::transport::{Link, MemoryLink, MemoryLobby};
+use fps_controller::net::wire::Blob;
 
 /// Two physics steps in a frame.
 const FRAME: f64 = 0.04;
@@ -265,6 +267,9 @@ impl Game {
                 let movement = own.map(|own| own.movement);
                 self.host
                     .update(self.now, &mut seat.link, &incoming, movement, &mut Flat);
+                for player in self.host.take_dismissed() {
+                    seat.client.dismiss(&seat.link, player);
+                }
             }
             let news = seat.client.update(self.now, &mut seat.link, &incoming, own);
             seat.client.fixed_step(STEP);
@@ -656,9 +661,88 @@ fn whoever_returns_at_once_is_let_in_again() {
     game.seats.retain(|seat| seat.id != 3);
     game.lobby.leave(3);
     game.join(3);
+    // The first thing that the host says must not get lost with the old connection.
+    game.frame();
+    let asked_to_load = |news: &News| matches!(news, News::LoadMap { .. });
+    assert!(game.seat(3).took_place(asked_to_load));
     game.run(4.0);
     assert!(game.everybody_sees_everybody(WAITING_ROOM));
     game.assert_no_complaints();
+}
+
+/// Steam cannot remove anybody, and a changed game does not go when it is told to.
+#[test]
+fn whoever_is_sent_away_is_gone_even_if_they_stay() {
+    let mut game = Game::new(3, &HostSettings::default());
+    game.enter_lobby();
+    game.host.kick(3);
+    game.frame();
+    assert!(game.seat(1).took_place(|news| *news == News::MemberLeft(3)));
+    let told = News::Left(Leaving::Told(LeaveReason::Kicked));
+    assert!(game.seat(3).took_place(|news| *news == told));
+
+    let step = PeerPacket::PlayerPosition { position: Vec3::X };
+    for _ in 0..50 {
+        let link = &mut game.seat(3).link;
+        link.send(1, CHANNEL_TO_HOST, Delivery::Unreliable, &step.encode());
+        game.frame();
+        assert!(game.seat(1).round().player(3).is_none());
+    }
+    // A kick is no ban.
+    game.seats.retain(|seat| seat.id != 3);
+    game.lobby.leave(3);
+    game.join(3);
+    game.enter_lobby();
+}
+
+/// What a member asks for costs the host far more than the question costs them.
+#[test]
+fn nobody_can_flood_the_host() {
+    let mut game = Game::new(3, &HostSettings::default());
+    game.enter_lobby();
+    game.run(2.0);
+    game.assert_no_complaints();
+    game.lobby.take_sent();
+    let inventory = |size| ClientPacket::SerializedInventory {
+        inventory: Blob(vec![7; size]),
+    };
+    let shown = |game: &Game| {
+        let sent = game.lobby.take_sent().into_iter();
+        let sent = sent.filter(|sent| sent.from == 1 && sent.channel == CHANNEL_FROM_HOST);
+        sent.filter(|sent| sent.bytes.len() > 4000).count()
+    };
+    game.seat(3).force(&inventory(100_000));
+    game.run(0.2);
+    assert_eq!(shown(&game), 0, "it is too large");
+    assert_eq!(game.host.take_complaints().len(), 1);
+
+    game.seat(3).force(&inventory(4000));
+    game.run(0.2);
+    assert_eq!(shown(&game), 2, "the others hear of it once");
+
+    let streamer_mode = false;
+    for _ in 0..100 {
+        game.seat(3)
+            .force(&ClientPacket::RequestToSpawn { streamer_mode });
+        game.seat(2).force(&ClientPacket::RequestAllPlayers);
+    }
+    game.run(0.2);
+    assert_eq!(shown(&game), 2, "one answer for each of them");
+    game.assert_no_complaints();
+    game.run(1.0);
+    game.seat(2).force(&ClientPacket::RequestAllPlayers);
+    game.run(0.2);
+    assert_eq!(shown(&game), 1, "a second later there is another answer");
+
+    for _ in 0..1000 {
+        game.seat(3).force(&inventory(4000));
+    }
+    game.run(0.2);
+    let passed_on = shown(&game);
+    assert!((20..200).contains(&passed_on), "{passed_on}");
+    assert!(!game.host.take_complaints().is_empty());
+    // The others play on.
+    assert!(game.seat(2).client.can_act());
 }
 
 #[test]

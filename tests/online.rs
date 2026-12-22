@@ -231,6 +231,20 @@ fn a_lobby_that_ends_leaves_nothing_behind() {
 }
 
 #[test]
+fn whoever_the_host_sends_away_vanishes() {
+    let mut game = Game::practice(&[FRIEND, STRANGER]);
+    game.wait_for_everybody();
+    game.run(0.5);
+    let mut online = game.app.world_mut().resource_mut::<Online>();
+    online.host().expect("the own lobby").kick(FRIEND);
+    // The friend's game hears of it, but Steam still counts the friend.
+    game.run(0.2);
+    assert!(game.online().link().members().contains(&FRIEND));
+    assert!(game.other(FRIEND).is_none());
+    assert!(game.other(STRANGER).is_some());
+}
+
+#[test]
 fn this_players_punch_pushes_whoever_is_in_front() {
     let mut game = Game::practice(&[FRIEND, STRANGER]);
     game.wait_for_everybody();

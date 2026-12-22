@@ -23,6 +23,8 @@ const CHAT_PERIOD: f64 = 0.6;
 /// `Chatbox..ctor` `0xEFE490`: `maxMsgLength` and `maxConsecutiveChars`.
 pub const LONGEST_MESSAGE: usize = 80;
 const LONGEST_REPETITION: usize = 4;
+/// Steam has no longer names. A changed host can send anything.
+const LONGEST_NAME: usize = 32;
 /// What the original writes in place of the words on its list.
 const REPLACEMENT: &str = "muck";
 /// `item` in [`ClientPacket::DamagePlayer`] for falls and deadly places.
@@ -140,6 +142,12 @@ impl Client {
             self.send_movement(link, own);
         }
         news
+    }
+
+    /// The host, who is this player, has sent somebody away. That player is gone at the next
+    /// [`update`](Self::update).
+    pub fn dismiss(&mut self, link: &dyn Link, player: PlayerId) {
+        self.session.dismiss(link, player);
     }
 
     /// One physics step: the other players' bodies move on.
@@ -529,7 +537,7 @@ impl Client {
             (HostPacket::ChatMessage { sender, name, text }, _) => shown_line(&text)
                 .map(|text| Effect::Said {
                     player: sender,
-                    name,
+                    name: trimmed(&name).chars().take(LONGEST_NAME).collect(),
                     text,
                 })
                 .into_iter()
@@ -712,6 +720,28 @@ mod tests {
         let crabs = "\u{1f980}!".repeat(40);
         let sent = line(&crabs).expect("a normal line");
         assert_eq!(sent.encode_utf16().count(), 80);
+    }
+
+    #[test]
+    fn the_names_of_a_changed_host_are_cut() {
+        let link = MemoryLobby::new().join(ME, "Me");
+        let mut client = Client::new(0.0, &link, false);
+        let mut name_of = |name: String| {
+            let text = "hi".to_owned();
+            let packet = HostPacket::ChatMessage {
+                sender: HOST,
+                name,
+                text,
+            };
+            match &client.hear(packet)[..] {
+                [Effect::Said { name, .. }] => name.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(name_of("Ann".into()), "Ann");
+        assert_eq!(name_of("Ann\nBob: hello".into()), "Ann Bob: hello");
+        assert_eq!(name_of("\n".repeat(5000)), "");
+        assert_eq!(name_of("ab".repeat(5000)), "ab".repeat(16));
     }
 
     #[test]

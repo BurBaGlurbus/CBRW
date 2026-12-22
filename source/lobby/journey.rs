@@ -77,17 +77,24 @@ pub struct Journey {
     /// The player waits for a lobby or for the first word of its host.
     is_joining: bool,
     trip: Option<Trip>,
+    /// Still loads a map that nobody waits for any more. It cannot be stopped, so the next
+    /// one waits for its end. Otherwise a host that changes its mind all the time would start
+    /// a loader each time.
+    late: Option<Loader>,
     /// The part of the game that the lobby needs now.
     goal: Option<AppMode>,
     /// Whom this player has banned since the program started.
     banned: BanList,
 }
 
+type Loader = JoinHandle<io::Result<Cargo>>;
+
 /// A map on its way into the game.
 pub struct Trip {
     pub map: i32,
     pub mode: i32,
-    loader: Option<JoinHandle<io::Result<Cargo>>>,
+    is_started: bool,
+    loader: Option<Loader>,
     cargo: Option<Cargo>,
     progress: Arc<Progress>,
     /// What the host says about it.
@@ -118,21 +125,45 @@ impl Journey {
     pub fn trip(&self) -> Option<&Trip> {
         self.trip.as_ref()
     }
+
+    /// Goes to another map or to none.
+    fn turn_to(&mut self, trip: Option<Trip>) {
+        let old = std::mem::replace(&mut self.trip, trip);
+        if let Some(loader) = old.and_then(|trip| trip.loader) {
+            self.late = Some(loader);
+        }
+    }
+
+    /// Starts to load the next map as soon as nothing else is loaded.
+    fn load_next(&mut self) {
+        self.late.take_if(|loader| loader.is_finished());
+        if let Some(trip) = &mut self.trip
+            && !trip.is_started
+            && self.late.is_none()
+        {
+            trip.start();
+        }
+    }
 }
 
 impl Trip {
-    fn start(map: i32, mode: i32) -> Self {
-        let progress = Arc::<Progress>::default();
-        let report = progress.clone();
+    fn new(map: i32, mode: i32) -> Self {
         Self {
             map,
             mode,
-            loader: Some(thread::spawn(move || load(map, &report))),
+            is_started: false,
+            loader: None,
             cargo: None,
-            progress,
+            progress: Arc::default(),
             waiting: LoadingState::Loading,
             is_told: false,
         }
+    }
+
+    fn start(&mut self) {
+        let (map, report) = (self.map, self.progress.clone());
+        self.loader = Some(thread::spawn(move || load(map, &report)));
+        self.is_started = true;
     }
 
     /// How much of the map is loaded.
@@ -147,7 +178,7 @@ impl Trip {
     /// `LoadingScreen.UpdateProgressText` `0x12AB830`.
     pub fn text(&self) -> String {
         if !self.is_told {
-            return if self.progress.is_imported.load(Ordering::Relaxed) {
+            return if !self.is_started || self.progress.is_imported.load(Ordering::Relaxed) {
                 format!("Loading map ({:.0}%)", 100.0 * self.share())
             } else {
                 "Reading map for the first time..".into()
@@ -270,7 +301,9 @@ fn leave(commands: &mut Commands, service: &Service, journey: &mut Journey) {
         service.lock().leave();
     }
     commands.remove_resource::<Online>();
+    journey.turn_to(None);
     *journey = Journey {
+        late: journey.late.take(),
         goal: Some(AppMode::Menu),
         banned: journey.banned.clone(),
         ..default()
@@ -382,7 +415,7 @@ fn follow(
         match item {
             News::LoadMap { map, mode } => {
                 journey.is_joining = false;
-                journey.trip = Some(Trip::start(*map, *mode));
+                journey.turn_to(Some(Trip::new(*map, *mode)));
                 journey.goal = Some(AppMode::Loading);
             }
             News::Waiting(state) => {
@@ -407,7 +440,7 @@ fn follow(
             }
             News::Round(Effect::Winner { .. }) => {
                 // It can also come while a map is loaded.
-                journey.trip = None;
+                journey.turn_to(None);
                 journey.goal = Some(AppMode::WinScreen);
             }
             News::Left(why) => {
@@ -444,6 +477,7 @@ fn unload(
     mut journey: ResMut<Journey>,
     mut notices: ResMut<Notices>,
 ) {
+    journey.load_next();
     let Some(trip) = &mut journey.trip else {
         return;
     };
@@ -543,5 +577,41 @@ pub fn install(app: &mut App) {
         let online = resource_exists::<Online>;
         app.add_systems(OnEnter(scene), enter_scene.run_if(online))
             .add_systems(OnExit(scene), leave_scene.run_if(online));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn only_one_map_is_loaded_at_a_time() {
+        let mut journey = Journey::default();
+        let (finish, wait) = mpsc::channel::<()>();
+        let slow = thread::spawn(move || {
+            let _ = wait.recv();
+            Err(io::Error::other("nobody wants this map any more"))
+        });
+        journey.turn_to(Some(Trip {
+            is_started: true,
+            loader: Some(slow),
+            ..Trip::new(3, 0)
+        }));
+        // There is no map with this number, so the loader ends at once.
+        for _ in 0..100 {
+            journey.turn_to(Some(Trip::new(-1, 0)));
+            journey.load_next();
+            assert!(!journey.trip.as_ref().unwrap().is_started);
+        }
+        journey.turn_to(None);
+        journey.turn_to(Some(Trip::new(-1, 0)));
+        assert!(journey.late.is_some());
+
+        finish.send(()).unwrap();
+        while !journey.trip.as_ref().unwrap().is_started {
+            journey.load_next();
+        }
+        assert!(journey.late.is_none());
     }
 }

@@ -465,6 +465,9 @@ fn exchange(
         for complaint in host.take_complaints() {
             debug!("{complaint:?}");
         }
+        for player in host.take_dismissed() {
+            online.client.dismiss(link, player);
+        }
     }
     if online.scene == Scene::Started {
         let safe = safe_players(online.client.round(), &world);

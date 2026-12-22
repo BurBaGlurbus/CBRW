@@ -17,6 +17,10 @@ use std::{collections::HashMap, ops::Range};
 
 /// Pixels around the letters of a picture, for the shadow and soft edges.
 const BORDER: f32 = 8.0;
+/// Graphics cards refuse larger pictures, and that would end the program. No text of the game
+/// comes near these limits.
+const LARGEST_PICTURE: f32 = 8192.0;
+const MOST_LETTERS: usize = 4000;
 /// Arial's letters are wider than Roboto's.
 const SYSTEM_FONT_SHARE: f32 = 0.94;
 /// The descriptions of the modes are lists. The sign in front of each line comes from a font
@@ -324,13 +328,13 @@ fn set_letters<'a>(fonts: &Fonts<'a>, caption: &Caption, size: f32) -> Option<Ve
     let spacing = caption.letter_spacing() * size;
     let mut letters: Vec<Letter> = Vec::new();
     let mut pen = 0.0;
-    for (span, color) in &caption.spans {
-        for sign in span.chars() {
-            let letter = letter(fonts, sign, size, *color)?;
-            let next = pen + letter.advance + if letter.ends_line { 0.0 } else { spacing };
-            letters.push(Letter { x: pen, ..letter });
-            pen = next;
-        }
+    let spans = caption.spans.iter();
+    let signs = spans.flat_map(|(span, color)| span.chars().map(|sign| (sign, *color)));
+    for (sign, color) in signs.take(MOST_LETTERS) {
+        let letter = letter(fonts, sign, size, color)?;
+        let next = pen + letter.advance + if letter.ends_line { 0.0 } else { spacing };
+        letters.push(Letter { x: pen, ..letter });
+        pen = next;
     }
     if let Room::Cut { width } = caption.room {
         let width = width * size / caption.size;
@@ -544,7 +548,8 @@ pub(super) fn lay_out<'a>(fonts: &Fonts<'a>, caption: &Caption, scale: f32) -> O
 
 /// Draws a text, with a border around it.
 fn draw(layout: &Layout, caption: &Caption) -> Canvas {
-    let mut canvas = Canvas::new(layout.size + 2.0 * BORDER, caption.main_color());
+    let size = (layout.size + 2.0 * BORDER).min(Vec2::splat(LARGEST_PICTURE));
+    let mut canvas = Canvas::new(size, caption.main_color());
     let pen = Pen {
         size: layout.letter_size,
         shadow: caption.shadow,
@@ -990,6 +995,18 @@ mod tests {
             assert_eq!(count("ababa", size), 5);
             assert_eq!(count("abababab", size), 5);
         }
+    }
+
+    #[test]
+    fn no_picture_is_too_large_for_the_graphics_card() {
+        let layout = Layout {
+            letters: Vec::new(),
+            letter_size: 20.0,
+            size: Vec2::new(40.0, 300_000.0),
+            step: 20.0,
+        };
+        let canvas = draw(&layout, &Caption::new("", 20.0, Color::WHITE));
+        assert_eq!((canvas.width, canvas.height), (56, 8192));
     }
 
     #[test]

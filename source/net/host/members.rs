@@ -26,6 +26,32 @@ impl BanList {
     }
 }
 
+/// How much a member may send. A packet costs one, and one more for every [`BYTES`].
+pub(super) struct Budget {
+    left: f64,
+    /// When the last packet was paid.
+    at: f64,
+}
+
+/// Enough for everything that has waited while a connection was gone.
+const MOST: f64 = 300.0;
+const PER_SECOND: f64 = 100.0;
+const BYTES: f64 = 512.0;
+
+impl Budget {
+    /// Returns `false` if there is not enough left for another packet.
+    pub fn pay(&mut self, now: f64, bytes: usize) -> bool {
+        self.left = (self.left + PER_SECOND * (now - self.at)).min(MOST);
+        self.at = now;
+        let price = 1.0 + bytes as f64 / BYTES;
+        let enough = self.left >= price;
+        if enough {
+            self.left -= price;
+        }
+        enough
+    }
+}
+
 /// `Client`: what the host remembers about a player over all maps.
 pub(super) struct Member {
     pub id: PlayerId,
@@ -45,6 +71,10 @@ pub(super) struct Member {
     pub inventory: Inventory,
     pub may_punch_at: f64,
     pub may_chat_at: f64,
+    /// When this player can be told once more about the own body and about everybody's.
+    pub shows_own_at: f64,
+    pub shows_all_at: f64,
+    pub budget: Budget,
 }
 
 impl Member {
@@ -61,6 +91,12 @@ impl Member {
             inventory: Inventory::default(),
             may_punch_at: f64::NEG_INFINITY,
             may_chat_at: f64::NEG_INFINITY,
+            shows_own_at: f64::NEG_INFINITY,
+            shows_all_at: f64::NEG_INFINITY,
+            budget: Budget {
+                left: MOST,
+                at: 0.0,
+            },
         }
     }
 }
@@ -122,6 +158,22 @@ impl Members {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_flood_empties_the_budget() {
+        let mut budget = Budget {
+            left: MOST,
+            at: 0.0,
+        };
+        // Twenty packets in every second, for ten minutes.
+        for number in 0..12_000 {
+            assert!(budget.pay(f64::from(number) / 20.0, 40));
+        }
+        let paid = (0..2000).filter(|_| budget.pay(600.0, 40)).count();
+        assert!((250..=300).contains(&paid), "{paid}");
+        assert!(!budget.pay(600.0, 40));
+        assert!(budget.pay(601.0, 40));
+    }
 
     #[test]
     fn a_free_number_goes_to_the_next_player() {

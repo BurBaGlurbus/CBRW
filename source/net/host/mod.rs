@@ -52,6 +52,13 @@ const GOAL_CHECK: f64 = 0.5;
 const BOULDERS: f64 = 1.0;
 /// `Client..ctor` `0xD38580`: the host ignores what comes sooner.
 const CHAT_PERIOD: f64 = 0.5;
+/// The original takes everything from everybody, and members have used that to stop the
+/// host's game. No unmodified game comes near these limits: it sends a few packets in a
+/// second, and only its signed cosmetics have more than a hundred bytes.
+const LARGEST_MESSAGE: usize = 16 * 1024;
+/// Seconds between two answers that tell somebody about a body that is already there, or
+/// about everybody's. The original asks every five seconds, until the first answer.
+const SHOW_PERIOD: f64 = 1.0;
 /// So many complaints are kept until somebody takes them.
 const MOST_COMPLAINTS: usize = 100;
 /// Physics steps in which the other players' bodies glide, and the most of them in a frame.
@@ -144,6 +151,8 @@ pub struct Host {
     outbox: Vec<Outgoing>,
     /// What players have asked for whose game shows the map before this host's own does.
     early: Vec<(PlayerId, ClientPacket)>,
+    /// Whom this host has sent away since somebody last asked.
+    dismissed: Vec<PlayerId>,
     /// Lobby settings that have changed.
     changed_data: Vec<(&'static str, String)>,
     complaints: Vec<Complaint>,
@@ -218,6 +227,7 @@ impl Host {
             outbox: Vec::new(),
             early: Vec::new(),
             changed_data: Vec::new(),
+            dismissed: Vec::new(),
             complaints: Vec::new(),
             choice: Choice::new(settings.maps, &settings.modes),
             map: DORM,
@@ -276,13 +286,21 @@ impl Host {
             if message.channel != CHANNEL_TO_HOST {
                 continue;
             }
+            let (from, size) = (message.from, message.bytes.len());
+            if size > LARGEST_MESSAGE {
+                self.complain(from, "?", "is too large");
+                continue;
+            }
             match InboundToHost::decode(&message.bytes) {
-                Ok(InboundToHost::Peer(packet)) => self.follow_movement(message.from, packet),
-                Ok(InboundToHost::Client(ClientPacket::ChatMessage { text })) => {
-                    self.pass_on_chat(message.from, link.name(message.from), text);
+                Ok(InboundToHost::Peer(packet)) => self.follow_movement(from, packet),
+                Ok(InboundToHost::Client(packet)) if self.is_flooded_by(from, size) => {
+                    self.complain(from, packet.name(), "comes too often");
                 }
-                Ok(InboundToHost::Client(packet)) => self.hear(message.from, packet, world),
-                Err(_) => self.complain(message.from, "?", "cannot be read"),
+                Ok(InboundToHost::Client(ClientPacket::ChatMessage { text })) => {
+                    self.pass_on_chat(from, link.name(from), text);
+                }
+                Ok(InboundToHost::Client(packet)) => self.hear(from, packet, world),
+                Err(_) => self.complain(from, "?", "cannot be read"),
             }
         }
         self.run(seconds, link.members().len(), world);
@@ -311,6 +329,13 @@ impl Host {
     /// [`MOST_COMPLAINTS`] of them.
     pub fn take_complaints(&mut self) -> Vec<Complaint> {
         std::mem::take(&mut self.complaints)
+    }
+
+    /// Takes the players whom this host has sent away. The client of its own player has to
+    /// forget them ([`Client::dismiss`](super::client::Client::dismiss)), because they stay
+    /// in Steam's lobby as long as they like.
+    pub fn take_dismissed(&mut self) -> Vec<PlayerId> {
+        std::mem::take(&mut self.dismissed)
     }
 
     /// Whether the lobby plays rounds, so that newcomers can only watch.
@@ -346,6 +371,7 @@ impl Host {
             return;
         }
         self.unregister(player);
+        self.dismissed.push(player);
         let reason = reason.into();
         self.send(player, &HostPacket::LobbyClosed { reason });
     }
@@ -413,6 +439,12 @@ impl Host {
             PeerPacket::PlayerPosition { position } => round.moved(from, position),
             PeerPacket::PlayerRotation { yaw, pitch } => round.turned(from, yaw, pitch),
         }
+    }
+
+    fn is_flooded_by(&mut self, player: PlayerId, message_size: usize) -> bool {
+        let now = self.now;
+        let member = self.members.get_mut(player);
+        member.is_some_and(|member| !member.budget.pay(now, message_size))
     }
 
     /// `ServerHandle.SendChatMessage` `0xBECDF0`. The sender gets nothing back.

@@ -135,6 +135,9 @@ pub struct Session {
     fading: bool,
     map: Option<(i32, i32)>,
     members: BTreeMap<PlayerId, Member>,
+    /// Whom this player has sent away as the host, and how often they had left the lobby
+    /// before. Steam cannot remove them, so they count as gone until they really leave.
+    dismissed: BTreeMap<PlayerId, u32>,
     streamer_mode: bool,
     /// When to tell the host that this computer loads the map.
     loading_starts: Option<f64>,
@@ -176,6 +179,7 @@ impl Session {
             fading: false,
             map: None,
             members: BTreeMap::new(),
+            dismissed: BTreeMap::new(),
             streamer_mode,
             loading_starts: None,
             admitted_at: None,
@@ -292,6 +296,11 @@ impl Session {
         true
     }
 
+    /// The host, who is this player, has sent somebody away.
+    pub fn dismiss(&mut self, link: &dyn Link, player: PlayerId) {
+        self.dismissed.insert(player, link.departures(player));
+    }
+
     /// Sends a packet to the host. Returns `false` for what must not be sent now or at all.
     pub fn send(&self, link: &mut dyn Link, packet: &ClientPacket) -> bool {
         let allowed = self.may_send(packet);
@@ -341,10 +350,15 @@ impl Session {
 
     /// Notices who came and who left (`SteamManager.PlayerJoinOrLeave` `0x1156F20`).
     fn follow_members(&mut self, link: &mut dyn Link, events: &mut Vec<Event>) {
-        let present = link.members();
-        if !present.contains(&self.me) {
+        let in_lobby = link.members();
+        if !in_lobby.contains(&self.me) {
             return self.leave(Leaving::LostLobby, events);
         }
+        self.dismissed.retain(|player, departures| {
+            in_lobby.contains(player) && link.departures(*player) == *departures
+        });
+        let is_wanted = |player: &PlayerId| !self.dismissed.contains_key(player);
+        let present: Vec<PlayerId> = in_lobby.iter().copied().filter(is_wanted).collect();
         let mut gone: Vec<PlayerId> = Vec::new();
         for (&player, member) in &self.members {
             let returned = player != self.me && link.departures(player) != member.departures;
@@ -354,7 +368,11 @@ impl Session {
         }
         for player in &gone {
             self.members.remove(player);
-            link.close(*player);
+            // Whoever is still there may just get a message: the first one of the host after
+            // they came back, or the last one before they go.
+            if !in_lobby.contains(player) {
+                link.close(*player);
+            }
             events.push(Event::MemberLeft(*player));
         }
         // The host can also leave before this player has seen anybody.

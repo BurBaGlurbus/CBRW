@@ -315,6 +315,9 @@ impl Lobbies for Steam {
                     {
                         if change.has_left {
                             *lobby.departures.entry(change.player).or_default() += 1;
+                            // Whoever comes back needs a new connection. It must not be this
+                            // one that is closed later, together with the first messages.
+                            close_session(change.player);
                         }
                         self.refresh_members();
                     }

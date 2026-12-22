@@ -32,7 +32,7 @@ pub trait Link: Send + Sync {
 
     /// How often this player has left the lobby since we came in. Whoever goes and returns
     /// between two looks at [`members`](Self::members) is new for everybody, although the
-    /// list is the same.
+    /// list is the same. The connection to them ends when they go.
     fn departures(&self, player: PlayerId) -> u32;
 
     /// The lobby owner, who is the host.
@@ -62,7 +62,8 @@ pub trait Link: Send + Sync {
     /// Lets a player open a connection to us (`SteamManager.NewAcceptP2P` `0x114EE90`).
     fn accept(&mut self, player: PlayerId);
 
-    /// Ends the connection to a player (`SteamManager.StopP2P` `0x114F9D0`).
+    /// Ends the connection to a player (`SteamManager.StopP2P` `0x114F9D0`). What is still on
+    /// its way to them gets lost.
     fn close(&mut self, player: PlayerId);
 }
 
@@ -263,5 +264,9 @@ impl Link for MemoryLink {
 
     fn accept(&mut self, _player: PlayerId) {}
 
-    fn close(&mut self, _player: PlayerId) {}
+    fn close(&mut self, player: PlayerId) {
+        if let Some(inbox) = self.lobby.state().inbox.get_mut(&player) {
+            inbox.retain(|message| message.from != self.me);
+        }
+    }
 }

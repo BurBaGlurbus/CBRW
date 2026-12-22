@@ -5,7 +5,7 @@ use super::super::packet::{HostPacket, ModeState, PlayerId};
 use super::super::tables::ModeKind;
 use super::super::wire::Blob;
 use super::modes::Rules;
-use super::{Host, SpawnArea, World};
+use super::{Host, SHOW_PERIOD, SpawnArea, World};
 use bevy::math::{Vec3, Vec3Swizzles};
 
 /// Bodies appear this far above the ground, except the host's own first one.
@@ -30,6 +30,13 @@ impl Host {
         }
         // The player asked again before the answer arrived.
         if let Some(position) = self.position(player) {
+            let now = self.now;
+            match self.members.get_mut(player) {
+                Some(member) if now >= member.shows_own_at => {
+                    member.shows_own_at = now + SHOW_PERIOD;
+                }
+                _ => return,
+            }
             if let Some(packet) = self.spawn_packet(player, position) {
                 self.send(player, &packet);
             }
@@ -73,6 +80,11 @@ impl Host {
     /// Everybody who is already there (`ServerHandle.GameRequestAllPlayers` `0xBEA8E0`).
     /// Nobody learns about the dead.
     pub(super) fn show_all_players(&mut self, to: PlayerId) {
+        let now = self.now;
+        match self.members.get_mut(to) {
+            Some(member) if now >= member.shows_all_at => member.shows_all_at = now + SHOW_PERIOD,
+            _ => return,
+        }
         for player in self.living() {
             let position = self.position(player).filter(|_| player != to);
             if let Some(packet) = position.and_then(|at| self.spawn_packet(player, at)) {

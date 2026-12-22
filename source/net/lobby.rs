@@ -84,6 +84,9 @@ pub enum HostKind {
     Unknown,
 }
 
+/// Strangers write the version, too. So much of it is shown.
+const LONGEST_VERSION: usize = 16;
+
 /// Why a lobby should not be joined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -130,8 +133,9 @@ impl LobbyInfo {
     /// accepted because Steam may deliver the settings later than the lobby.
     pub fn refusal(&self) -> Option<Refusal> {
         if !self.version.is_empty() && self.version != GAME_VERSION {
+            let shown = plain_text(&self.version);
             return Some(Refusal::WrongVersion {
-                host: self.version.clone(),
+                host: shown.chars().take(LONGEST_VERSION).collect(),
             });
         }
         (self.host == HostKind::Unmodified).then_some(Refusal::UnmodifiedHost)
@@ -358,6 +362,11 @@ mod tests {
                 host: "1.361".into()
             })
         );
+        let huge = "\n".repeat(8192);
+        let Some(Refusal::WrongVersion { host }) = lobby(&[("Version", &huge)]).refusal() else {
+            panic!("another version");
+        };
+        assert_eq!(host, " ".repeat(LONGEST_VERSION));
         let unmodified = lobby(&[("Version", "1.362"), ("AllMaps", "False")]);
         assert_eq!(unmodified.refusal(), Some(Refusal::UnmodifiedHost));
         assert_eq!(lobby(&[]).refusal(), None);
