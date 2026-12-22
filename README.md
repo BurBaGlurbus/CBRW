@@ -121,6 +121,7 @@ The first time you open one of these windows, the program reads the pictures, so
 - **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone.
 - All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Voice chat, cosmetics, and money do not exist here.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
+- The console says what happens on the way into a lobby: which map the host names, who is connected, and why a connection fails. `NOTES.md` ("The first test with the original") explains the lines.
 - What was tested: the protocol against the decompiled original, and whole games between copies of this program. A lobby shared with the original has not been tested yet; start with a private one among friends.
 
 Without Steam or other people, `--demo-lobby` shows the same windows and rounds with a made-up lobby.

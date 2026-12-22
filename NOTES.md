@@ -382,6 +382,25 @@ The protocol has not met an original game yet; that needs a private lobby with p
 - `tests/online.rs` and `tests/online_modes.rs` run the game's schedules without a window: moving parts, stones, tiles, slabs, lava, the crab, snowballs, melee, pick up and drop.
 - `--lobby-preview` walks through the windows and one round of any mode with a made-up host and writes pictures; the pictures were compared with the recording of the dorm and with the original's layouts, not with recordings of the modes, because there are none.
 
+### The first test with the original
+
+One person hosts a private lobby in the original (a host with mods, or one who knows that this program joins) and gives its number to the other, who enters it under "Find Game" or starts with `+connect_lobby <number>`. The console names every step, and the last line that appears tells where to look:
+
+| Line | It comes | If nothing follows |
+|---|---|---|
+| `Steam knows this program as Crab Game` | when Steam has accepted the program | |
+| `No Steam: …` | instead, when Steam is not running or the account does not own the game | the window says the same |
+| `In lobby …: … host Modified, …` | when Steam has let this player in, with the lobby's settings | `Not staying there` names the reason: the version, or a host without mods |
+| `The host has not named a map yet. Connection: …` | every 3 s until the host answers packet 6 | `Closed` or `Opening`: Steam finds no way to the host, and `No connection to player …` has Steam's own words. `Open`: the host ignores packets 0 and 6 |
+| `The host goes to map … with mode …` | with packet 9 | `The host's packet … is of no use` names what could not be read |
+| `Map … is loaded` | when this computer is done | from here on it sends packet 9 every second |
+| `The host lets this player wait: …` | with packet 10 | the host itself still loads |
+| `The host lets this player in` | with packet 11 | |
+| `This player stands in the map` | with the first packet 17 for this player | `The host has not placed this player …`: it ignores packet 11, or counts this player as a late comer |
+| `Movement comes straight from player … to …` | with the first packet 13 or 14 of each connection | whoever stands still while others see them walk has no connection to this player |
+
+Players appear only with the last four digits of their number. A host's own console says `Ignored … of player …: it …` once for each kind of packet that breaks a rule.
+
 ### Physics
 
 - **Layers.** Player (8) meets 6, 7, 8, 13, 14; Ground (6) meets 7, 8, 10, 16, 17; Object (7) meets 6, 7, 8, 10, 17; Item (10) meets 6, 7, 10; Projectile (17) meets 6, 7, 13; GroundOnly (16) meets 6; Default (0) only itself; Water (4) and Interact (9) nothing. Bullets see 6, 7 and 13, "ground" is 6, 7 and 8. Unity's rays ignore what they start inside of, sphere casts do not.
@@ -390,6 +409,7 @@ The protocol has not met an original game yet; that needs a private lobby with p
 - Dropped items get the original's box, the material "Item" (friction 0.6, the larger one counts), Unity's largest spin (7 rad/s) and sleep threshold. Every computer rolls them alone, as in the original; only the start and the pick up go through the host.
 - **Weapons push nothing.** `BulletPrefab.SetBullet` (100d6f0) and the blade (141eb50) only push objects with a `PhysicsObject`, and no online map has one that a bullet can hit. Bodies and their parts do stop bullets.
 - **Ladders exist.** 31 maps have 358 of them, 39 in the dorm. The climber is compared with the origin of the object, which is mostly 3 m above the lower end, not with the middle of the box. The worst difference to the importer's places is 0.005 m.
+- **What is ground for marks and blasts:** only layer 6. The crab and dead bodies are Object, so its spikes and marks come out of the floor below it, and a fire ball that bursts on them has its full strength.
 - Snow piles and four decorations of the dorm are on layers that no player meets; one can walk through them.
 - `Mathf.RoundToInt` rounds halves to the even number, and `System.Random` of the .NET Framework is rebuilt in `online/modes/blocks.rs`, because the falling blocks of all players come from one seed.
 - A light that Bevy moves in `PostUpdate` must not be despawned in the same schedule afterwards: `update_point_light_bounding_spheres` queues a plain insert for it and panics. Effects end in `Last`.
@@ -405,11 +425,12 @@ The protocol has not met an original game yet; that needs a private lobby with p
 - **Reliefs of the maps.** Unity packs normal maps as DXT5nm: the red is 1, the lean to the right is in the alpha, the lean upwards in the green. The maps took the red for the lean, so all 804 surfaces with a relief, in every one of the 67 maps, leaned far to one side: floors in the sun looked as if in the shade and took no shadows. `map::paint::unpack_relief` does what `UnpackScaleNormal` does, with the material's `_BumpScale` (0.2 to 3, and -5.86 for `IceWall`). Mean colours of `--map-preview` before and after: sand of level3 (87, 72, 53) and (194, 163, 118), wood of level38 (60, 39, 24) and (135, 88, 49), bricks of level48 (105, 92, 78) and (163, 140, 110). There is no recording of these maps to compare with; the dorm and the menu already unpacked theirs.
 - The textures of the maps have smaller copies now, as in the original, so far floors do not flicker. `QualitySettings` of the build starts with the level "Very Low", where anisotropic filters are off; that nothing chooses another level is inferred, because no readable class calls `SetQualityLevel`.
 
-### Map data (`scene.json` format 8)
+### Map data (`scene.json` format 9)
 
 - Every batch, collider and sign of something that moves, breaks or belongs to one mode names its `part`. Colliders also name the material they are drawn with (`look`), because the pieces of a hit wall are made of it. Of the 2573 solid colliders 36 have none.
 - Signs (`importers/map_signs.py`): 69 round clocks, 69 freeze clocks, 68 hat boards, 15 hill boards, the three texts and the coloured panel of Bustling Buttons and the countdown of the dorm. The coloured panel covers the texts in the original too, the round clock of the dorm hangs inside the large screen, and that of the tile map level41 behind the wall of clouds.
 - Kinds of parts by level: statue 3, 4, 46; stones 5, 6, 15, 16, 17, 35, 45, 49; platforms 10, 51, 52, 54; falling blocks 19, 31, 32; slab 38, 39, 40; stage 43; boulders and rising lava 47; pulsing lava 62; crab 64, 65, 66; walls of light 43, 50, 59, 60, 61, 63; a shaking camera on the train 25. The shadow of the slab grows only below the slab.
+- 38 levels have a surface that splashes (`WaterSplash` 1296950), all of them boxes: lava in 47 and 62, which rises and falls with its box, and water in the others, in 50, 59, 60, 61 and 63 only for King of the Hill. Whoever comes in with at least 2 m/s splashes, once in 0.5 s for each player and surface, if the camera is within 50 m. Every computer finds that out alone.
 - 23 levels have snow piles (6 to 41 each). Other shared objects are the ready button of the dorm, the stones, and leftovers in 23, 46 and 53.
 - "Stylized/Water" (water, lava, milk) stays one colour with some glow. "AdultLink/HoloShield" (the walls of light and the crab's ring) is repeated: with `f = (1 − N·V)²` as the opacity its colour is `main · brightness(pattern at 0.1·uv + t·(0.1, −0.1)) + edge · f`; the four materials of the game differ only in the two colours, which reach 7.1 times white.
 - `level55`, the win screen, is imported like a map but is not in the catalog.
@@ -417,8 +438,8 @@ The protocol has not met an original game yet; that needs a private lobby with p
 ### Figures
 
 - A humanoid pose of Unity says where the centre of the body is. That centre is `Σ mass(b)·centre(b)` over the 20 body bones, where the centre of a bone is the mean of certain joints (`MIDDLES` in `figures/human.rs`). With it the avatar's own rest pose comes out with an error of 5e-7. How a twist is shared between a bone and its child follows public descriptions of Unity.
-- `OnlinePlayer` (sharedassets2 go332) uses the controller "PlayerModel": walk and run blend by speed (13 m/s is full, followed with 5/s), crouch, slide from 10 m/s, jump and fall; the arms reach for the grips of the held item with two bones, and swing with the clip "Melee0". `PlayerEyes` (174a0b0, 174ad00, 174a130) looks at the nearest head within 30 m and 70 degrees, chosen every second.
-- Names hang 0.027 m above the head, 0.408 m high, and are cut with an ellipsis at 3.97 m.
+- `OnlinePlayer` (sharedassets2 go332) uses the controller "PlayerModel": walk and run blend by speed (13 m/s is full, followed with 5/s), crouch, slide from 10 m/s, jump and fall; the arms reach for the grips of the held item with two bones, and swing with the clip "Melee0". `PlayerEyes` (174a0b0, 174ad00, 174a130) looks at the nearest head within 30 m and 70 degrees, chosen every second, no matter whether its owner lives.
+- Names hang 0.027 m above the head, 0.408 m high, and are cut with an ellipsis at 3.97 m. Streamer mode (one's own or that of the named player) empties only these. The list of players, the board in the dorm and the signs of Bustling Buttons always show the name from Steam (`PlayerManager.SetPlayer` ee08e0), and also those of dead players.
 - Hair is dark (0.1533, 0.1063, 0.0861) until the packet with somebody's inventory is known and (0.4151, 0.2350, 0.1351) afterwards and on ragdolls, because the original only then dresses them. The cosmetics themselves are not drawn.
 - Teams wear the clothes of `TileManager.TeamToClothes` and `DodgeballSpawnManager.TeamToClothes`.
 - Outlines (`DetectItems.Outline` bddf00, "Custom/Outline Mask" and "Outline Fill") are as wide as 7 thousandths of the distance, so they look the same from everywhere: things that can be used are outlined through walls, tagged players and the crown only where they are seen. The original marks the inside in a stencil buffer, here the picture's alpha does it.
@@ -436,14 +457,16 @@ The protocol has not met an original game yet; that needs a private lobby with p
 
   The player moved the mouse meanwhile, which this comparison leaves out.
 - Recoil: `ItemData.recoil` (Rifle 10, Pistol 6, Revolver 40, Double Barrel 35) turns the view and really moves the aim; it rises with 40/s and comes back with 4/s. `viewModelRecoil` (1, 1), (1, 2), (1.5, 3), (1.5, 2) throws the gun back by 0.5 m and up by 20 degrees for each unit.
+- `EquipItem` (1019530) makes a new object even when the key of the held item is pressed again: it comes up anew with its sound, rests for 0.5 s, and a blow that was on its way is lost. An empty gun or hand rests after a click as long as after a shot.
+- The Revolver, which no mode of the list hands out, looks for bodies within 0.7 m of the aim when the ray itself meets nobody (`ItemGun.LocalUse` 118b830), and throws its shooter back with 8 m/s.
 - A shot starts at the tip that is drawn in the hand (`Muzzle`). The tips of all guns are turned by 180 degrees in the prefabs. All guns use `BulletPrefab` (go268), only the Revolver the one with paint (go269); they fly 500 m/s, and 200 m/s when a shot has several.
 
 ### Particles and marks
 
-`importers/unity_particles.py` exports every value of the 31 effects that online play shows, and `source/effect/particles` runs them. Rules that are easy to get wrong:
+`importers/unity_particles.py` exports every value of the 33 effects that online play shows, and `source/effect/particles` runs them. Rules that are easy to get wrong:
 
 - `moveWithTransform` 0 means that particles live in the space of their object, 1 in the world. Scaling mode "Local" only counts the object's own scale. Steps are at most 0.03 s (TimeManager), whatever the simulation speed.
-- What a speed has above its limit shrinks by `(1 − dampen)^(60·dt)`. After a hit `v' = (v − n(v·n)(1 + bounce))·(1 − dampen)`. A point of a trail lives for its share of the life of its particle. Billboards never fill more than half of the picture's height.
+- What a speed has above its limit shrinks by `(1 − dampen)^(60·dt)`. After a hit `v' = (v − n(v·n)(1 + bounce))·(1 − dampen)`; a particle that has lost all of its speed still falls on when what it lies on goes away. It touches things with `radiusScale` times half of its size (0.6 for the money, 1 for all others). A point of a trail lives for its share of the life of its particle. Billboards never fill more than half of the picture's height.
 - `BulletPrefab` lets the tracer and the smoke line run from the tip to the hit; `ItemMelee` (141eb50), not its copies 1420ac0 and 141c890, puts the marks. `Decals` (117ce40, 1174440) keeps 50 marks for each map; a cut and a bullet hole are 0.2 m wide, paint 0.6 m.
 - `GlassBreak.BreakGlass` (1087450), `LavaPiece.Break` and `FinalBreak` (17b7b80, 17ba580) choose the pieces by the map: glass in 5 and 45, ice in 6, 35 and 52, rock in 15, 16, 17, 49, 51 and 54, sand in 10.
 - Never shown in the original, so left out: `ObjectHitFx` (go225), the swing trails of Katana and Bomb, and the projected circle below the crab's marks, whose projector ignores the ground.
@@ -459,7 +482,12 @@ The protocol has not met an original game yet; that needs a private lobby with p
 - `source/lobby/effects/sounds.rs` lists every sound of a round with its loudness, pitch and range from the audio sources in the prefabs. Logarithmic sources fall with `near / distance` up to `far`; others follow their own curve. Doppler uses 343 m/s.
 - `FallDamage` (0.65, pitch 0.9 to 1.1) is played by `PlayerStatus.DamagePlayer` (103b3b0) for all damage with the source −2, so also for lava, blocks and the train, and not when somebody lands.
 - `MusicController` (13a9aa0, 13aabb0): the loudness is the setting squared, songs fade. The song belongs to the mode; Bomb Tag speeds it up towards the end, Lights Out changes to "Scary" with the light. Alerts come before the music starts, and the music stops at once when a round ends.
-- `RedLightStatue` (1450bd0, 1450ae0, 1450b90): the alarm sounds only at the host.
+- `RedLightStatue` (1450bd0, 1450ae0, 1450b90): the alarm sounds only at the host, for everybody who is caught or does not arrive in time.
+- **One source, one sound.** Where the original plays through one audio source, a new sound cuts off the last one: `PunchPlayers.sfx` for this player's punches and for every push (`PushPlayer` 17c07f0: fists, bouncing things, rings, blasts), the statue's `otherSfx`, and the source of each falling block. When the crab appears, all of its sources sound at once, because they play on awake.
+- `GameMode.Update` (105d330) ticks with each of the last five seconds, before the round as well, with a loudness of (1 − s/5)/2 + 1/2; `Riser` begins with the first of them in a map. The clock on the screen follows only once a second and is no measure for it.
+- A round's music gets faster with `totalRoundTime`, the time that was planned at the start, also for somebody who comes later.
+- Sounds that loop, and the whistling of a snowball, end with their thing; a shot outlives its gun. Without a sound device Bevy never removes a sound, so those that have not begun after 10 s are dropped. A sound must not be despawned in `PostUpdate`: Bevy begins the new ones there with a plain insert, and the program ended when a new sound had lost its thing in the same frame. Voices end in `Last`.
+- **Shaking** (`CameraShaker`): hits, pushes and shots ask for the setting "Camera Shake". Shaking ground (`ShakeWithPresetAndRatio` 11eb390: landing blocks, the crab) does not, and reaches every camera by its own distance, also that of somebody who watches.
 - Steps of others (`FootstepOnTouch` 1703c70): a ball of 0.166 m on each toe; every collider that it newly touches is one step, with smoke, and heard up to 20 m (10 m from 20 living players on). No map has an object with the tag "Grass", so the grass steps are never heard.
 
 ### Damage and deaths
@@ -477,6 +505,7 @@ The protocol has not met an original game yet; that needs a private lobby with p
 - It appears 2.5 s after the start and attacks 5 s later. Damage per snowball is c / (living players), with c = 5, 6, 7, 8 and 5 for 1, 2 to 4, 5 to 10, 11 to 20 and more players; the difficulty rises at 75, 50 and 25 health.
 - Fire balls fall with 90 m/s along a ray of 5000 m; the mark on the ground closes in the time that this takes. At the outer rim of a blast the push is slightly negative, so it pulls.
 - The clips "CrabDeath" and "Dead" switch the push of the hips off. Places of its attacks, seen from its middle: slam (0, −5.074, −26.523) at 1.9833 s, spikes (0.005, −4.708, −21.87) at 0.7333 s and (0.005, −8.044, −21.482) at 0.8333 s. An ignored test compares them with the clips.
+- Its landing and its claw shake with `HeavyShake`. The ring throws from its lower child at (0, −0.18, 0) times its size. The host's crab goes on after the end of the round until the next map is loaded.
 - Quirks that are kept: its legs walk all the time while it has a target, because the original asks for a timer by a name that the obfuscator has changed; its health bar never goes away.
 
 ### Win screen (`level55`)
@@ -489,14 +518,15 @@ The protocol has not met an original game yet; that needs a private lobby with p
 
 - All 17 modes of the lobby settings, the dorm and Practice are run by `net::host`, with the rules, spawns and choices of `GameServer` and `GameLoop`: 20 s countdown (3 s when all are ready) from 60 % and at least two ready players, 11 s freeze, 7 s after a round, 10 s for loading, prize 1,000,000 for each living player.
 - Changed on purpose: questions of players who are in a map before the host are kept, not lost; whoever is let in by the time limit counts as loaded; packets that would break clients in their loading screen are left out; Bustling Buttons skips players who are dead or gone; a round whose last bomber left ends 5 s after the fuse. Money does not exist.
+- **Limits that the original lacks.** The host reads messages of up to 16 KB, and from each member 300 packets at once and 100 more every second; it answers the same question for all players once a second. Names are cut to 32 letters, versions to 16, captions to 4000 letters or 8192 pixels. A host that names one map after the other starts one loader at a time. Steam cannot remove anybody from a lobby, so whoever is kicked is treated as gone until they really leave.
 - Kept although odd: a seeker who catches the last other player is eliminated with them; the sides of Dodgeball are drawn once.
 
 ### Known differences
 
-- **Not there:** voice chat, cosmetics, the players' Steam pictures, "Inventory" in the pause menu, Steam's overlay window for invitations (friends are invited from a list instead), sounds that belong to maps (wind, sea, radios, the hum of walls of light), distance fog (34 of the 67 maps have it), reflections of the surroundings, the reverberation of the win screen's lamps.
+- **Not there:** voice chat (and so the button to mute somebody), the mode Standoff, which no lobby can choose, cosmetics, the players' Steam pictures, "Inventory" in the pause menu, Steam's overlay window for invitations (friends are invited from a list instead), sounds that belong to maps (wind, sea, radios, the hum of walls of light), distance fog (34 of the 67 maps have it), reflections of the surroundings, the reverberation of the win screen's lamps.
 - **Rolls differently everywhere, as in the original:** dropped items, bodies, boulders between two packets.
 - **Decided by geometry instead of by the solver:** being caught by the slab (more than 0.05 m inside a solid cell), the ring of the crab (a solid ring against a cylinder), what the eyes point at (ready button and snow piles are balls for the search).
-- **Left out:** the push of the 90 m/s ball itself, the start turn of a dropped Double Barrel, shadows of the muzzle's light, rounded corners of trails, collisions of particles with anything but the map.
+- **Left out:** seven of the eight tracers of a Double Barrel, which unmodified hosts punish anyway, the sounds of pushes and splashes in the Map Explorer, the push of the 90 m/s ball itself, the start turn of a dropped Double Barrel, shadows of the muzzle's light, rounded corners of trails, collisions of particles with anything but the map.
 - **Follows public descriptions instead of the engine's code:** the field of the particles' noise, gravity of scaled particle systems, independent random numbers for each axis, and how a placed sound is spread over two speakers.
 - Shadow strengths between 0 and 1 (level3, level46) are full shadows. Doors of level9 and level22 and two balls of level48 do not move. Hurtboxes stand still while the figure moves.
 - The loading film is a turning ring, message boxes grow with their text, long names end in an ellipsis, and texts scale with the height of the window only.
