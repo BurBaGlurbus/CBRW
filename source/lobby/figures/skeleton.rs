@@ -60,6 +60,15 @@ impl<'a> Skeleton<'a> {
             rotation(Quat::from_rotation_x(pitch.to_radians()));
     }
 
+    /// Goes from this pose to another one by a share of the way.
+    pub fn blend(&mut self, other: &Self, share: f32) {
+        for (place, other) in self.places.iter_mut().zip(&other.places) {
+            place.translation = place.translation.lerp(other.translation, share);
+            place.rotation = place.rotation.lerp(other.rotation, share);
+            place.scale = place.scale.lerp(other.scale, share);
+        }
+    }
+
     /// Turns a node towards a point outside the figure.
     pub fn look_at(&mut self, node: usize, target: Vec3) {
         let above = self.figure.nodes[node].parent.map(|node| self.whole(node));

@@ -3,6 +3,7 @@
 //! Places and sizes were read from the canvas of `level2`.
 
 mod alerts;
+mod boss;
 mod inventory;
 mod panels;
 pub mod roster;
@@ -91,6 +92,7 @@ fn spawn(mut commands: Commands, mode: Res<State<AppMode>>) {
         status::spawn(hud);
         inventory::spawn(hud);
         panels::spawn(hud);
+        boss::spawn(hud);
         alerts::spawn(hud);
     });
 }
@@ -117,6 +119,7 @@ pub fn install(app: &mut App) {
     status::install(app);
     inventory::install(app);
     panels::install(app);
+    boss::install(app);
     alerts::install(app);
     roster::install(app);
 }

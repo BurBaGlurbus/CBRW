@@ -205,6 +205,23 @@ pub const STATUE_TURNS: Sound = Sound::placed(&["StatueTurn"], 0.9, falling(20.0
 pub const STATUE_ALARM: Sound = STATUE_TURNS.with(&["StatueAlarm"]);
 pub const STATUE_SCANS: Sound = Sound::placed(&["StatueScan"], 0.5, falling(20.0, 700.0)).looping();
 
+// The crab
+pub const CRAB_HUMS: Sound = Sound::placed(&["CrabAmbience"], 1.0, falling(16.0, 100.0)).looping();
+pub const CRAB_JUMPS: Sound = Sound::placed(&["CrabJump"], 1.0, falling(30.0, 300.0));
+pub const CRAB_SLAMS: Sound = CRAB_JUMPS.with(&["SlamWindup"]);
+pub const CRAB_RAINS: Sound = CRAB_JUMPS.with(&["CrabRain"]);
+pub const CRAB_DIES: Sound = Sound::placed(&["CrabDeath"], 1.0, falling(20.0, 200.0));
+pub const CRAB_LANDS: Sound =
+    Sound::placed(&["HitGroundHard"], 1.0, falling(50.0, 200.0)).pitched(0.6, 0.7);
+pub const SPIKES_START: Sound = CRAB_LANDS.with(&["CrabBallExplode"]);
+pub const BALL_BURSTS: Sound = SPIKES_START.louder(0.75);
+pub const SPIKES_RISE: Sound = Sound::placed(&["SpikesStart"], 1.0, falling(5.0, 40.0));
+pub const GROUND_RUMBLES: Sound = Sound::placed(&["SpikesRumbling"], 0.8, falling(20.0, 300.0));
+pub const BALL_FALLS: Sound = Sound::placed(&["BallSpawn"], 0.705, falling(30.0, 300.0));
+pub const BALL_BURNS: Sound = Sound::placed(&["Fireball_ambient"], 0.75, falling(12.0, 100.0))
+    .doppler(3.0)
+    .looping();
+
 // The win screen
 pub const CHEERS: Sound = Sound::flat(&["Cheering"], 0.35).looping();
 
@@ -280,7 +297,7 @@ pub fn hit(item: i32) -> Option<Sound> {
     Some(HIT_THING.with(clips(item)?.hit))
 }
 
-/// It belongs to the place in which the player is, and ends with it.
+/// A sound or an effect of the place in which the player is. It ends with that.
 #[derive(Component)]
 pub struct OfScene;
 
@@ -293,6 +310,7 @@ pub enum Lasting {
     Siren,
     StageClock,
     Scan,
+    Crab,
 }
 
 impl Lasting {
@@ -304,6 +322,7 @@ impl Lasting {
             Self::Siren => SIREN,
             Self::StageClock => STAGE_CLOCK,
             Self::Scan => STATUE_SCANS,
+            Self::Crab => CRAB_HUMS,
         }
     }
 }
@@ -397,7 +416,8 @@ impl Speaker<'_, '_> {
 
 pub(super) fn fall_silent(mut commands: Commands, voices: Query<Entity, With<OfScene>>) {
     for voice in &voices {
-        commands.entity(voice).despawn();
+        // Some are part of others.
+        commands.entity(voice).try_despawn();
     }
 }
 

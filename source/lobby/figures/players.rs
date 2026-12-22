@@ -3,16 +3,14 @@
 //! this is sent, every client works it out from places, views and a few events.
 
 use super::{
+    eyes::Eyes,
     held::Hold,
     models::{Joint, Models, Puppet, Workshop},
     moves::{Moves, Senses},
     outline::{Line, Lines},
     skeleton::Skeleton,
 };
-use crate::{
-    lobby::{hud::Every, is_online},
-    map::paint::Coat,
-};
+use crate::{lobby::is_online, map::paint::Coat};
 use bevy::prelude::*;
 use fps_controller::{
     controller::{FpsCamera, FpsController},
@@ -31,13 +29,11 @@ use fps_controller::{
 };
 use std::collections::HashMap;
 
-/// `PlayerEyes`: eyes find somebody within so many metres once in so many seconds, and turn
-/// so many degrees at most.
+/// `PlayerEyes`: metres and degrees.
 const SIGHT: f32 = 30.0;
-const GLANCES: f32 = 1.0;
 const WIDEST_GLANCE: f32 = 70.0;
 /// The object "Head" of this player's own body, above its middle.
-const OWN_FACE: Vec3 = Vec3::new(0.0, 0.911, 0.0);
+pub const OWN_FACE: Vec3 = Vec3::new(0.0, 0.911, 0.0);
 
 /// The skins that are seen. "shirt" lies below them and only lends its outline.
 const WORN: [&str; 4] = ["body", "sweater", "trousers", "hair"];
@@ -47,19 +43,13 @@ const OUTLINED: [&str; 2] = ["shirt", "trousers"];
 /// Dodgeball dresses whoever stands so far from the middle (`DodgeballTeamToClothesTrigger`).
 const SIDE: std::ops::Range<f32> = 2.0..39.0;
 
-/// Where the eyes go.
-struct Gaze {
-    looks: Every,
-    target: Option<PlayerId>,
-}
-
 /// The figure of one player. It hangs on the entity with [`OtherPlayerModel`].
 #[derive(Component)]
 pub struct Doll {
     puppet: Puppet,
     moves: Moves,
     hold: Hold,
-    gaze: Gaze,
+    eyes: Eyes,
     /// Sweater and trousers, which get the colour of a team.
     clothes: Vec<Entity>,
     team: Option<usize>,
@@ -91,10 +81,7 @@ impl Doll {
             puppet,
             moves: Moves::default(),
             hold: Hold::new(models),
-            gaze: Gaze {
-                looks: Every::after(GLANCES),
-                target: None,
-            },
+            eyes: Eyes::new(SIGHT, WIDEST_GLANCE),
             clothes,
             team: None,
             line: None,
@@ -293,7 +280,7 @@ fn pose_dolls(
     }
     let node = |name: &str| models.player.node(name);
     let (head, mouth, crest) = (node("Head"), node("Jaw_upper"), node("NamePosition"));
-    let eyes = [node("Eye.L"), node("Eye.R")];
+    let eyes: Vec<usize> = ["Eye.L", "Eye.R"].into_iter().filter_map(node).collect();
 
     for (entity, model, above, turn, mut doll) in &mut dolls {
         let Some(player) = round.player(model.0).filter(|player| player.alive) else {
@@ -324,18 +311,13 @@ fn pose_dolls(
         doll.hold
             .step(seconds, player.body.pitch, models, &mut skeleton);
 
-        doll.gaze
-            .step(seconds, model.0, body.translation, camera, &faces);
-        let target = doll.gaze.target.and_then(|target| faces.get(&target));
+        let others = faces.iter().filter(|(id, _)| **id != model.0);
+        let others = others.map(|(id, (place, _))| (*id, *place));
+        doll.eyes.choose(seconds, body.translation, camera, others);
+        let target = doll.eyes.target().and_then(|target| faces.get(&target));
         if let (Some((_, face)), Some(head)) = (target, head) {
-            let head = skeleton.whole(head);
             let target = back * (face - place.translation);
-            let way = target - head.translation;
-            if head.forward().angle_between(way) <= WIDEST_GLANCE.to_radians() {
-                for eye in eyes.into_iter().flatten() {
-                    skeleton.look_at(eye, target);
-                }
-            }
+            doll.eyes.turn(&mut skeleton, head, &eyes, target);
         }
 
         let outside = |node: Option<usize>| {
@@ -354,33 +336,6 @@ fn pose_dolls(
         {
             *transform = place;
             visibility.set_if_neq(Visibility::Inherited);
-        }
-    }
-}
-
-impl Gaze {
-    /// Chooses whom to look at (`PlayerEyes.UpdateTarget` `0x174AD00`). Whoever was chosen
-    /// stays the target while nobody else is near.
-    fn step(
-        &mut self,
-        seconds: f32,
-        me: PlayerId,
-        place: Vec3,
-        camera: Option<Vec3>,
-        faces: &HashMap<PlayerId, (Vec3, Vec3)>,
-    ) {
-        if !self.looks.is_due(seconds) {
-            return;
-        }
-        if camera.is_none_or(|camera| camera.distance(place) >= SIGHT) {
-            self.target = None;
-            return;
-        }
-        let others = faces.iter().filter(|(id, _)| **id != me);
-        let distances = others.map(|(id, (other, _))| (*id, other.distance(place)));
-        let nearest = distances.min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((id, _)) = nearest.filter(|(_, distance)| *distance < SIGHT) {
-            self.target = Some(id);
         }
     }
 }

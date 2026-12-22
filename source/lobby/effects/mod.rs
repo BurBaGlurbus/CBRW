@@ -1,11 +1,15 @@
-//! What is heard of a round: music, the sounds of the round itself, of the fights and of the
-//! things in the map.
+//! What is heard of a round (music, the sounds of the round itself, of the fights and of the
+//! things in the map) and the particle effects that belong to it.
 
+mod crab;
 mod fights;
 mod maps;
 mod music;
 mod rounds;
 mod sounds;
+mod sparks;
+
+pub use sparks::Sparks;
 
 use crate::AppMode;
 use bevy::prelude::*;
@@ -15,6 +19,7 @@ pub fn install(app: &mut App) {
     rounds::install(app);
     fights::install(app);
     maps::install(app);
+    crab::install(app);
     for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
         app.add_systems(OnExit(scene), sounds::fall_silent);
     }

@@ -2,6 +2,8 @@
 //! what they hold, the items on the ground and in the own hand, and flying snowballs.
 
 mod arms;
+mod crab;
+mod eyes;
 mod hand;
 mod held;
 mod human;
@@ -13,11 +15,13 @@ mod outline;
 mod players;
 mod skeleton;
 
+pub use crab::CrabHips;
+pub use models::{Fx, Workshop};
+
 use super::{Panel, is_online};
 use crate::effect::particles::rehearse;
 use bevy::prelude::*;
 use fps_controller::{online::Online, settings::ManagedGraphicsCamera};
-use models::Workshop;
 
 /// The shape of an item with this number, wherever it is.
 #[derive(Component, Debug, Clone, Copy)]
@@ -52,5 +56,6 @@ pub fn install(app: &mut App) {
     names::install(app);
     items::install(app);
     hand::install(app);
+    crab::install(app);
     app.add_systems(Update, (order, prepare.run_if(is_online)));
 }

@@ -1,5 +1,6 @@
-//! What lies around: dropped items, flying snowballs, and the white line around whatever the
-//! interaction key would use now (`DetectItems.AddHighlight` `0xBDD460`).
+//! What lies and flies around: dropped items, snowballs, the attacks of the crab, and the
+//! white line around whatever the interaction key would use now (`DetectItems.AddHighlight`
+//! `0xBDD460`).
 
 use super::{
     ItemModel,
@@ -7,9 +8,10 @@ use super::{
     outline::{Lines, Step, closed},
 };
 use crate::lobby::is_online;
-use bevy::prelude::*;
+use bevy::{light::NotShadowCaster, prelude::*};
 use fps_controller::online::{
     combat::Snowball,
+    modes::crab_attacks::{FireBall, Mark, Ring},
     things::{DroppedItem, Reach, Target, Usable},
 };
 
@@ -19,11 +21,10 @@ struct Shown;
 
 type NotShown<T> = (With<T>, Without<Shown>);
 
-fn show(
+fn show_items(
     mut commands: Commands,
     workshop: Res<Workshop>,
     items: Query<(Entity, &DroppedItem), Without<Shown>>,
-    snowballs: Query<Entity, NotShown<Snowball>>,
 ) {
     let Some(models) = workshop.models() else {
         return;
@@ -40,8 +41,31 @@ fn show(
         let marks = (Shown, ItemModel(thing.item));
         commands.entity(entity).try_insert(marks);
     }
-    for entity in &snowballs {
-        models.hang(&models.things.snowball, &mut commands, entity);
+}
+
+fn show_attacks(
+    mut commands: Commands,
+    workshop: Res<Workshop>,
+    snowballs: Query<Entity, NotShown<Snowball>>,
+    fire_balls: Query<Entity, NotShown<FireBall>>,
+    rings: Query<Entity, NotShown<Ring>>,
+    marks: Query<Entity, NotShown<Mark>>,
+) {
+    let Some(models) = workshop.models() else {
+        return;
+    };
+    let things = &models.things;
+    let flying = snowballs.iter().map(|entity| (entity, &things.snowball));
+    let burning = fire_balls.iter().map(|entity| (entity, &things.fire_ball));
+    let growing = rings.iter().map(|entity| (entity, &things.ring));
+    for (entity, parts) in flying.chain(burning).chain(growing) {
+        models.hang(parts, &mut commands, entity);
+        commands.entity(entity).try_insert(Shown);
+    }
+    for entity in &marks {
+        for mesh in models.hang(&things.mark, &mut commands, entity) {
+            commands.entity(mesh).insert(NotShadowCaster);
+        }
         commands.entity(entity).try_insert(Shown);
     }
 }
@@ -84,5 +108,6 @@ fn highlight(
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Update, (show.run_if(is_online), highlight));
+    let show = (show_items, show_attacks).run_if(is_online);
+    app.add_systems(Update, (show, highlight));
 }
