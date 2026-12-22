@@ -1,51 +1,19 @@
 """Universal Crab Game map importer: converts any playable levelN into render batches,
-physics colliders, surface tags (Ice / LightIce / Water / Ladder), lights, and spawn points."""
+physics colliders, surface tags (Ice / LightIce / Water / Ladder), lights, spawn points and
+what the rules of online games need (`map_rules.py`)."""
 import json
-import math
 import sys
 from collections import defaultdict
-from functools import cache
 from pathlib import Path
 
 import numpy as np
 import UnityPy
-from PIL import Image
-from UnityPy.helpers.MeshHelper import MeshHandler
 
-MIRROR = np.diag([1.0, 1.0, -1.0, 1.0])
+from map_rules import MapRules
+from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
-
-def xyz(v):
-    if isinstance(v, dict):
-        return np.array([float(v["x"]), float(v["y"]), float(v["z"])])
-    return np.array([float(v.x), float(v.y), float(v.z)])
-
-
-def quat_mat(q):
-    x, y, z, w = float(q["x"]), float(q["y"]), float(q["z"]), float(q["w"])
-    return np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-
-
-def mat_quat(m):
-    t = np.trace(m)
-    if t > 0:
-        s = math.sqrt(t + 1.0) * 2.0
-        return [(m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s, 0.25 * s]
-    i = int(np.argmax(np.diag(m)))
-    j, k = (i + 1) % 3, (i + 2) % 3
-    s = math.sqrt(1.0 + m[i, i] - m[j, j] - m[k, k]) * 2.0
-    q = [0.0, 0.0, 0.0, 0.0]
-    q[i] = 0.25 * s
-    q[3] = (m[k, j] - m[j, k]) / s
-    q[j] = (m[i, j] + m[j, i]) / s
-    q[k] = (m[i, k] + m[k, i]) / s
-    return q
+# Raised whenever the files under `target/maps` get another content or form.
+FORMAT = 2
 
 
 def build_catalog(source: Path):
@@ -86,254 +54,27 @@ def read_tags(source: Path):
     return tags
 
 
-def resolve_external_path(source: Path, ext_path: str):
-    low = ext_path.lower().replace("\\", "/")
-    if "unity default resources" in low:
-        p = source / "Resources" / "unity default resources"
-        return p if p.exists() else None
-    if "unity_builtin_extra" in low:
-        p = source / "Resources" / "unity_builtin_extra"
-        return p if p.exists() else None
-    base = ext_path.replace("\\", "/").split("/")[-1]
-    p = source / base
-    return p if p.exists() else None
+class Batches:
+    """Triangles with the same material and the same moving part, joined for drawing."""
 
+    def __init__(self, assets):
+        self.assets = assets
+        self.groups = defaultdict(list)
+        self.infos = {}
+        self.mins = []
+        self.maxs = []
 
-class BankLoader:
-    def __init__(self, source: Path):
-        self.source = source
-        self._envs = {}
-        self._objs = {}
-        self._exts = {}
-
-    def load_file(self, path: Path):
-        key = str(path.resolve())
-        if key not in self._objs:
-            env = UnityPy.load(str(path))
-            sf = next(iter(env.files.values()))
-            self._envs[key] = env
-            self._objs[key] = {o.path_id: o for o in env.objects}
-            exts = {}
-            for i, e in enumerate(sf.externals, start=1):
-                ep = resolve_external_path(self.source, e.path)
-                if ep is not None:
-                    exts[i] = ep
-            self._exts[key] = exts
-        return key
-
-    def get_obj(self, bank_key: str, file_id: int, path_id: int):
-        if not path_id:
-            return None, None
-        if file_id == 0:
-            return bank_key, self._objs[bank_key].get(path_id)
-        ext_path = self._exts[bank_key].get(file_id)
-        if ext_path is None:
-            return None, None
-        ekey = self.load_file(ext_path)
-        return ekey, self._objs[ekey].get(path_id)
-
-
-def import_level(source: Path, level_id: int, maps_root: Path):
-    dest = maps_root / f"level{level_id}"
-    tex_root = maps_root / "textures"
-    dest.mkdir(parents=True, exist_ok=True)
-    tex_root.mkdir(parents=True, exist_ok=True)
-
-    catalog = {m["id"]: m for m in build_catalog(source)}
-    meta = catalog.get(level_id, {"id": level_id, "name": f"Level {level_id}", "category": "General"})
-    tags = read_tags(source)
-
-    loader = BankLoader(source)
-    level_key = loader.load_file(source / f"level{level_id}")
-    level_objs = loader._objs[level_key]
-
-    def components(kind):
-        return [o.read_typetree() for o in level_objs.values() if o.type.name == kind]
-
-    gos = {pid: o.read_typetree() for pid, o in level_objs.items() if o.type.name == "GameObject"}
-    tfs_by_pid = {}
-    tfs_by_go = {}
-    for pid, o in level_objs.items():
-        if o.type.name in ("Transform", "RectTransform"):
-            tt = o.read_typetree()
-            tfs_by_pid[pid] = tt
-            tfs_by_go[tt["m_GameObject"]["m_PathID"]] = (pid, tt)
-
-    filters_by_go = {f["m_GameObject"]["m_PathID"]: f["m_Mesh"] for f in components("MeshFilter")}
-
-    @cache
-    def world_go(gpid):
-        if gpid not in tfs_by_go or gpid not in gos:
-            return np.eye(4), False
-        _, t = tfs_by_go[gpid]
-        mat = np.eye(4)
-        mat[:3, :3] = quat_mat(t["m_LocalRotation"]) * xyz(t["m_LocalScale"])
-        mat[:3, 3] = xyz(t["m_LocalPosition"])
-        active = bool(gos[gpid]["m_IsActive"])
-        fpid = t["m_Father"]["m_PathID"]
-        if fpid and fpid in tfs_by_pid:
-            pgpid = tfs_by_pid[fpid]["m_GameObject"]["m_PathID"]
-            pmat, pactive = world_go(pgpid)
-            mat = pmat @ mat
-            active &= pactive
-        return mat, active
-
-    @cache
-    def export_texture(bank_key, path_id):
-        obj = loader._objs[bank_key].get(path_id)
-        if obj is None or obj.type.name != "Texture2D":
-            return None
-        bank_tag = Path(bank_key).stem.replace(" ", "_")
-        tex_id = f"{bank_tag}_{path_id}"
-        tex_file = tex_root / f"{tex_id}.rgba"
-        meta_file = tex_root / f"{tex_id}.json"
-        if tex_file.exists() and meta_file.exists():
-            info = json.loads(meta_file.read_text())
-            return [tex_id, info["w"], info["h"]]
-        try:
-            pixels = obj.read().image.convert("RGBA").transpose(Image.FLIP_TOP_BOTTOM)
-        except Exception:
-            return None
-        # Cap individual map textures at 1024px to keep multi-map exploration snappy
-        if max(pixels.size) > 1024:
-            scale = 1024 / max(pixels.size)
-            pixels = pixels.resize(
-                (max(1, int(pixels.width * scale)), max(1, int(pixels.height * scale))),
-                Image.Resampling.BILINEAR,
-            )
-        w, h = pixels.size
-        tmp = tex_root / f"{tex_id}.tmp"
-        tmp.write_bytes(pixels.tobytes())
-        tmp.replace(tex_file)
-        meta_file.write_text(json.dumps({"w": w, "h": h}))
-        return [tex_id, w, h]
-
-    @cache
-    def read_material(bank_key, file_id, path_id):
-        mkey, obj = loader.get_obj(bank_key, file_id, path_id)
-        if obj is None or obj.type.name != "Material":
-            return dict(
-                name="Default",
-                color=[0.8, 0.8, 0.8, 1.0],
-                glow=[0.0, 0.0, 0.0],
-                gloss=0.0,
-                metallic=0.0,
-                bump=1.0,
-                alpha_mode="opaque",
-                texture=None,
-                normal=None,
-            ), [1.0, 1.0]
-        tt = obj.read_typetree()
-        keywords = set(tt.get("m_ShaderKeywords", "").split())
-        settings = tt["m_SavedProperties"]
-        colors = dict(settings["m_Colors"])
-        floats = dict(settings["m_Floats"])
-        tex_envs = dict(settings["m_TexEnvs"])
-        c = colors.get("_Color", {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
-        color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
-        if "_EMISSION" in keywords and "_EmissionColor" in colors:
-            ec = colors["_EmissionColor"]
-            glow = [float(ec["r"]), float(ec["g"]), float(ec["b"])]
-        else:
-            glow = [0.0, 0.0, 0.0]
-
-        mode = int(round(float(floats.get("_Mode", 0.0))))
-        if "_ALPHABLEND_ON" in keywords or "_ALPHAPREMULTIPLY_ON" in keywords or mode >= 2 or color[3] < 0.98:
-            alpha_mode = "blend"
-        elif "_ALPHATEST_ON" in keywords or mode == 1:
-            alpha_mode = "mask"
-        else:
-            alpha_mode = "opaque"
-
-        main_env = tex_envs.get("_MainTex", {})
-        scale = main_env.get("m_Scale", {"x": 1.0, "y": 1.0})
-        uv_scale = [float(scale.get("x", 1.0)), float(scale.get("y", 1.0))]
-
-        tex = None
-        norm = None
-        for slot, target in [("_MainTex", "tex"), ("_BumpMap", "norm")]:
-            ptr = tex_envs.get(slot, {}).get("m_Texture", {})
-            if ptr.get("m_PathID"):
-                tkey, tobj = loader.get_obj(mkey, ptr["m_FileID"], ptr["m_PathID"])
-                if tobj is not None:
-                    res = export_texture(tkey, tobj.path_id)
-                    if target == "tex":
-                        tex = res
-                    else:
-                        norm = res
-
-        return dict(
-            name=obj.peek_name() or f"Mat_{path_id}",
-            color=color,
-            glow=glow,
-            gloss=float(floats.get("_Glossiness", 0.0)),
-            metallic=float(floats.get("_Metallic", 0.0)),
-            bump=float(floats.get("_BumpScale", 1.0)),
-            alpha_mode=alpha_mode,
-            texture=tex,
-            normal=norm,
-        ), uv_scale
-
-    @cache
-    def geometry(bank_key, file_id, path_id):
-        _, obj = loader.get_obj(bank_key, file_id, path_id)
-        if obj is None or obj.type.name != "Mesh":
-            return None
-        try:
-            mesh = MeshHandler(obj.read())
-            mesh.process()
-        except Exception:
-            return None
-        if not mesh.m_Vertices:
-            return None
-        verts = np.array(mesh.m_Vertices, dtype=np.float64)
-        if verts.ndim != 2 or not len(verts):
-            return None
-        if mesh.m_Normals and len(mesh.m_Normals) == len(verts):
-            norms = np.array(mesh.m_Normals, dtype=np.float64)[:, :3]
-        else:
-            norms = np.tile(np.array([0.0, 1.0, 0.0]), (len(verts), 1))
-        if mesh.m_UV0 and len(mesh.m_UV0) == len(verts):
-            uvs = np.array(mesh.m_UV0, dtype=np.float64)[:, :2]
-        else:
-            uvs = np.zeros((len(verts), 2), dtype=np.float64)
-        try:
-            raw_tris = mesh.get_triangles()
-        except Exception:
-            return None
-        parts = [np.array(t, dtype=np.int32).reshape(-1, 3) if len(t) else np.empty((0, 3), dtype=np.int32)
-                 for t in raw_tris]
-        return verts, norms, uvs, parts
-
-    # 1. Render batches
-    groups = defaultdict(list)
-    mat_meta = {}
-    world_mins = []
-    world_maxs = []
-
-    for r in components("MeshRenderer"):
-        gpid = r["m_GameObject"]["m_PathID"]
-        matrix, active = world_go(gpid)
-        if not active or not r["m_Enabled"]:
-            continue
-        go = gos[gpid]
-        if go["m_Layer"] == 5:  # UI layer
-            continue
-        ref = filters_by_go.get(gpid)
-        if not ref or not ref["m_PathID"]:
-            continue
-        geo = geometry(level_key, ref["m_FileID"], ref["m_PathID"])
-        if geo is None:
-            continue
-        verts, norms, uvs, parts = geo
-        batch = r["m_StaticBatchInfo"]
-        mat = MIRROR if batch["subMeshCount"] else MIRROR @ matrix
-        det = np.linalg.det(mat[:3, :3])
+    def add(self, bank_key, renderer, geometry, matrix, part=None, paint=None, scroll_of=None):
+        if geometry is None:
+            return
+        verts, norms, uvs, parts = geometry
+        det = np.linalg.det(matrix[:3, :3])
         if abs(det) < 1e-10:
-            continue
-        inv_mat3 = np.linalg.inv(mat[:3, :3])
-        for idx, ptr in enumerate(r["m_Materials"]):
-            sub_idx = batch["firstSubMesh"] + idx
+            return
+        inv_mat3 = np.linalg.inv(matrix[:3, :3])
+        first = renderer["m_StaticBatchInfo"]["firstSubMesh"]
+        for idx, ptr in enumerate(renderer["m_Materials"]):
+            sub_idx = first + idx
             if sub_idx >= len(parts):
                 continue
             tris = parts[sub_idx]
@@ -342,123 +83,140 @@ def import_level(source: Path, level_id: int, maps_root: Path):
             inds = tris[:, ::-1].flatten() if det < 0 else tris.flatten()
             if inds.max() >= len(verts):
                 continue
-            pos = verts[inds] @ mat[:3, :3].T + mat[:3, 3]
+            pos = verts[inds] @ matrix[:3, :3].T + matrix[:3, 3]
             nrm = norms[inds] @ inv_mat3
             nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
-            minfo, uv_scale = read_material(level_key, ptr["m_FileID"], ptr["m_PathID"])
+            material = paint or (bank_key, ptr["m_FileID"], ptr["m_PathID"])
+            info, uv_scale = self.assets.material(*material)
+            scroll = scroll_of(idx) if scroll_of else None
+            key = (part, *material, scroll is not None)
+            if key not in self.infos:
+                self.infos[key] = dict(info)
+                if part is not None:
+                    self.infos[key]["part"] = part
+                if scroll is not None:
+                    self.infos[key]["scroll"] = scroll
             uv = uvs[inds] * np.array(uv_scale)
-            key = (ptr["m_FileID"], ptr["m_PathID"])
-            mat_meta[key] = minfo
-            groups[key].append(np.hstack([pos, nrm, uv]).astype(np.float32))
-            world_mins.append(pos.min(axis=0))
-            world_maxs.append(pos.max(axis=0))
+            self.groups[key].append(np.hstack([pos, nrm, uv]).astype(np.float32))
+            if part is None:
+                self.mins.append(pos.min(axis=0))
+                self.maxs.append(pos.max(axis=0))
 
-    batches = []
-    vertex_chunks = []
-    for key, chunks in groups.items():
-        data = np.vstack(chunks)
-        info = dict(mat_meta[key])
-        info["count"] = int(len(data))
-        batches.append(info)
-        vertex_chunks.append(data)
+    def write(self):
+        """The descriptions of the batches and their vertices, in the same order."""
+        batches = []
+        vertex_chunks = []
+        for key, chunks in self.groups.items():
+            data = np.vstack(chunks)
+            batches.append({**self.infos[key], "count": int(len(data))})
+            vertex_chunks.append(data)
+        vertices = np.vstack(vertex_chunks) if vertex_chunks else np.empty((0, 8), dtype=np.float32)
+        return batches, vertices
 
-    # 2. Physics colliders (Box, Sphere, Capsule, Mesh) + surface tags (Ice / LightIce / Water / Ladder)
+
+def render_batches(assets, rules):
+    batches = Batches(assets)
+    for scene, renderer, renderer_pid, gpid, part, matrix in rules.components("MeshRenderer"):
+        if scene.tree(gpid)["m_Layer"] == 5:  # UI layer
+            continue
+        if renderer["m_StaticBatchInfo"]["subMeshCount"]:
+            # The vertices of batched objects already stand in the world.
+            matrix = rules.to_part(part) @ MIRROR
+        batches.add(
+            scene.key,
+            renderer,
+            assets.shown_geometry(scene, gpid) or rules.made_geometry(part),
+            matrix,
+            part,
+            rules.paint_of(part),
+            lambda material, pid=renderer_pid: rules.scroll_of(pid, material),
+        )
+    for scene, renderer, _, _, part, _ in rules.components("SkinnedMeshRenderer"):
+        # The bones have already carried the vertices into the world.
+        geometry = assets.posed_geometry(scene, renderer)
+        batches.add(scene.key, renderer, geometry, rules.to_part(part) @ MIRROR, part)
+    return batches
+
+
+# Layers that stop a player, from the collision matrix in `globalgamemanagers`: the player's
+# layer 8 meets 6 Ground, 7 Object and 14 DetectPlayer (the net of the Dodgeball maps). It
+# passes through 0 Default, 9 Interact (snow piles) and 16 GroundOnly.
+SOLID_LAYERS = (6, 7, 14)
+# Thrown snowballs and bullets fly through this one.
+FENCE_LAYER = 14
+
+
+def classify_collider(go, tag, is_trigger):
+    """Kind of a collider for the player's physics, and whether it only notices players."""
+    layer = go["m_Layer"]
+    name_low = go["m_Name"].lower()
+    # Crab Game TagManager layers:
+    # 0=Default, 4=Water, 6=Ground, 7=Object, 8=Player, 9=Interact,
+    # 11=PP, 13=Hurtbox (includes UnderwaterZone & SafeZone), 14=DetectPlayer (Ladders), 16=GroundOnly
+    if layer == 4 or tag == "Water" or "underwater" in name_low:
+        return "water", True
+    if "ladder" in name_low and (is_trigger or layer == 14):
+        return "ladder", True
+    if is_trigger or layer not in SOLID_LAYERS:
+        return None, True
+    if tag == "Ice":
+        return "ice", False
+    if tag == "IceButNotThatIcy":
+        return "light_ice", False
+    return "solid", False
+
+
+def physics_colliders(assets, rules, tags):
+    """Box, Sphere, Capsule and Mesh colliders with their surface tags."""
     colliders = []
     collider_tris = []
 
-    def classify_collider(go, is_trigger):
-        layer = go["m_Layer"]
-        tag = tags.get(go["m_Tag"], "")
-        name_low = go["m_Name"].lower()
-        # Crab Game TagManager layers:
-        # 0=Default, 4=Water, 6=Ground, 7=Object, 8=Player, 9=Interact,
-        # 11=PP, 13=Hurtbox (includes UnderwaterZone & SafeZone), 14=DetectPlayer (Ladders), 16=GroundOnly
-        if layer == 4 or tag == "Water" or "underwater" in name_low:
-            return "water", True
-        if "ladder" in name_low and (is_trigger or layer == 14):
-            return "ladder", True
-        if is_trigger:
-            return None, True
-        if tag == "Ice":
-            return "ice", False
-        if tag == "IceButNotThatIcy":
-            return "light_ice", False
-        if layer in (0, 6, 7, 16):
-            return "solid", False
-        return None, False
+    def wanted(kind):
+        for scene, collider, _, gpid, part, matrix in rules.components(kind):
+            solid = rules.solid_pane(part) if part is not None else None
+            if solid is not None:
+                # A pane is only a trigger, but the piece that replaces it carries players.
+                bank, prefab = solid
+                go, trigger = prefab.read_typetree(), False
+            else:
+                go, trigger = scene.tree(gpid), bool(collider.get("m_IsTrigger", 0))
+            surface, is_sensor = classify_collider(go, tags.get(go["m_Tag"], ""), trigger)
+            if surface is None:
+                continue
+            common = {"kind": surface, "sensor": is_sensor, **rules.traits_of(scene, gpid)}
+            if go["m_Layer"] == FENCE_LAYER:
+                common["fence"] = True
+            if part is not None:
+                common["part"] = part
+            yield scene, collider, matrix, common
 
-    for c in components("BoxCollider"):
-        if not c["m_Enabled"]:
-            continue
-        gpid = c["m_GameObject"]["m_PathID"]
-        matrix, active = world_go(gpid)
-        if not active:
-            continue
-        kind, is_sensor = classify_collider(gos[gpid], bool(c.get("m_IsTrigger", 0)))
-        if kind is None:
-            continue
-        mat = MIRROR @ matrix
+    for _, c, mat, common in wanted("BoxCollider"):
         scale = np.linalg.norm(mat[:3, :3], axis=0)
         if np.any(scale < 1e-5):
             continue
-        rot = mat[:3, :3] / scale
-        if np.linalg.det(rot) < 0:
-            rot[:, 2] *= -1.0
         center = mat[:3, :3] @ xyz(c["m_Center"]) + mat[:3, 3]
         size = xyz(c["m_Size"]) * scale
         colliders.append(
             {
                 "shape": "box",
-                "kind": kind,
-                "sensor": is_sensor,
+                **common,
                 "pos": center.tolist(),
-                "rot": mat_quat(rot),
+                "rot": mat_quat(turn_of(mat)),
                 "size": np.abs(size).tolist(),
             }
         )
 
-    for c in components("SphereCollider"):
-        if not c["m_Enabled"]:
-            continue
-        gpid = c["m_GameObject"]["m_PathID"]
-        matrix, active = world_go(gpid)
-        if not active:
-            continue
-        kind, is_sensor = classify_collider(gos[gpid], bool(c.get("m_IsTrigger", 0)))
-        if kind is None:
-            continue
-        mat = MIRROR @ matrix
+    for _, c, mat, common in wanted("SphereCollider"):
         scale = float(np.max(np.linalg.norm(mat[:3, :3], axis=0)))
         center = mat[:3, :3] @ xyz(c["m_Center"]) + mat[:3, 3]
         r = abs(float(c["m_Radius"])) * scale
         if r > 1e-4:
-            colliders.append(
-                {
-                    "shape": "sphere",
-                    "kind": kind,
-                    "sensor": is_sensor,
-                    "pos": center.tolist(),
-                    "radius": r,
-                }
-            )
+            colliders.append({"shape": "sphere", **common, "pos": center.tolist(), "radius": r})
 
-    for c in components("CapsuleCollider"):
-        if not c["m_Enabled"]:
-            continue
-        gpid = c["m_GameObject"]["m_PathID"]
-        matrix, active = world_go(gpid)
-        if not active:
-            continue
-        kind, is_sensor = classify_collider(gos[gpid], bool(c.get("m_IsTrigger", 0)))
-        if kind is None:
-            continue
-        mat = MIRROR @ matrix
+    for _, c, mat, common in wanted("CapsuleCollider"):
         scale = np.linalg.norm(mat[:3, :3], axis=0)
         if np.any(scale < 1e-5):
             continue
-        rot = mat[:3, :3] / scale
-        if np.linalg.det(rot) < 0:
-            rot[:, 2] *= -1.0
         center = mat[:3, :3] @ xyz(c["m_Center"]) + mat[:3, 3]
         direction = int(c.get("m_Direction", 1))
         rad_axes = [i for i in range(3) if i != direction]
@@ -467,34 +225,23 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         colliders.append(
             {
                 "shape": "capsule",
-                "kind": kind,
-                "sensor": is_sensor,
+                **common,
                 "pos": center.tolist(),
-                "rot": mat_quat(rot),
+                "rot": mat_quat(turn_of(mat)),
                 "radius": max(r, 0.05),
                 "length": h,
                 "dir": direction,
             }
         )
 
-    for c in components("MeshCollider"):
-        if not c["m_Enabled"]:
-            continue
-        gpid = c["m_GameObject"]["m_PathID"]
-        matrix, active = world_go(gpid)
-        if not active:
-            continue
-        kind, is_sensor = classify_collider(gos[gpid], bool(c.get("m_IsTrigger", 0)))
-        if kind is None or is_sensor:
-            continue
+    for scene, c, mat, common in wanted("MeshCollider"):
         ref = c.get("m_Mesh", {})
-        if not ref or not ref.get("m_PathID"):
+        if not ref or not ref.get("m_PathID") or common["sensor"]:
             continue
-        geo = geometry(level_key, ref["m_FileID"], ref["m_PathID"])
+        geo = assets.geometry(scene.key, ref["m_FileID"], ref["m_PathID"])
         if geo is None:
             continue
         verts, _, _, parts = geo
-        mat = MIRROR @ matrix
         det = np.linalg.det(mat[:3, :3])
         if abs(det) < 1e-10:
             continue
@@ -509,21 +256,23 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         colliders.append(
             {
                 "shape": "mesh",
-                "kind": kind,
-                "sensor": False,
+                **common,
                 "offset": sum(len(x) for x in collider_tris),
                 "count": int(len(pts)),
             }
         )
         collider_tris.append(pts)
 
-    # 3. Lights & RenderSettings
+    points = np.vstack(collider_tris) if collider_tris else np.empty((0, 3), dtype=np.float32)
+    return colliders, points
+
+
+def scene_lights(scene):
     lights = []
-    for l in components("Light"):
+    for l in scene.trees("Light"):
         if not l["m_Enabled"]:
             continue
-        gpid = l["m_GameObject"]["m_PathID"]
-        matrix, active = world_go(gpid)
+        matrix, active = scene.world(l["m_GameObject"]["m_PathID"])
         if not active:
             continue
         mat = MIRROR @ matrix
@@ -544,11 +293,15 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 "shadows": int(l.get("m_Shadows", {}).get("m_Type", 0)) > 0,
             }
         )
+    return lights
 
+
+def environment(scene):
+    """Ambient light, sky colour and fog."""
     ambient = [0.55, 0.62, 0.72]
     sky_color = [0.35, 0.66, 0.96]
     fog = None
-    for rs in components("RenderSettings"):
+    for rs in scene.trees("RenderSettings"):
         ac = rs.get("m_AmbientSkyColor") or rs.get("m_AmbientLight")
         if ac:
             ambient = [float(ac["r"]), float(ac["g"]), float(ac["b"])]
@@ -563,39 +316,58 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 "start": float(rs.get("m_LinearFogStart", 0.0)),
                 "end": float(rs.get("m_LinearFogEnd", 300.0)),
             }
+    return ambient, sky_color, fog
 
-    # 4. Player spawn detection (SpawnZone(Clone) / SpawnZone / fallback over geometry)
-    spawn_candidates = []
-    for gpid, go in gos.items():
-        nlow = go["m_Name"].lower()
+
+def explorer_spawn(scene, batches):
+    """Where the map explorer starts: SpawnZone(Clone) / SpawnZone / fallback over geometry."""
+    for gpid in scene.all("GameObject"):
+        nlow = scene.tree(gpid)["m_Name"].lower()
         if "spawnzone" in nlow or nlow == "spawn":
-            mat, active = world_go(gpid)
+            mat, active = scene.world(gpid)
             if active:
-                p = (MIRROR @ mat)[:3, 3]
-                spawn_candidates.append(p)
-    if spawn_candidates:
-        sp = spawn_candidates[0]
-        spawn = [float(sp[0]), float(sp[1]) + 2.5, float(sp[2])]
-    elif world_mins:
-        bmin = np.min(world_mins, axis=0)
-        bmax = np.max(world_maxs, axis=0)
+                sp = (MIRROR @ mat)[:3, 3]
+                return [float(sp[0]), float(sp[1]) + 2.5, float(sp[2])]
+    if batches.mins:
+        bmin = np.min(batches.mins, axis=0)
+        bmax = np.max(batches.maxs, axis=0)
         mid = 0.5 * (bmin + bmax)
-        spawn = [float(mid[0]), float(bmax[1]) + 3.0, float(mid[2])]
-    else:
-        spawn = [0.0, 5.0, 0.0]
+        return [float(mid[0]), float(bmax[1]) + 3.0, float(mid[2])]
+    return [0.0, 5.0, 0.0]
 
-    # Write outputs atomically
-    vbuf = np.vstack(vertex_chunks) if vertex_chunks else np.empty((0, 8), dtype=np.float32)
-    tmp_v = dest / "vertices.tmp"
-    tmp_v.write_bytes(vbuf.tobytes())
-    tmp_v.replace(dest / "vertices.bin")
 
-    cbuf = np.vstack(collider_tris) if collider_tris else np.empty((0, 3), dtype=np.float32)
-    tmp_c = dest / "colliders.tmp"
-    tmp_c.write_bytes(cbuf.tobytes())
-    tmp_c.replace(dest / "colliders.bin")
+def write_file(path: Path, content: bytes):
+    """Nobody ever sees a half written file."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(content)
+    tmp.replace(path)
 
+
+def import_level(source: Path, level_id: int, maps_root: Path):
+    dest = maps_root / f"level{level_id}"
+    tex_root = maps_root / "textures"
+    dest.mkdir(parents=True, exist_ok=True)
+    tex_root.mkdir(parents=True, exist_ok=True)
+
+    catalog = {m["id"]: m for m in build_catalog(source)}
+    meta = catalog.get(level_id, {"id": level_id, "name": f"Level {level_id}", "category": "General"})
+
+    loader = BankLoader(source)
+    assets = Assets(loader, tex_root)
+    scene = Scene(loader, loader.load_file(source / f"level{level_id}"))
+    rules = MapRules(scene, assets)
+
+    drawn = render_batches(assets, rules)
+    colliders, points = physics_colliders(assets, rules, read_tags(source))
+    lights = scene_lights(scene)
+    ambient, sky_color, fog = environment(scene)
+    spawn = explorer_spawn(scene, drawn)
+    batches, vertices = drawn.write()
+
+    write_file(dest / "vertices.bin", vertices.tobytes())
+    write_file(dest / "colliders.bin", points.tobytes())
     scene_data = {
+        "format": FORMAT,
         "id": level_id,
         "name": meta["name"],
         "category": meta["category"],
@@ -606,37 +378,48 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "lights": lights,
         "batches": batches,
         "colliders": colliders,
+        "parts": rules.parts,
+        "network": rules.facts(),
     }
-    tmp_s = dest / "scene.tmp"
-    tmp_s.write_text(json.dumps(scene_data, allow_nan=False))
-    tmp_s.replace(dest / "scene.json")
+    write_file(dest / "scene.json", json.dumps(scene_data, allow_nan=False).encode())
     print(
         f"Map level{level_id} ({meta['name']}): "
-        f"{len(batches)} batches ({len(vbuf)} verts), {len(colliders)} colliders, "
-        f"{len(lights)} lights, spawn={[round(x, 2) for x in spawn]}"
+        f"{len(batches)} batches ({len(vertices)} verts), {len(colliders)} colliders, "
+        f"{len(lights)} lights, {len(rules.parts)} parts, spawn={[round(x, 2) for x in spawn]}",
+        flush=True,
     )
+
+
+def is_imported(maps_root: Path, level_id: int):
+    manifest = maps_root / f"level{level_id}" / "scene.json"
+    try:
+        return json.loads(manifest.read_text()).get("format") == FORMAT
+    except (OSError, ValueError):
+        return False
 
 
 def main():
     args = sys.argv[1:]
     if not args:
-        sys.exit("Usage: import_map.py --list <data> <catalog.json> | <data> <level_id|--all> <maps_root>")
+        sys.exit(
+            "Usage: import_map.py --list <data> <catalog.json> | "
+            "<data> <level_id|--all|--missing> <maps_root>"
+        )
     if args[0] == "--list":
         source, out = Path(args[1]), Path(args[2])
         out.parent.mkdir(parents=True, exist_ok=True)
         cat = build_catalog(source)
-        tmp = out.with_suffix(".tmp")
-        tmp.write_text(json.dumps(cat, indent=2))
-        tmp.replace(out)
+        write_file(out, json.dumps(cat, indent=2).encode())
         print(f"Wrote {len(cat)} maps to {out}")
         return
     source, target, maps_root = Path(args[0]), args[1], Path(args[2])
-    if target == "--all":
+    if target in ("--all", "--missing"):
         cat = build_catalog(source)
         maps_root.mkdir(parents=True, exist_ok=True)
-        (maps_root / "catalog.json").write_text(json.dumps(cat, indent=2))
+        write_file(maps_root / "catalog.json", json.dumps(cat, indent=2).encode())
         for m in cat:
-            import_level(source, m["id"], maps_root)
+            if target == "--all" or not is_imported(maps_root, m["id"]):
+                import_level(source, m["id"], maps_root)
     else:
         import_level(source, int(target), maps_root)
 

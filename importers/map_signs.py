@@ -1,0 +1,105 @@
+"""The texts on the walls of a map: round timers, score boards and the signs of the stage."""
+import numpy as np
+
+from unity_assets import MIRROR, Fields, mat_quat, quat_mat, xyz
+
+# Scripts that write on walls, and what each of their texts shows, in the order of the fields.
+SIGNS = {
+    "GameModeTimer": ["round_time", "freeze_time"],
+    "HatScoreboard": ["hat_scores"],
+    "KingScoreboard": ["king_scores"],
+    "ButtonTimer": ["turn_time", "turn_now", "turn_next"],
+    "WaitingCountdown": ["countdown"],
+}
+
+
+class Canvas:
+    """Follows Unity's layout of `RectTransform`s below a canvas in the world."""
+
+    def __init__(self, scene):
+        self.scene = scene
+        self.known = {}
+
+    def rectangle(self, transform):
+        """Matrix with the pivot as origin, size and pivot of a transform."""
+        if transform in self.known:
+            return self.known[transform]
+        t = self.scene.tree(transform)
+        parent = t["m_Father"]["m_PathID"]
+        outer, outer_size, outer_pivot = np.eye(4), np.zeros(2), np.zeros(2)
+        if parent in self.scene.objs:
+            outer, size, pivot = self.rectangle(parent)
+            if size is not None:
+                outer_size, outer_pivot = size, pivot
+        local = np.eye(4)
+        local[:3, :3] = quat_mat(t["m_LocalRotation"]) * xyz(t["m_LocalScale"])
+        local[:3, 3] = xyz(t["m_LocalPosition"])
+        size = pivot = None
+        if "m_AnchorMin" in t:
+            low, high, at, delta, pivot = (
+                np.array([t[key]["x"], t[key]["y"]])
+                for key in ("m_AnchorMin", "m_AnchorMax", "m_AnchoredPosition", "m_SizeDelta", "m_Pivot")
+            )
+            stretch = (high - low) * outer_size
+            local[:2, 3] = (low - outer_pivot) * outer_size + stretch * pivot + at
+            size = stretch + delta
+        self.known[transform] = (outer @ local, size, pivot)
+        return self.known[transform]
+
+
+def text_style(raw):
+    """Text, colour and font size of a `TextMeshProUGUI`."""
+    f = Fields(raw)
+    f.pointer(), f.bool(), f.pointer(), f.text()
+    f.pointer(), f.color(), f.bool()
+    f.color()  # the room around the area that takes clicks
+    f.bool()
+    if f.int():
+        raise ValueError("a text with listeners")
+    text = f.text()
+    f.bool(), f.pointer(), f.pointer(), f.pointers(), f.pointer(), f.pointers()
+    f.int()
+    color = f.color()
+    f.bool(), f.int()
+    for _ in range(4):
+        f.color()
+    f.pointer(), f.pointer(), f.bool(), f.pointer(), f.bool(), f.int()
+    f.int()
+    return text, color, f.float()
+
+
+def signs_of(scene, scripts, is_shown, part_of):
+    """Every text as a rectangle in Bevy's axes: x to the right, y up, z towards the reader."""
+    canvas = Canvas(scene)
+    signs = []
+    for script, kinds in SIGNS.items():
+        for _, gpid, fields in scripts.of(script):
+            if not is_shown(gpid):
+                continue
+            pointers = [fields.pointer()[1] for _ in kinds]
+            for kind, text in zip(kinds, pointers):
+                if text not in scene.objs:
+                    continue
+                owner = scripts.owner(text)
+                matrix, size, pivot = canvas.rectangle(scene.place_of(owner))
+                right, up = matrix[:3, 0], matrix[:3, 1]
+                width, height = np.linalg.norm(right), np.linalg.norm(up)
+                if width == 0.0:  # the same script in the display of the player
+                    continue
+                center = matrix @ np.array([*((0.5 - pivot) * size), 0.0, 1.0])
+                x = MIRROR[:3, :3] @ right / width
+                y = MIRROR[:3, :3] @ up / height
+                words, color, font_size = text_style(scene.objs[text].get_raw_data())
+                signs.append(
+                    {
+                        "kind": kind,
+                        "center": (MIRROR @ center)[:3].tolist(),
+                        "rotation": mat_quat(np.stack([x, y, np.cross(x, y)], axis=1)),
+                        "size": [float(size[0] * width), float(size[1] * height)],
+                        "font_size": float(font_size * height),
+                        "color": color,
+                        "text": words,
+                        "part": part_of(gpid),
+                    }
+                )
+    return signs
