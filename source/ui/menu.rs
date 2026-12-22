@@ -97,26 +97,33 @@ struct MenuBatch {
 }
 
 #[derive(Deserialize, Clone)]
-struct GlyphInfo {
-    bx: f32,
-    by: f32,
-    adv: f32,
-    rx: i32,
-    ry: i32,
-    rw: i32,
-    rh: i32,
-    scale: f32,
-    cscale: f32,
+pub(super) struct GlyphInfo {
+    pub(super) bx: f32,
+    pub(super) by: f32,
+    pub(super) adv: f32,
+    pub(super) rx: i32,
+    pub(super) ry: i32,
+    pub(super) rw: i32,
+    pub(super) rh: i32,
+    pub(super) scale: f32,
+    pub(super) cscale: f32,
 }
 
 #[derive(Deserialize, Clone)]
 pub struct FontData {
-    point_size: i32,
-    ascent: f32,
-    descent: f32,
-    atlas_size: usize,
-    padding: i32,
+    pub(super) point_size: i32,
+    pub(super) line_height: f32,
+    pub(super) ascent: f32,
+    pub(super) descent: f32,
+    pub(super) atlas_size: usize,
+    pub(super) padding: i32,
     chars: HashMap<String, GlyphInfo>,
+}
+
+impl FontData {
+    pub(super) fn glyph(&self, letter: char) -> Option<&GlyphInfo> {
+        self.chars.get(&u32::from(letter).to_string())
+    }
 }
 
 #[derive(Deserialize)]
@@ -512,7 +519,7 @@ fn load_ui_image(
     ))
 }
 
-fn sample_sdf(atlas: &[u8], atlas_size: usize, u: f32, v: f32) -> f32 {
+pub(super) fn sample_sdf(atlas: &[u8], atlas_size: usize, u: f32, v: f32) -> f32 {
     let x = u.clamp(0.0, (atlas_size - 1) as f32);
     let y = v.clamp(0.0, (atlas_size - 1) as f32);
     let x0 = x.floor() as usize;

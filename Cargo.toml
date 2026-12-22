@@ -49,6 +49,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_anti_alias",
     "bevy_text",
     "default_font",
+    "system_font_discovery",
+    "system_clipboard",
     "bevy_ui",
     "bevy_ui_render",
     "bevy_picking",
