@@ -628,7 +628,9 @@ pub struct FpsCamera {
     pub bob_scale: f32,
     /// Slide roll in degrees (lerps to 4 while sliding).
     pub tilt: f32,
-    /// MilkShake shaker on the `Shake` child of the camera.
+    /// Turn of the `Recoil` child of the camera, which the shots of an online game kick.
+    pub recoil: Quat,
+    /// MilkShake shaker on the `Shake` child of that one.
     pub shaker: Shaker,
     /// Where the camera is instead of the player's head: while dead, while watching others
     /// and in the introduction of a map.
@@ -645,6 +647,7 @@ impl FpsCamera {
             bob_spring: 15.0,
             bob_scale: 1.0,
             tilt: 0.0,
+            recoil: Quat::IDENTITY,
             shaker: Shaker::default(),
         }
     }
@@ -684,12 +687,17 @@ impl FpsController {
     }
 }
 
-/// Unity's layers "Player" and "GroundOnly": some bodies of an online game only collide with
-/// the map, so players have a layer of their own. Everything else has Avian's first one.
+/// Unity's layers "Player", "GroundOnly" and "Item": some bodies of an online game only collide
+/// with the map, so players have a layer of their own. Everything else has Avian's first one.
+const MAP_BIT: u32 = 1;
 const PLAYER_BIT: u32 = 1 << 1;
 const GROUND_ONLY_BIT: u32 = 1 << 2;
+const ITEM_BIT: u32 = 1 << 3;
 pub const PLAYERS: CollisionLayers = CollisionLayers::from_bits(PLAYER_BIT, u32::MAX);
-pub const GROUND_ONLY: CollisionLayers = CollisionLayers::from_bits(GROUND_ONLY_BIT, 1);
+pub const GROUND_ONLY: CollisionLayers = CollisionLayers::from_bits(GROUND_ONLY_BIT, MAP_BIT);
+pub const ITEMS: CollisionLayers = CollisionLayers::from_bits(ITEM_BIT, MAP_BIT | ITEM_BIT);
+/// What carries players and stops bullets (`whatIsGround`).
+pub const MAP_AND_PLAYERS: LayerMask = LayerMask(MAP_BIT | PLAYER_BIT);
 
 /// Everything needed for a controllable player body.
 pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
@@ -1361,8 +1369,9 @@ fn camera_follow(
         };
         cam.tilt = lerp_clamped(cam.tilt, target, dt * 8.0);
         let steady = cam.placed.unwrap_or_else(|| cam.eyes(body, look, &c, t));
-        cam_tf.translation = steady.translation + steady.rotation * shake_pos;
-        cam_tf.rotation = steady.rotation * shake_rot;
+        let turn = steady.rotation * cam.recoil;
+        cam_tf.translation = steady.translation + turn * shake_pos;
+        cam_tf.rotation = turn * shake_rot;
     }
 }
 
@@ -1384,7 +1393,7 @@ struct Ctx<'a, 'w, 's> {
 
 impl Ctx<'_, '_, '_> {
     fn filter(&self) -> SpatialQueryFilter {
-        SpatialQueryFilter::from_excluded_entities([self.entity])
+        SpatialQueryFilter::from_excluded_entities([self.entity]).with_mask(MAP_AND_PLAYERS)
     }
     /// `obf_5fbdc`: `Physics.Raycast` 1 m down from the Feet child, `whatIsGround`.
     fn ground_ray(&self, stance: Stance) -> bool {

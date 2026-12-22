@@ -3,7 +3,8 @@
 
 use super::aim::Eyes;
 use super::controls::Controls;
-use super::map::{MapFacts, MapWorld, Thing, ThingKind, Volume, ZoneKind};
+use super::loose;
+use super::map::{MapFacts, Path, Thing, ThingKind, Volume, ZoneKind};
 use super::modes::stage::StageButton;
 use super::{Online, SceneThing};
 use crate::net::convert::vector;
@@ -28,16 +29,12 @@ const BUTTON_REST: f64 = 1.0;
 /// Not from the original: an original host stumbles over the number of an item that is gone,
 /// so each one is asked for only once until the answer can be there.
 const ITEM_PATIENCE: f64 = 1.0;
-/// Sizes of the objects as balls: the pile's own collider, the button's box and an item.
+/// Sizes of the objects as balls: the pile's own collider and the button's box.
 const PILE_CENTER: Vec3 = Vec3::new(-0.045, 0.5985, 0.0899);
 const PILE_RADIUS: f32 = 1.2157;
 const BUTTON_RADIUS: f32 = 0.35;
-const ITEM_RADIUS: f32 = 0.5;
 /// The part of a stage button that is used, seen from the pedestal.
 const PLATE: Vec3 = Vec3::new(-0.5, 0.5, 1.5);
-/// Metres per second squared (the project's gravity), and what lies under an item's middle.
-const GRAVITY: f32 = 9.81;
-const ITEM_REST: f32 = 0.3;
 /// The keys of the four places in the inventory.
 const SLOT_KEYS: [KeyCode; 4] = [
     KeyCode::Digit1,
@@ -46,7 +43,7 @@ const SLOT_KEYS: [KeyCode; 4] = [
     KeyCode::Digit4,
 ];
 
-/// An item on the map. Every player's computer lets its own copy fall.
+/// An item on the map.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct DroppedItem {
     /// Its number in this round.
@@ -55,7 +52,6 @@ pub struct DroppedItem {
     pub item: i32,
     /// Where it was dropped.
     start: Vec3,
-    speed: f32,
 }
 
 /// Something that the interact key works on.
@@ -66,6 +62,10 @@ pub enum Target {
     /// A button of the stage of Bustling Buttons.
     StageButton(i32),
 }
+
+/// A mesh of something that the interact key works on, so that it can get an outline.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usable(pub Target);
 
 /// What the interact key would use now. The game outlines it.
 #[derive(Resource, Debug, Default)]
@@ -83,7 +83,7 @@ struct Candidate<'a> {
     position: Vec3,
     center: Vec3,
     radius: f32,
-    /// What a ray meets, if a ball is not exact enough.
+    /// What it really looks like, if a ball is not exact enough.
     shape: Option<(&'a Volume, Transform)>,
 }
 
@@ -103,14 +103,17 @@ impl<'a> Candidate<'a> {
         })
     }
 
-    fn dropped(item: &DroppedItem, place: Vec3) -> Self {
-        Self {
-            target: Target::Object(item.object),
-            position: place,
-            center: place,
-            radius: ITEM_RADIUS,
-            shape: None,
-        }
+    /// Items for decoration cannot be picked up: an original host stumbles over them.
+    fn dropped(thing: &DroppedItem, pose: &Transform) -> Option<Self> {
+        item(thing.item).filter(|kind| kind.slot != Slot::Other)?;
+        let shape = loose::volume(thing.item)?;
+        Some(Self {
+            target: Target::Object(thing.object),
+            position: pose.translation,
+            center: shape.middle(pose),
+            radius: 0.0,
+            shape: Some((shape, *pose)),
+        })
     }
 
     /// `BustlingButtonInteract` is a box in front of the button. It stays there when the
@@ -142,9 +145,19 @@ impl<'a> Candidate<'a> {
     }
 
     /// Whether the ball that looks for objects touches this one.
-    fn near(&self, from: Vec3, direction: Vec3) -> bool {
+    fn near(&self, from: Vec3, direction: Dir3) -> bool {
+        if let Some((shape, pose)) = &self.shape {
+            let path = Path {
+                from,
+                direction,
+                length: SEARCH_LENGTH,
+                thickness: SEARCH_RADIUS,
+                is_body: true,
+            };
+            return shape.meets_ball(pose, path);
+        }
         let along = (self.center - from)
-            .dot(direction)
+            .dot(*direction)
             .clamp(0.0, SEARCH_LENGTH);
         let gap = (from + direction * along).distance(self.center);
         gap <= SEARCH_RADIUS + self.radius
@@ -162,7 +175,7 @@ fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<Target> {
     let aim = from + direction * way;
     candidates
         .iter()
-        .filter(|candidate| candidate.near(from, *direction))
+        .filter(|candidate| candidate.near(from, direction))
         .min_by(|a, b| {
             a.position
                 .distance_squared(aim)
@@ -208,8 +221,7 @@ pub(super) fn look_around(
     candidates.extend(
         dropped
             .iter()
-            .filter(|(thing, _)| item(thing.item).is_some_and(|kind| kind.slot != Slot::Other))
-            .map(|(thing, place)| Candidate::dropped(thing, place.translation)),
+            .filter_map(|(thing, pose)| Candidate::dropped(thing, pose)),
     );
     candidates.extend(
         buttons
@@ -315,42 +327,19 @@ pub(super) fn sync_items(
         if present.contains(&object) {
             continue;
         }
-        commands.spawn((
+        let mut dropped = commands.spawn((
             Name::new("Dropped item"),
             DroppedItem {
                 object,
                 item: thing.held.item,
                 start: vector(thing.position),
-                speed: 0.0,
             },
             SceneThing,
             Transform::from_translation(vector(thing.position)),
             Visibility::default(),
             TransformInterpolation,
         ));
-    }
-}
-
-/// The original's items are loose bodies that every computer moves for itself. Here they
-/// fall straight down and stay where they land.
-pub(super) fn drop_items(
-    time: Res<Time>,
-    world: MapWorld,
-    mut items: Query<(&mut DroppedItem, &mut Transform)>,
-) {
-    let seconds = time.delta_secs();
-    for (mut thing, mut place) in &mut items {
-        let ground = world.ground_below(place.translation);
-        let lowest = ground.map_or(f32::NEG_INFINITY, |ground| ground.y + ITEM_REST);
-        thing.speed += GRAVITY * seconds;
-        let next = place.translation.y - thing.speed * seconds;
-        if next <= lowest {
-            thing.speed = 0.0;
-        }
-        let height = next.max(lowest).min(place.translation.y.max(lowest));
-        if height != place.translation.y {
-            place.translation.y = height;
-        }
+        loose::loosen(&mut dropped, thing.held.item);
     }
 }
 

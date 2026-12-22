@@ -1,7 +1,7 @@
 //! Bustling Buttons (`GameModeButtons`): one after the other presses one of five buttons,
 //! and one of them is deadly.
 
-use super::super::super::facts::{BUTTONS, ButtonState, share};
+use super::super::super::facts::{BUTTONS, ButtonState, TURN_SECONDS, share};
 use super::super::super::packet::{HostPacket, ModeState, PlayerId};
 use super::super::Host;
 use super::Rules;
@@ -10,8 +10,7 @@ use std::collections::BTreeSet;
 
 /// Seconds for everybody together.
 const LIMIT: f64 = 150.0;
-/// Seconds to press a button, to see what it does and until the next player's turn.
-const TURN: f64 = 15.0;
+/// Seconds until everybody sees what a button does, and until the next player's turn.
 const REVEAL: f64 = 3.0;
 const PAUSE: f64 = 2.0;
 /// The buttons come up again when fewer than this are left.
@@ -114,7 +113,7 @@ impl Host {
             next: buttons.order[next],
         };
         buttons.turn = Some(turn);
-        buttons.step = Some((now + TURN, Step::TooSlow));
+        buttons.step = Some((now + f64::from(TURN_SECONDS), Step::TooSlow));
         let few = BUTTONS as usize - buttons.down.len() < FEWEST_BUTTONS;
         self.tell_all(&packet);
         if few {

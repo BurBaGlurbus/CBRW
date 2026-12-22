@@ -3,7 +3,7 @@
 use super::level::{Bounce, Fence, OfStatue, PartKind, Parts};
 use super::modes::platforms;
 use super::others::OtherPlayer;
-use crate::controller::{FpsController, Ladder, PlayerLayer, Water};
+use crate::controller::{FpsController, Ladder, MAP_AND_PLAYERS, PlayerLayer, Water};
 use crate::net::convert::vector;
 use crate::net::host::{MapObject, SpawnArea, World};
 use crate::net::packet::PlayerId;
@@ -123,12 +123,7 @@ impl From<VolumeData> for Volume {
                 rotation,
                 size,
             } => Self::block(center, rotation.normalize(), size),
-            VolumeData::Ball { center, radius } => Self {
-                collider: Collider::sphere(radius),
-                center,
-                rotation: Quat::IDENTITY,
-                reach: radius,
-            },
+            VolumeData::Ball { center, radius } => Self::ball(center, radius),
             VolumeData::Hull { points } => Self::hull(&points),
         }
     }
@@ -145,6 +140,15 @@ impl Volume {
             center,
             rotation,
             reach: size.length() * 0.5,
+        }
+    }
+
+    pub(super) fn ball(center: Vec3, radius: f32) -> Self {
+        Self {
+            collider: Collider::sphere(radius),
+            center,
+            rotation: Quat::IDENTITY,
+            reach: radius,
         }
     }
 
@@ -187,6 +191,32 @@ impl Volume {
             Quat::IDENTITY,
         )
         .unwrap_or(false)
+    }
+
+    /// Whether a ball meets it on its way.
+    pub(super) fn meets_ball(&self, carrier: &Transform, path: Path) -> bool {
+        let center = carrier.transform_point(self.center);
+        let to_center = center - path.from;
+        let way = path.direction * to_center.dot(*path.direction).clamp(0.0, path.length);
+        if to_center.distance(way) > self.reach + path.thickness {
+            return false;
+        }
+        let end = path.direction * path.length;
+        let around = Collider::capsule_endpoints(path.thickness, Vec3::ZERO, end);
+        intersection_test(
+            &self.collider,
+            center,
+            carrier.rotation * self.rotation,
+            &around,
+            path.from,
+            Quat::IDENTITY,
+        )
+        .unwrap_or(false)
+    }
+
+    /// A body of this shape.
+    pub(super) fn solid(&self) -> Collider {
+        Collider::compound(vec![(self.center, self.rotation, self.collider.clone())])
     }
 
     pub fn middle(&self, carrier: &Transform) -> Vec3 {
@@ -357,7 +387,7 @@ type NotGround = Or<(
 impl MapWorld<'_, '_> {
     /// The ground straight below, in Bevy's axes.
     pub fn ground_below(&self, from: Vec3) -> Option<Vec3> {
-        let filter = SpatialQueryFilter::default();
+        let filter = SpatialQueryFilter::from_mask(MAP_AND_PLAYERS);
         let hit = self.spatial.cast_ray_predicate(
             from,
             Dir3::NEG_Y,
@@ -376,7 +406,7 @@ impl MapWorld<'_, '_> {
 
     /// The first of the wanted bodies on the way.
     pub fn first(&self, path: Path, wanted: &dyn Fn(Entity) -> bool) -> Option<Contact> {
-        let filter = SpatialQueryFilter::default();
+        let filter = SpatialQueryFilter::from_mask(MAP_AND_PLAYERS);
         let ball = (path.thickness > 0.0).then(|| Collider::sphere(path.thickness));
         // (Avian's `ignore_origin_penetration` still reports what the ball moves towards.)
         let touched = match &ball {
@@ -427,7 +457,7 @@ impl MapWorld<'_, '_> {
             &Collider::sphere(radius),
             soles,
             Quat::IDENTITY,
-            &SpatialQueryFilter::default(),
+            &SpatialQueryFilter::from_mask(MAP_AND_PLAYERS),
             |entity| {
                 is_carried = entity != player
                     && (!self.not_ground.contains(entity) || self.players.contains(entity));

@@ -483,6 +483,7 @@ impl Round {
             self.clock += seconds;
         }
         self.waits_for = (self.waits_for - seconds).max(0.0);
+        self.facts.run(seconds);
         self.count_points(seconds);
         self.timer.run(seconds);
         self.ends_in = self.ends_in.map(|left| left - seconds);
@@ -1006,6 +1007,7 @@ impl Round {
             return;
         }
         self.phase = ModeState::Ended;
+        self.facts.end();
         self.timer = Timer::start(ROUND_END_SECONDS);
         effects.push(Effect::Phase(self.phase));
     }

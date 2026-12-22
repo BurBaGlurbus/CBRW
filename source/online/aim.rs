@@ -198,4 +198,11 @@ impl Eyes<'_, '_> {
         let camera = self.cameras.iter().next()?;
         Some(camera.eyes(body, look, controller, tuning))
     }
+
+    /// The same as the recoil of earlier shots has turned it. Items are aimed with it.
+    pub fn aim(&self) -> Option<Transform> {
+        let recoil = self.cameras.iter().next()?.recoil;
+        let view = self.view()?;
+        Some(view.with_rotation(view.rotation * recoil))
+    }
 }

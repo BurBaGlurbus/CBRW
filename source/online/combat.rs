@@ -7,7 +7,7 @@ use super::controls::Controls;
 use super::map::Path;
 use super::own::Absent;
 use super::{Online, OnlineNews, SceneThing};
-use crate::controller::{FpsController, gun_shake, push_shake};
+use crate::controller::{FpsCamera, FpsController, gun_shake, push_shake};
 use crate::net::client::News;
 use crate::net::convert::{rotation, vector};
 use crate::net::items::{HeldItem, Item, SNOWBALL, Slot};
@@ -52,9 +52,9 @@ const SNOWBALL_SHAKE: f32 = 1.4;
 pub enum CombatCue {
     /// This player punches, whether somebody is there or not.
     Punched,
-    /// This player swings or shoots. A snowball only leaves the hand with
-    /// [`CombatCue::Thrown`].
-    Used { item: i32 },
+    /// This player swings or shoots, in the direction or at the place `aim`. A snowball only
+    /// leaves the hand with [`CombatCue::Thrown`].
+    Used { item: i32, aim: Vec3 },
     /// This player's weapon has met a wall or a body.
     Struck {
         item: i32,
@@ -67,6 +67,74 @@ pub enum CombatCue {
     Thrown { player: PlayerId, place: Vec3 },
     /// Somebody's snowball has burst.
     Burst { place: Vec3 },
+}
+
+/// `ItemGun.Update` `0x118E000`: the share of the recoil's curve that a second without the
+/// attack button takes back.
+const COOLING: f32 = 0.25;
+/// `CameraRecoil.Update` `0x10968E0`: how fast the view follows the kick, and the kick ends.
+const KICK_RATE: f32 = 40.0;
+const RECOVERY_RATE: f32 = 4.0;
+
+/// How the shots of this player throw the view about. Everything is in degrees to the right
+/// and upwards.
+#[derive(Resource, Debug, Default)]
+pub(super) struct Recoil {
+    goal: Vec2,
+    shown: Vec2,
+    /// The gun of the last shot, and how far it is on the curve.
+    gun: i32,
+    heat: f32,
+}
+
+impl Recoil {
+    /// `GunComponent.GetRecoil` `0x105D770`: up by the same angle with every shot, and to
+    /// the right with the first half of a magazine, to the left with the second.
+    fn shoot(&mut self, held: HeldItem, kind: Item) {
+        if self.gun != held.object {
+            (self.gun, self.heat) = (held.object, 0.0);
+        }
+        self.heat = (self.heat + 1.0 / kind.ammo as f32).min(1.0);
+        self.goal += kind.recoil * Vec2::new(sideways(self.heat), 1.0);
+    }
+
+    fn advance(&mut self, seconds: f32, is_held: bool) {
+        if !is_held {
+            self.heat = (self.heat - COOLING * seconds).max(0.0);
+        }
+        self.shown = self.shown.lerp(self.goal, (KICK_RATE * seconds).min(1.0));
+        self.goal = self
+            .goal
+            .lerp(Vec2::ZERO, (RECOVERY_RATE * seconds).min(1.0));
+    }
+
+    fn turn(&self) -> Quat {
+        let [right, up] = self.shown.to_array().map(f32::to_radians);
+        Quat::from_euler(EulerRot::YXZ, -right, up, 0.0)
+    }
+}
+
+/// `recoilX` of all guns but the Double Barrel, which nobody may shoot: one piece between two
+/// keys of the same value.
+fn sideways(share: f32) -> f32 {
+    const KEYS: f32 = -0.004_46;
+    const SLOPES: [f32; 2] = [3.340, 3.329];
+    let [t, t2, t3] = [1, 2, 3].map(|power| share.powi(power));
+    KEYS + SLOPES[0] * (t3 - 2.0 * t2 + t) + SLOPES[1] * (t3 - t2)
+}
+
+/// The view goes with the recoil before anybody aims with it.
+pub(super) fn recoil(
+    time: Res<Time>,
+    controls: Controls,
+    mut recoil: ResMut<Recoil>,
+    mut cameras: Query<&mut FpsCamera>,
+) {
+    let is_held = controls.held(controls.keys().left_click);
+    recoil.advance(time.delta_secs(), is_held);
+    for mut camera in &mut cameras {
+        camera.recoil = recoil.turn();
+    }
 }
 
 /// A blade on its way.
@@ -101,16 +169,17 @@ pub(super) fn attack(
     eyes: Eyes,
     sight: Sight,
     mut online: ResMut<Online>,
-    mut swing: ResMut<Swing>,
+    (mut swing, mut recoil): (ResMut<Swing>, ResMut<Recoil>),
     mut cues: MessageWriter<CombatCue>,
 ) {
-    let Some(eyes) = eyes.view() else {
+    let (Some(eyes), Some(aim)) = (eyes.view(), eyes.aim()) else {
         swing.0 = None;
         return;
     };
     swing.follow(online.client().hands().held());
     let mut attacker = Attacker {
         eyes,
+        aim,
         sight: &sight,
         online: &mut online,
         cues: &mut cues,
@@ -131,40 +200,35 @@ pub(super) fn attack(
                 swing.0 = Some((held, period * SWING_SHARE));
             }
             Slot::Throwable => attacker.throw(),
-            Slot::Primary | Slot::Secondary => attacker.shoot(held, kind),
+            Slot::Primary | Slot::Secondary => {
+                if attacker.shoot(held, kind) {
+                    recoil.shoot(held, kind);
+                }
+            }
             Slot::Melee | Slot::Other => {}
         }
     }
 }
 
 struct Attacker<'a, 'w, 's, 'c> {
+    /// Fists go where the player looks, items where the recoil has turned the view.
     eyes: Transform,
+    aim: Transform,
     sight: &'a Sight<'w, 's>,
     online: &'a mut Online,
     cues: &'a mut MessageWriter<'c, CombatCue>,
 }
 
 impl Attacker<'_, '_, '_, '_> {
-    fn path(&self, length: f32, thickness: f32) -> Path {
-        Path {
-            from: self.eyes.translation,
-            direction: self.eyes.forward(),
-            length,
-            thickness,
-            is_body: false,
-        }
-    }
-
     fn first(&self, length: f32, thickness: f32) -> Option<Strike> {
         let round = self.online.round()?;
-        self.sight.first(round, self.path(length, thickness), None)
+        self.sight
+            .first(round, path(&self.aim, length, thickness), None)
     }
 
     fn punch(&mut self) {
-        let target = self
-            .sight
-            .first_body(self.path(PUNCH_REACH, 0.0))
-            .or_else(|| self.sight.first_body(self.path(PUNCH_REACH, PUNCH_RADIUS)));
+        let reach = |radius| self.sight.first_body(path(&self.eyes, PUNCH_REACH, radius));
+        let target = reach(0.0).or_else(|| reach(PUNCH_RADIUS));
         let forward = vector(*self.eyes.forward());
         if self
             .online
@@ -176,12 +240,16 @@ impl Attacker<'_, '_, '_, '_> {
 
     /// The others hear of a swing before anybody is hit.
     fn swing(&mut self) -> bool {
-        let forward = vector(*self.eyes.forward());
+        self.use_item(*self.aim.forward())
+    }
+
+    fn use_item(&mut self, aim: Vec3) -> bool {
         let used = self
             .online
-            .act(|client, link| client.use_item(link, forward));
+            .act(|client, link| client.use_item(link, vector(aim)));
         if let Some(held) = used {
-            self.cues.write(CombatCue::Used { item: held.item });
+            let item = held.item;
+            self.cues.write(CombatCue::Used { item, aim });
         }
         used.is_some()
     }
@@ -205,32 +273,24 @@ impl Attacker<'_, '_, '_, '_> {
     }
 
     /// `ItemGun.TryUse` `0x118C560`: the hit is reported before the shot.
-    fn shoot(&mut self, held: HeldItem, kind: Item) {
+    fn shoot(&mut self, held: HeldItem, kind: Item) -> bool {
         let strike = self.first(kind.reach(), 0.0);
         let aim = self.aimed_at();
         self.hit(strike, held, kind, |strike| strike.normal);
-        if self
-            .online
-            .act(|client, link| client.use_item(link, aim))
-            .is_some()
-        {
-            self.cues.write(CombatCue::Used { item: held.item });
-        }
+        self.use_item(aim)
     }
 
     /// The ball flies when the host has given it a number.
     fn throw(&mut self) {
-        let aim = self.aimed_at();
+        let aim = vector(self.aimed_at());
         self.online.act(|client, link| client.use_item(link, aim));
     }
 
-    /// The first thing under the crosshair, in the packets' axes.
+    /// The first thing under the crosshair.
     fn aimed_at(&self) -> Vec3 {
-        let ahead = self.eyes.translation + self.eyes.forward() * AIM_REACH;
-        vector(
-            self.first(AIM_REACH, 0.0)
-                .map_or(ahead, |strike| strike.place),
-        )
+        let ahead = self.aim.translation + self.aim.forward() * AIM_REACH;
+        self.first(AIM_REACH, 0.0)
+            .map_or(ahead, |strike| strike.place)
     }
 
     fn hit(
@@ -263,6 +323,16 @@ impl Attacker<'_, '_, '_, '_> {
             place: strike.place,
             normal: strike.normal,
         });
+    }
+}
+
+fn path(from: &Transform, length: f32, thickness: f32) -> Path {
+    Path {
+        from: from.translation,
+        direction: from.forward(),
+        length,
+        thickness,
+        is_body: false,
     }
 }
 
@@ -322,7 +392,7 @@ pub(super) fn throw_snowballs(
             continue;
         };
         let place = if player == online.me() {
-            eyes.view().map(|eyes| eyes.transform_point(OWN_HAND))
+            eyes.aim().map(|eyes| eyes.transform_point(OWN_HAND))
         } else {
             let turn = online
                 .round()
@@ -586,6 +656,35 @@ mod tests {
             assert!(step > 3, "from {start}: {step}");
             assert!((0.0..0.6).contains(&place.y), "from {start}: {place}");
         }
+    }
+
+    #[test]
+    fn a_shot_kicks_the_view_for_a_moment() {
+        let pistol = HeldItem {
+            item: 1,
+            object: 20,
+            ammo: 12,
+        };
+        let kind = crate::net::items::ITEMS[1];
+        let mut recoil = Recoil::default();
+        recoil.shoot(pistol, kind);
+        assert!(recoil.goal.distance(Vec2::new(1.249, 6.0)) < 1e-2);
+        recoil.advance(STEP, false);
+        let up = recoil.turn() * Vec3::NEG_Z;
+        assert!(up.y > 0.07 && up.x > 0.01, "{up}");
+        for _ in 0..100 {
+            recoil.advance(STEP, false);
+        }
+        assert!(recoil.turn().angle_between(Quat::IDENTITY) < 1e-3);
+
+        // The second half of the magazine goes to the other side.
+        for _ in 0..12 {
+            recoil.shoot(pistol, kind);
+            (recoil.goal, recoil.shown) = default();
+        }
+        recoil.heat = 0.75;
+        recoil.shoot(pistol, kind);
+        assert!(recoil.goal.x < -1.0, "{recoil:?}");
     }
 
     #[test]

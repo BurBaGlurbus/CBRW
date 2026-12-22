@@ -268,7 +268,11 @@ fn a_bat_hits_after_a_moment_and_not_through_walls() {
     game.stand_at(0.0, 0.0);
     game.click(MouseButton::Left);
     game.run(0.1);
-    assert_eq!(game.cues(), [CombatCue::Used { item: BAT }]);
+    let swing = CombatCue::Used {
+        item: BAT,
+        aim: Vec3::NEG_Z,
+    };
+    assert_eq!(game.cues(), [swing]);
     assert!(game.bots[0].pushes().is_empty(), "the bat is on its way");
     game.run(0.2);
     let pushes = game.bots[0].pushes();

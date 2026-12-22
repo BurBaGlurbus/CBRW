@@ -10,6 +10,10 @@ pub const BUTTONS: i32 = 5;
 /// More platforms than any real host lays out in The Floor Is Lava (four for each of 40
 /// players would be 160). A larger number from a modified host is cut.
 pub const MOST_PLATFORMS: i32 = 1000;
+/// How long the lights stay on when they flash in Lights Out.
+const FLASH_SECONDS: f32 = 0.5;
+/// Everybody in Bustling Buttons has so much time to press one.
+pub const TURN_SECONDS: f32 = 15.0;
 
 /// What the dealer of Bustling Buttons is doing ([`HostPacket::ButtonState`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +29,7 @@ pub enum ButtonState {
 }
 
 impl ButtonState {
-    fn read(state: i32) -> Option<Self> {
+    pub fn read(state: i32) -> Option<Self> {
         Some(match state {
             0 => Self::Harmless,
             1 => Self::Deadly,
@@ -69,8 +73,12 @@ pub struct ModeFacts {
     pub red_light: bool,
     /// The lights are out.
     pub dark: bool,
+    /// Seconds until they go out again after a flash.
+    flash: Option<f32>,
     /// Whose turn it is in Bustling Buttons and who is next.
     pub turn: Option<(PlayerId, PlayerId)>,
+    /// Seconds that are left for it.
+    pub turn_left: f32,
     pub buttons: Option<ButtonState>,
     /// Buttons that are down.
     pub pressed: Vec<i32>,
@@ -92,7 +100,9 @@ impl Default for ModeFacts {
             platforms: Vec::new(),
             red_light: false,
             dark: false,
+            flash: None,
             turn: None,
+            turn_left: 0.0,
             buttons: None,
             pressed: Vec::new(),
             crab_health: 100.0,
@@ -119,6 +129,10 @@ impl ModeFacts {
                 }
             }
             HostPacket::ToggleLights { on } => self.dark = !on,
+            HostPacket::StrobeLights => {
+                self.dark = false;
+                self.flash = Some(FLASH_SECONDS);
+            }
             // The one in the middle belongs to the map and is always there.
             HostPacket::Pieces { count } => {
                 self.platforms = (0..=(*count).clamp(0, MOST_PLATFORMS)).collect();
@@ -138,6 +152,7 @@ impl ModeFacts {
             HostPacket::TileUpdates { tiles } => self.tiles.extend(tiles.iter().copied()),
             HostPacket::ButtonNextPlayer { player, next } => {
                 self.turn = Some((*player, *next));
+                self.turn_left = TURN_SECONDS;
             }
             HostPacket::ButtonPressed { button, .. } => self.pressed.push(*button),
             HostPacket::ButtonState { state } => {
@@ -149,8 +164,7 @@ impl ModeFacts {
             HostPacket::CrabHealth { health } => self.crab_health = *health,
             HostPacket::CrabDifficulty { difficulty } => self.crab_difficulty = *difficulty,
             HostPacket::CrabTarget { player } => self.crab_target = *player,
-            HostPacket::StrobeLights
-            | HostPacket::GameModeAlert { .. }
+            HostPacket::GameModeAlert { .. }
             | HostPacket::SpawnBoulder { .. }
             | HostPacket::StandoffUpdate { .. }
             | HostPacket::StandoffToggle { .. }
@@ -169,6 +183,23 @@ impl ModeFacts {
         if kind.counts_points() {
             self.scores.extend(living.map(|player| (player, 0)));
         }
+    }
+
+    /// The lights flash on and go out again (`GameModeLights.Strobe` `0xD69220`).
+    pub(super) fn run(&mut self, seconds: f32) {
+        self.turn_left = (self.turn_left - seconds).max(0.0);
+        self.flash = self.flash.map(|left| left - seconds);
+        if self.flash.is_some_and(|left| left <= 0.0) {
+            self.flash = None;
+            self.dark = true;
+        }
+    }
+
+    /// Nobody tells the clients that the lights go on again after the round
+    /// (`GameModeLights.OnRoundOver` `0xD69100`).
+    pub(super) fn end(&mut self) {
+        self.dark = false;
+        self.flash = None;
     }
 
     /// Each of these players gets a point.
@@ -321,6 +352,23 @@ mod tests {
         facts.forget(6);
         assert_eq!(facts.marked, [7]);
         assert!(!facts.hear(&HostPacket::FreezePlayers { frozen: true }));
+    }
+
+    #[test]
+    fn a_flash_of_the_lights_is_short() {
+        let mut facts = ModeFacts::default();
+        facts.hear(&HostPacket::ToggleLights { on: false });
+        assert!(facts.dark);
+        facts.hear(&HostPacket::StrobeLights);
+        facts.run(0.4);
+        assert!(!facts.dark);
+        facts.run(0.2);
+        assert!(facts.dark);
+
+        facts.hear(&HostPacket::StrobeLights);
+        facts.end();
+        facts.run(1.0);
+        assert!(!facts.dark);
     }
 
     #[test]

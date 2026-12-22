@@ -41,6 +41,8 @@ pub struct Item {
     pub push: f32,
     /// `rpm`: how often the item can be used in a minute.
     pub uses_per_minute: f32,
+    /// Degrees that a shot throws the view up.
+    pub recoil: f32,
 }
 
 impl Item {
@@ -140,6 +142,7 @@ const fn item_data(name: &'static str, slot: Slot, ammo: i32, uses_per_minute: f
         least_damage: 0,
         falloff: [0.0; 2],
         uses_per_minute,
+        recoil: 0.0,
     }
 }
 
@@ -154,14 +157,26 @@ impl Item {
             ..self
         }
     }
+
+    const fn kicks(self, recoil: f32) -> Self {
+        Self { recoil, ..self }
+    }
 }
 
 /// Every item, indexed by its network number.
 pub const ITEMS: [Item; 14] = [
-    item_data("Rifle", Slot::Primary, 30, 600.0).hits([20, 10], 10.0, [20.0, 100.0]),
-    item_data("Pistol", Slot::Secondary, 12, 400.0).hits([15, 8], 5.0, [15.0, 80.0]),
-    item_data("Revolver", Slot::Secondary, 6, 200.0).hits([0, 0], 8.0, [999.0, 999.0]),
-    item_data("Double Barrel", Slot::Primary, 2, 150.0).hits([100, 0], 10.0, [3.0, 15.0]),
+    item_data("Rifle", Slot::Primary, 30, 600.0)
+        .hits([20, 10], 10.0, [20.0, 100.0])
+        .kicks(10.0),
+    item_data("Pistol", Slot::Secondary, 12, 400.0)
+        .hits([15, 8], 5.0, [15.0, 80.0])
+        .kicks(6.0),
+    item_data("Revolver", Slot::Secondary, 6, 200.0)
+        .hits([0, 0], 8.0, [999.0, 999.0])
+        .kicks(40.0),
+    item_data("Double Barrel", Slot::Primary, 2, 150.0)
+        .hits([100, 0], 10.0, [3.0, 15.0])
+        .kicks(35.0),
     item_data("Bat", Slot::Melee, 0, 60.0).hits([12, 12], 41.0, [3.0, 3.0]),
     item_data("Bomb", Slot::Melee, 0, 80.0).hits([0, 0], 20.0, [2.0, 2.0]),
     item_data("Katana", Slot::Melee, 0, 80.0).hits([18, 18], 15.0, [4.0, 4.0]),

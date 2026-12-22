@@ -10,6 +10,7 @@ pub mod combat;
 pub mod controls;
 mod hazards;
 pub mod level;
+mod loose;
 pub mod map;
 pub mod modes;
 pub mod motion;
@@ -66,6 +67,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<view::View>()
             .init_resource::<view::Paused>()
             .init_resource::<controls::Pointer>()
+            .init_resource::<combat::Recoil>()
             .init_resource::<combat::Swing>()
             .init_resource::<things::Reach>()
             .configure_sets(
@@ -132,15 +134,7 @@ impl Plugin for OnlinePlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    online(
-                        (
-                            others::move_bodies,
-                            others::find_footing,
-                            combat::fly,
-                            things::drop_items,
-                        )
-                            .chain(),
-                    ),
+                    online((others::move_bodies, others::find_footing, combat::fly).chain()),
                     motion::tick,
                     (
                         motion::move_parts,
@@ -177,6 +171,7 @@ impl Plugin for OnlinePlugin {
                             view::place_camera,
                             things::look_around,
                             things::use_things,
+                            combat::recoil,
                             combat::attack,
                             combat::shake,
                         )
