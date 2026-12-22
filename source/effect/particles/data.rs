@@ -26,11 +26,6 @@ impl Value {
     pub fn always(number: f32) -> Self {
         Self(vec![vec![(0.0, number, 0.0)]])
     }
-
-    #[cfg(test)]
-    pub fn between(low: f32, high: f32) -> Self {
-        Self([low, high].map(|number| vec![(0.0, number, 0.0)]).to_vec())
-    }
 }
 
 /// Colours and opacities between 0 and 1, as they are written (not as light).
@@ -193,6 +188,8 @@ pub struct System {
     pub(super) scale: f32,
     pub seconds: f32,
     pub loops: bool,
+    /// It starts as if it had run for one cycle (`prewarm`).
+    pub has_past: bool,
     pub delay: f32,
     /// Its time goes by so many times as fast.
     pub speed: f32,
@@ -326,6 +323,7 @@ pub mod tests {
             scale: 1.0,
             seconds: 1.0,
             loops: false,
+            has_past: false,
             delay: 0.0,
             speed: 1.0,
             most: 1000,

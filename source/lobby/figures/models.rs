@@ -38,7 +38,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 7;
 
 /// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
 /// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
@@ -73,7 +73,6 @@ struct SkinData {
 
 #[derive(Deserialize)]
 struct ThingData {
-    name: String,
     node: usize,
     parts: Vec<PartData>,
 }
@@ -193,6 +192,8 @@ pub enum Fx {
     FireBall,
     BallBursts,
     Ring,
+    Snow,
+    Money,
 }
 
 #[derive(Deserialize)]
@@ -252,7 +253,6 @@ pub struct Skin {
 
 /// Something stiff that hangs on a node.
 pub struct Thing {
-    pub name: String,
     pub node: usize,
     pub parts: Parts,
 }
@@ -359,6 +359,10 @@ impl Workshop {
         if matches!(self.0, State::NotAsked) {
             self.0 = State::Running(thread::spawn(read));
         }
+    }
+
+    pub fn is_busy(&self) -> bool {
+        matches!(self.0, State::Running(_))
     }
 
     pub fn models(&self) -> Option<&Models> {
@@ -518,7 +522,6 @@ impl Reader {
         let mut things = Vec::new();
         for thing in data.things {
             things.push(Thing {
-                name: thing.name,
                 node: thing.node,
                 parts: self.parts(&thing.parts)?,
             });
@@ -869,16 +872,19 @@ pub fn read_player() -> Figure {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::human::tests::check_stored_body, *};
+    use super::{
+        super::{human::tests::check_stored_body, moves::Clip},
+        *,
+    };
 
     #[test]
     #[ignore = "reads the original's files"]
     fn the_figures_can_be_read() {
         let read = read().unwrap();
         assert_eq!(read.items.len(), 14);
-        assert_eq!(read.effects.len(), Fx::Ring as usize + 1);
+        assert_eq!(read.effects.len(), Fx::Money as usize + 1);
         assert_eq!(read.pieces.len(), 10);
-        assert_eq!(read.player.motions.len(), 25);
+        assert_eq!(read.player.motions.len(), Clip::Dance as usize + 1);
         assert_eq!(read.crab.node_motions.len(), 10);
         let mut swing = [Transform::IDENTITY];
         read.swing.show(20.0 / 60.0, &mut swing);

@@ -129,6 +129,7 @@ struct Bone {
     parent: Option<usize>,
     /// From the joint of the parent, and the turn while the arms are stretched out.
     position: Vec3,
+    #[cfg(test)]
     rotation: Quat,
     /// The muscles that turn it about its x, y and z axis, if there is one.
     muscles: [i32; 3],

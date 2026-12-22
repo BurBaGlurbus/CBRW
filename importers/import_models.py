@@ -14,11 +14,12 @@ from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, rea
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 6
+FORMAT = 7
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
 CRAB_LEVEL, CRAB_ASSETS = "level64", "sharedassets64.assets"
+WIN_SCREEN = "level55"
 
 # The prefab "OnlinePlayer": the object with the animator, and what the players wear.
 PLAYER_MODEL = 177
@@ -59,6 +60,7 @@ PLAYER_CLIPS = [
     (COMMON, 570, "Slide Idle"),
     (COMMON, 569, "Slide Getup"),
     (COMMON, 548, "Melee Attack"),
+    (COMMON, 571, "Shuffling"),
 ]
 
 CRAB_CLIPS = [
@@ -117,6 +119,8 @@ EFFECTS = {
     "fire_ball": (CRAB_ASSETS, 45),
     "ball_bursts": (CRAB_ASSETS, 37),
     "ring": (CRAB_ASSETS, 50),
+    "snow": (WIN_SCREEN, 5),
+    "money": (WIN_SCREEN, 44),
 }
 
 # Materials of the marks that weapons leave on walls.

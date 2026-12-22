@@ -46,6 +46,8 @@ pub enum Clip {
     Slide,
     SlideEnd,
     Swing,
+    /// Only for the winner of a game.
+    Dance,
 }
 
 /// A motion with its poses at even distances.
@@ -59,7 +61,7 @@ pub struct Motion {
 impl Motion {
     /// The pose after this share of the motion. Shares above 1 begin again, or stay at the
     /// end.
-    fn at(&self, share: f32) -> Pose {
+    pub fn at(&self, share: f32) -> Pose {
         let share = if self.loops {
             share.rem_euclid(1.0)
         } else {

@@ -172,17 +172,20 @@ def read_system(store, scene, gpid, tree):
         return None
     used = [name for name in UNUSED if tree[name]["enabled"]]
     assert tree["UVModule"]["tilesX"] * tree["UVModule"]["tilesY"] == 1, "whole pictures"
-    assert not used and not tree["prewarm"], (used, tree["prewarm"])
+    assert not used, used
+    assert tree["looping"] or not tree["prewarm"], "only loops can have a past"
     assert tree["scalingMode"] == 1, "only the size of the object itself counts"
     assert is_always(emission["rateOverDistance"], 0.0)
     start = tree["InitialModule"]
     trail = tree["TrailModule"]
     look, trail_material = read_look(store, scene, gpid, trail["enabled"])
     on = lambda name: tree[name] if tree[name]["enabled"] else None
+    is_straight = np.allclose(scene.rotation(gpid), np.eye(3), atol=1e-6)
 
     system = dict(
         seconds=tree["lengthInSec"],
         loops=bool(tree["looping"]),
+        has_past=bool(tree["prewarm"]),
         delay=tree["startDelay"]["scalar"],
         speed=tree["simulationSpeed"],
         most=start["maxNumParticles"],
@@ -220,7 +223,7 @@ def read_system(store, scene, gpid, tree):
         system["wind"] = [value(module["x"]), value(module["y"]), value(module["z"], -1.0)]
         system["outwards"] = value(module["radial"])
     if module := on("ForceModule"):
-        assert not module["inWorldSpace"]
+        assert is_straight or not module["inWorldSpace"]
         system["force"] = [value(module["x"]), value(module["y"]), value(module["z"], -1.0)]
     if module := on("ClampVelocityModule"):
         assert not module["separateAxis"] and is_always(module["drag"], 0.0)

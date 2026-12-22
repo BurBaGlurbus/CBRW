@@ -7,7 +7,7 @@ use super::{
 };
 use bevy::prelude::*;
 use fps_controller::net::convert::look_along;
-use std::{array, collections::VecDeque, f32::consts::TAU, sync::Arc};
+use std::{array, collections::VecDeque, f32::consts::TAU, mem, sync::Arc};
 
 /// `Maximum Particle Timestep` of the game's `TimeManager`.
 const LONGEST_STEP: f32 = 0.03;
@@ -77,6 +77,8 @@ pub struct Cloud {
     pub emits: bool,
     /// Seconds of its own time since the first particle could come.
     time: f32,
+    /// Seconds of its own time that it has to catch up with.
+    past: f32,
     /// The part of the next particle that is ready.
     ready: f32,
     dice: fastrand::Rng,
@@ -90,6 +92,7 @@ impl Cloud {
     fn with_dice(system: Arc<System>, dice: fastrand::Rng) -> Self {
         Self {
             time: -system.delay,
+            past: if system.has_past { system.seconds } else { 0.0 },
             system,
             particles: Vec::new(),
             emits: true,
@@ -105,7 +108,7 @@ impl Cloud {
 
     /// Runs on. Gravity is an acceleration in the axes of the emitter.
     pub fn run(&mut self, seconds: f32, gravity: Vec3, obstacles: &Obstacles) {
-        let mut left = seconds * self.system.speed;
+        let mut left = seconds * self.system.speed + mem::take(&mut self.past);
         while left > 0.0 {
             let step = left.min(LONGEST_STEP);
             left -= step;
@@ -508,6 +511,23 @@ mod tests {
         cloud.emits = false;
         run(&mut cloud, 1.0, NOTHING);
         assert!(cloud.particles.is_empty() && !cloud.is_over());
+    }
+
+    #[test]
+    fn a_system_with_a_past_is_in_full_swing_at_once() {
+        let mut cloud = cloud(System {
+            rate: Value::always(20.0),
+            bursts: Vec::new(),
+            life: Value::always(3.0),
+            seconds: 5.0,
+            loops: true,
+            has_past: true,
+            ..plain()
+        });
+        run(&mut cloud, 0.1, NOTHING);
+        assert!((59..=61).contains(&cloud.particles.len()));
+        run(&mut cloud, 1.0, NOTHING);
+        assert!((59..=61).contains(&cloud.particles.len()));
     }
 
     #[test]
