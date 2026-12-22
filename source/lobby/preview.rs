@@ -1,7 +1,8 @@
 //! A tour through online play that nobody has to steer (`--lobby-preview`). It visits the
 //! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`. In a round of
-//! Crab Fight (`--demo-mode 18`) it shows every attack of the crab, and with
-//! `--demo-effects` all particle effects instead of a round.
+//! Crab Fight (`--demo-mode 18`) it shows every attack of the crab. Instead of a round it
+//! shows all particle effects with `--demo-effects`, and what weapons do with
+//! `--demo-weapons`.
 
 use super::{
     Panel,
@@ -16,22 +17,23 @@ use super::{
     pause::Pause,
 };
 use crate::{AppMode, effect::particles, sound::placed::Spot};
-use avian3d::prelude::{LinearVelocity, Position};
+use avian3d::prelude::{LinearVelocity, Position, SpatialQuery, SpatialQueryFilter};
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
 use fps_controller::{
-    controller::{FpsCamera, FpsLook},
+    controller::{FpsCamera, FpsLook, MAP_BIT},
     net::{
         convert::{look_along, vector},
-        items::{HeldItem, SNOWBALL},
-        packet::{HostPacket, ModeState},
+        items::{BOMB, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
+        packet::{HostPacket, ModeState, PlayerId},
         tables::ModeKind,
     },
     online::{
         Online,
         combat::CombatCue,
+        controls::Pointer,
         modes::crab::{Boss, Motion},
         others::OtherPlayer,
         things::{Reach, Target, Usable},
@@ -39,7 +41,7 @@ use fps_controller::{
     },
     settings::GameSettings,
 };
-use std::{fs, path::PathBuf};
+use std::{f32::consts::TAU, fs, path::PathBuf};
 
 /// Nothing in the tour takes longer than this, in seconds.
 const LONGEST_WAIT: f32 = 150.0;
@@ -62,14 +64,22 @@ enum Step {
     /// Stays in the air from now on and looks at the second point. Both are seen from the
     /// place of the crab, or from the start of the map if there is none.
     Sit([f32; 3], [f32; 3]),
+    /// Stays in front of a wall from now on and looks at it.
+    FaceWall,
+    /// Looks so many metres to the right of the place that it is held to look at.
+    LookBeside(f32),
+    /// Is not held any more.
+    Stand,
     /// Goes on when the crab has come so far in this clip.
     Clip(Motion, f32),
+    /// Goes on when the crab has nothing to do.
+    Rest,
     /// An effect, the way that it is turned to if its caller chooses that, how many metres
     /// ahead it starts, and the seconds until the picture.
     Show(Fx, Option<Vec3>, f32, f32),
 }
 
-use Step::{Clip, Do, Picture, Show, Sit, Until, Wait, Watch};
+use Step::{Clip, Do, FaceWall, LookBeside, Picture, Rest, Show, Sit, Stand, Until, Wait, Watch};
 
 /// The first three of a [`Show`].
 type Exhibit = (Fx, Option<Vec3>, f32);
@@ -179,13 +189,18 @@ const ROUND: &[Step] = &[
 /// The host stops playing when the crab comes, and says what the tour needs.
 const CRAB: &[Step] = &[
     Until("the crab", |world| world.resource::<Boss>().is_there()),
-    Do(|_| demo::order([])),
+    // It turns to its target.
+    Do(|world| {
+        let player = world.resource::<Online>().me();
+        demo::order([HostPacket::CrabTarget { player }]);
+    }),
     Sit([15.0, 4.0, -31.0], [0.0, -1.0, -8.0]),
     Clip(Motion::Spawn, 0.9),
     Picture("crab-comes"),
     Clip(Motion::Spawn, 1.55),
     Picture("crab-lands"),
-    Clip(Motion::Idle, 0.5),
+    Rest,
+    Wait(0.5),
     Picture("crab-waits"),
     Do(|_| animate(0)),
     Clip(Motion::Jump, 1.2),
@@ -194,13 +209,13 @@ const CRAB: &[Step] = &[
     Picture("crab-jump-ends"),
     Clip(Motion::Jump, 2.8),
     Picture("crab-ring"),
-    Clip(Motion::Idle, 0.5),
+    Rest,
     Do(|_| animate(1)),
     Clip(Motion::Slam, 1.4),
     Picture("crab-aims"),
     Clip(Motion::Slam, 2.15),
     Picture("crab-slams"),
-    Clip(Motion::Idle, 0.5),
+    Rest,
     Do(|_| animate(2)),
     Clip(Motion::Rain, 1.0),
     Do(|world| attack(world, 0, [-6.0, 70.0, -24.0])),
@@ -209,7 +224,7 @@ const CRAB: &[Step] = &[
     Do(|world| attack(world, 0, [-10.0, 70.0, -20.0])),
     Wait(0.95),
     Picture("crab-ball-bursts"),
-    Clip(Motion::Idle, 0.5),
+    Rest,
     Do(|_| animate(3)),
     Clip(Motion::Spikes, 0.9),
     Picture("crab-digs"),
@@ -218,19 +233,14 @@ const CRAB: &[Step] = &[
     Picture("crab-mark"),
     Wait(0.1),
     Picture("crab-spikes"),
-    Clip(Motion::Idle, 0.5),
+    Rest,
     Do(|_| animate(4)),
     Clip(Motion::JumpDouble, 3.1),
     Picture("crab-lands-again"),
-    Clip(Motion::Idle, 0.5),
-    // The seat is on the right side of the crab, which turns there.
-    Do(|world| {
-        let player = world.resource::<Online>().me();
-        demo::order([
-            HostPacket::CrabTarget { player },
-            HostPacket::CrabHealth { health: 40.0 },
-        ]);
-    }),
+    Rest,
+    Do(|_| demo::order([HostPacket::CrabHealth { health: 40.0 }])),
+    // It has to turn to the other side.
+    Sit([-24.0, 4.0, -20.0], [0.0, -1.0, 0.0]),
     Wait(2.0),
     Picture("crab-turns"),
     Sit([3.0, 2.0, -17.0], [0.0, 3.0, 0.0]),
@@ -286,10 +296,75 @@ const GALLERY: &[Step] = &[
     Show(Fx::Ring, None, 30.0, 0.5),
 ];
 
+/// Shots and blows at a wall and by somebody else. The demo's host does not mind weapons that
+/// are forbidden elsewhere, because it does not play any more.
+const ARMOURY: &[Step] = &[
+    Do(|_| demo::order([])),
+    FaceWall,
+    Do(|world| arm(world, PISTOL)),
+    Wait(1.5),
+    Picture("arms-pistol"),
+    Do(|world| slow_down(world, true)),
+    Do(click),
+    Picture("arms-shot"),
+    Do(|world| slow_down(world, false)),
+    Wait(1.0),
+    Do(|world| arm(world, REVOLVER)),
+    LookBeside(0.8),
+    Wait(1.5),
+    Do(|world| slow_down(world, true)),
+    Do(click),
+    Picture("arms-paint"),
+    Do(|world| slow_down(world, false)),
+    Wait(1.0),
+    Do(|world| arm(world, KATANA)),
+    LookBeside(-0.6),
+    Wait(1.5),
+    Do(click),
+    Wait(0.15),
+    Picture("arms-cut"),
+    Do(|world| arm(world, BOMB)),
+    LookBeside(0.0),
+    Wait(2.0),
+    Picture("arms-marks"),
+    Stand,
+    Do(|_| demo::order(GUESTS_WEAPONS.map(show_weapon))),
+    Do(|world| visit_guest(world, 0)),
+    Watch(1.0),
+    Do(|world| guests_shoot(world, 6)),
+    Do(|world| slow_down(world, true)),
+    Watch(0.05),
+    Picture("arms-guest-pistol"),
+    Do(|world| visit_guest(world, 1)),
+    Do(|world| slow_down(world, false)),
+    Watch(1.0),
+    Do(|world| guests_shoot(world, 6)),
+    Do(|world| slow_down(world, true)),
+    Watch(0.05),
+    Picture("arms-guest-revolver"),
+    Do(|world| visit_guest(world, 2)),
+    Do(|world| slow_down(world, false)),
+    Watch(1.0),
+    Picture("arms-guest-bomb"),
+    Do(|world| visit_guest(world, 3)),
+    Watch(1.0),
+    Do(|world| guests_shoot(world, 1)),
+    Watch(0.2),
+    Picture("arms-guest-katana"),
+];
+
+/// What the guests of the demo hold in the [`ARMOURY`].
+const GUESTS_WEAPONS: [(PlayerId, i32); 4] = [(3, PISTOL), (4, REVOLVER), (5, BOMB), (6, KATANA)];
+
+fn show_weapon((player, item): (PlayerId, i32)) -> HostPacket {
+    HostPacket::PlayerActiveItem { player, item }
+}
+
 fn steps() -> Vec<Step> {
-    let shows_effects = std::env::args().any(|arg| arg == "--demo-effects");
+    let is_given = |option: &str| std::env::args().any(|arg| arg == option);
     let round = match demo::option("--demo-mode") {
-        _ if shows_effects => GALLERY,
+        _ if is_given("--demo-effects") => GALLERY,
+        _ if is_given("--demo-weapons") => ARMOURY,
         mode if mode.is_some() && mode == ModeKind::CrabFight.number() => CRAB,
         _ => ROUND,
     };
@@ -332,7 +407,6 @@ fn press_ready(world: &mut World) {
 
 /// Puts this player near somebody else, if possible near one with a role or an item.
 fn visit(world: &mut World) {
-    const DISTANCE: f32 = 3.5;
     let mut others = world.query::<(&OtherPlayer, &Transform)>();
     let round = world.get_resource::<Online>().and_then(Online::round);
     let interest = |id| {
@@ -342,9 +416,23 @@ fn visit(world: &mut World) {
         (has_role, has_item)
     };
     let guest = others.iter(world).max_by_key(|(id, _)| interest(id.0));
-    let Some(goal) = guest.map(|(_, place)| place.translation) else {
-        return;
-    };
+    if let Some(goal) = guest.map(|(_, place)| place.translation) {
+        stand_near(world, goal);
+    }
+}
+
+/// Puts this player near one of the [`GUESTS_WEAPONS`].
+fn visit_guest(world: &mut World, guest: usize) {
+    let (id, _) = GUESTS_WEAPONS[guest];
+    let mut others = world.query::<(&OtherPlayer, &Transform)>();
+    let place = others.iter(world).find(|(other, _)| other.0 == id);
+    if let Some(goal) = place.map(|(_, place)| place.translation) {
+        stand_near(world, goal);
+    }
+}
+
+fn stand_near(world: &mut World, goal: Vec3) {
+    const DISTANCE: f32 = 3.5;
     let mut own = world.query::<(&mut Position, &mut LinearVelocity, &FpsLook)>();
     for (mut place, mut velocity, _) in own.iter_mut(world) {
         let way = (goal - place.0).with_y(0.0).normalize_or(Vec3::NEG_Z);
@@ -408,6 +496,81 @@ fn use_item(world: &mut World) {
     }
 }
 
+/// Lets the host take away the last weapon and give another one.
+fn arm(world: &mut World, item: i32) {
+    /// No other thing has numbers like these.
+    const OBJECT: i32 = 90_000;
+    let held = world.resource::<Online>().client().hands().held();
+    let gone = held.map(|held| HostPacket::ForceRemoveItem {
+        object: held.object,
+    });
+    let object = OBJECT + item;
+    demo::order(gone);
+    demo::order([HostPacket::ForceGiveItem { item, object }]);
+}
+
+/// Presses the attack button for one frame.
+fn click(world: &mut World) {
+    world.resource_mut::<Pointer>().0 = true;
+    let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+    mouse.press(MouseButton::Left);
+}
+
+/// The guests shoot at the ground before this player, a little beside each other.
+fn guests_shoot(world: &mut World, times: i32) {
+    let mut own = world.query::<(&Transform, &FpsLook)>();
+    let Some((place, look)) = own.iter(world).next() else {
+        return;
+    };
+    let turn = Quat::from_rotation_y(look.yaw.to_radians());
+    let [ahead, aside] = [turn * Vec3::NEG_Z, turn * Vec3::X];
+    for time in 0..times {
+        for (guest, (player, item)) in GUESTS_WEAPONS.into_iter().enumerate() {
+            let way = ahead * (2.5 + 0.4 * time as f32) + aside * (guest as f32 - 1.5);
+            let aim = place.translation + way - Vec3::Y * 1.9;
+            demo::order([HostPacket::UseItem {
+                player,
+                item,
+                direction: vector(aim),
+                object: 0,
+            }]);
+        }
+    }
+}
+
+fn slow_down(world: &mut World, is_slow: bool) {
+    let mut time = world.resource_mut::<Time<Virtual>>();
+    time.set_relative_speed(if is_slow { SLOW_MOTION } else { 1.0 });
+}
+
+/// The place and the middle of the view for a look at the nearest wall that is large enough.
+fn find_wall(space: SpatialQuery, own: Query<&Position, With<FpsLook>>) -> Option<(Vec3, Vec3)> {
+    const DISTANCE: f32 = 2.2;
+    const WAYS: usize = 48;
+    let filter = SpatialQueryFilter::from_mask(MAP_BIT);
+    let here = own.iter().next()?.0;
+    let mut nearest: Option<(f32, Vec3, Vec3)> = None;
+    for way in 0..WAYS {
+        let way = Quat::from_rotation_y(TAU * way as f32 / WAYS as f32) * Dir3::NEG_Z;
+        let hit = |beside: Vec3| space.cast_ray(here + beside, way, 100.0, true, &filter);
+        let Some(wall) = hit(Vec3::ZERO) else {
+            continue;
+        };
+        let across = wall.normal.cross(Vec3::Y);
+        let corners = [[1.5, 0.8], [-1.5, 0.8], [1.5, -0.8], [-1.5, -0.8]];
+        let is_large = corners.into_iter().all(|[side, up]| {
+            let corner = hit(across * side + Vec3::Y * up);
+            corner.is_some_and(|corner| corner.normal.distance(wall.normal) < 0.01)
+        });
+        let is_near = nearest.is_none_or(|(distance, ..)| wall.distance < distance);
+        if is_large && is_near && wall.normal.y.abs() < 0.1 && wall.distance > DISTANCE {
+            let place = here + way * wall.distance;
+            nearest = Some((wall.distance, place + wall.normal * DISTANCE, place));
+        }
+    }
+    nearest.map(|(_, place, sight)| (place, sight))
+}
+
 /// Turns the view to the nearest guest.
 fn watch(world: &mut World) {
     let mut others = world.query_filtered::<&Transform, With<OtherPlayer>>();
@@ -440,8 +603,9 @@ struct Tour {
     /// Seconds of an effect that runs.
     shown: Option<f32>,
     is_taken: bool,
-    /// Where the player is held, and what they look at.
+    /// Where the player is held, what they look at, and how many metres to the right of it.
     seat: Option<(Vec3, Vec3)>,
+    aside: f32,
 }
 
 impl Default for Tour {
@@ -454,6 +618,7 @@ impl Default for Tour {
             shown: None,
             is_taken: false,
             seat: None,
+            aside: 0.0,
         }
     }
 }
@@ -528,6 +693,8 @@ fn sit(world: &mut World, (place, sight): (Vec3, Vec3)) {
 fn tour(world: &mut World, mut tour: Local<Tour>) {
     tour.waited += world.resource::<Time<Real>>().delta_secs();
     tour.frames += 1;
+    let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+    mouse.release(MouseButton::Left);
     let Some(&step) = tour.steps.get(tour.step) else {
         world.write_message(AppExit::Success);
         return;
@@ -559,6 +726,21 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             ));
             true
         }
+        LookBeside(aside) => {
+            tour.aside = aside;
+            true
+        }
+        Stand => {
+            tour.seat = None;
+            true
+        }
+        FaceWall => {
+            tour.seat = world.run_system_cached(find_wall).ok().flatten();
+            if tour.seat.is_none() {
+                warn!("There is no wall near the player");
+            }
+            true
+        }
         Clip(motion, seconds) => {
             let (now, next) = world.resource::<Boss>().playing();
             let clips = [Some(now), next.map(|(next, _)| next)];
@@ -566,10 +748,16 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             let is_there = clips.any(|clip| clip.motion == motion && clip.seconds >= seconds);
             is_there || tour.waited > LONGEST_CLIP
         }
+        Rest => {
+            let (now, next) = world.resource::<Boss>().playing();
+            let rests = matches!(now.motion, Motion::Idle | Motion::Rotate) && next.is_none();
+            rests || tour.waited > LONGEST_CLIP
+        }
         Show(fx, way, distance, seconds) => tour.show(world, (fx, way, distance), seconds),
     };
-    if let Some(seat) = tour.seat {
-        sit(world, seat);
+    if let Some((place, sight)) = tour.seat {
+        let right = (sight - place).cross(Vec3::Y).normalize_or_zero();
+        sit(world, (place, sight + right * tour.aside));
     }
     if is_done {
         tour.step += 1;
