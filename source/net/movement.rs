@@ -7,7 +7,7 @@
 
 use super::clock::Repeat;
 use super::packet::{ClientPacket, PeerPacket, PlayerAnimation, PlayerId};
-use bevy::math::{Quat, Vec3};
+use bevy::math::{Quat, Vec3, Vec3Swizzles};
 use std::collections::HashMap;
 
 /// `mediumDistance` and `farDistance` of `PlayerServerCommunication..ctor` `0xD8D070`.
@@ -82,14 +82,16 @@ pub struct Movement {
     pub packet: PeerPacket,
 }
 
-/// Decides when the player's own movement is sent. Lives from spawn to death.
+/// Decides when the player's own movement is sent. Begins with the player's body and rests
+/// while the player is dead.
 #[derive(Debug, Clone)]
 pub struct MovementSender {
     position_loops: [Repeat; 3],
     rotation_loops: [Repeat; 3],
     nearness_loop: Repeat,
     crouch_loop: Repeat,
-    first_update: Option<f64>,
+    /// Times at which everybody gets an update, however little has changed.
+    forced_updates: Vec<f64>,
     nearness: HashMap<PlayerId, Nearness>,
     sent_position: Vec3,
     sent_yaw: f32,
@@ -104,13 +106,31 @@ impl MovementSender {
             rotation_loops: ROTATION_PERIODS.map(|period| Repeat::after(now, period)),
             nearness_loop: Repeat::after(now, NEARNESS_PERIOD),
             crouch_loop: Repeat::after(now, CROUCH_PERIOD),
-            first_update: Some(now + FIRST_UPDATE),
+            forced_updates: vec![now + FIRST_UPDATE],
             nearness: HashMap::new(),
             sent_position: Vec3::ZERO,
             sent_yaw: 0.0,
             sent_pitch: 0.0,
             sent_crouching: false,
         }
+    }
+
+    /// The player is alive again: the loops begin anew (`OnEnable` `0xD87D40`).
+    pub fn restart(&mut self, now: f64) {
+        *self = Self {
+            forced_updates: Vec::new(),
+            sent_position: self.sent_position,
+            sent_yaw: self.sent_yaw,
+            sent_pitch: self.sent_pitch,
+            sent_crouching: self.sent_crouching,
+            ..Self::new(now)
+        };
+    }
+
+    /// Everybody gets an update at this time (`GameModeRedLight.RedLight` `0x11804C0`: the
+    /// host compares positions and needs fresh ones).
+    pub fn force_update_at(&mut self, time: f64) {
+        self.forced_updates.push(time);
     }
 
     /// Everything to send in this frame. `others` are the lobby members without this player
@@ -137,8 +157,8 @@ impl MovementSender {
             pitch: own.pitch,
         };
 
-        if self.first_update.is_some_and(|due| now >= due) {
-            self.first_update = None;
+        if self.forced_updates.iter().any(|&due| now >= due) {
+            self.forced_updates.retain(|&due| now < due);
             self.sent_position = own.position;
             (self.sent_yaw, self.sent_pitch) = (own.yaw, own.pitch);
             let everybody = self.players(None);
@@ -224,7 +244,7 @@ const WORLD_EDGE: f32 = 9999.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteBody {
     pub position: Vec3,
-    /// Horizontal velocity of the last step.
+    /// Velocity of the last step.
     pub velocity: Vec3,
     /// Smoothed horizontal speed for the walk animation.
     pub speed: f32,
@@ -258,10 +278,13 @@ impl RemoteBody {
         }
     }
 
-    /// A new view direction arrived, in degrees.
+    /// A new view direction arrived, in degrees. The original's first update after a spawn
+    /// has a pitch of `270..360` for a player who looks up (`ForceMovementUpdate`
+    /// `0xD87B30`), and strangers can send anything.
     pub fn look(&mut self, yaw: f32, pitch: f32) {
         self.target_yaw = yaw;
-        self.target_pitch = pitch;
+        let wrapped = (pitch + 180.0).rem_euclid(360.0) - 180.0;
+        self.target_pitch = wrapped.clamp(-90.0, 90.0);
     }
 
     /// Puts the body somewhere without gliding, after a respawn (`ForcePosition` `0xAE7340`).
@@ -276,10 +299,9 @@ impl RemoteBody {
         let before = self.position;
         let share = (seconds * FOLLOW_SPEED).min(1.0);
         self.position = before.lerp(self.target_position, share);
-        let velocity = (self.position - before) / seconds;
-        self.velocity = Vec3::new(velocity.x, 0.0, velocity.z);
+        self.velocity = (self.position - before) / seconds;
         let follow = (seconds * SPEED_FOLLOW).min(1.0);
-        self.speed += (self.velocity.length() - self.speed) * follow;
+        self.speed += (self.velocity.xz().length() - self.speed) * follow;
     }
 
     /// One drawn frame (`Update` `0xAE9310` and `LateUpdate` `0xAE73B0`).
@@ -292,7 +314,7 @@ impl RemoteBody {
 
     /// Whether other players can bump into this one.
     pub fn solid(&self) -> bool {
-        self.velocity.length_squared() <= SOLID_SPEED_SQUARED
+        self.velocity.xz().length_squared() <= SOLID_SPEED_SQUARED
     }
 }
 
@@ -393,6 +415,31 @@ mod tests {
     }
 
     #[test]
+    fn forced_updates_come_on_time_and_not_after_a_respawn() {
+        let mut sender = MovementSender::new(0.0);
+        let own = OwnMovement {
+            position: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        let others = [(2, Whereabouts::Elsewhere)];
+        sender.force_update_at(3.0);
+        sender.force_update_at(4.0);
+        let mut times = Vec::new();
+        for frame in 1..=600 {
+            let now = f64::from(frame) * FRAME;
+            if !sender.update(now, own, &others, 2).is_empty() {
+                times.push(now.floor());
+            }
+            if frame == 360 {
+                sender.force_update_at(7.0);
+                sender.restart(now);
+            }
+        }
+        assert_eq!(times, [1.0, 3.0, 4.0]);
+    }
+
+    #[test]
     fn crouching_is_sent_when_it_changes() {
         let mut sender = MovementSender::new(0.0);
         let mut sent = Vec::new();
@@ -445,6 +492,10 @@ mod tests {
         let expected = Quat::from_rotation_y(350f32.to_radians());
         assert!(body.rotation.dot(expected).abs() > 0.9999);
         assert!((body.pitch - 30.0).abs() < 0.1);
+        body.look(0.0, 340.0);
+        assert_eq!(body.target_pitch, -20.0);
+        body.look(0.0, 1e9);
+        assert!(body.target_pitch.abs() <= 90.0);
     }
 
     #[test]
