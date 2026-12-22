@@ -47,6 +47,13 @@ pub struct FpsControllerPlugin;
 impl Plugin for FpsControllerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(FIXED_HZ))
+            // Contacts are looked for in every step. A standing player would otherwise keep
+            // those of the first one, before `FloorSeamHooks` has seen where a push goes: a
+            // leaning one of them swallowed 87 of 300 pushes on level ground.
+            .insert_resource(NarrowPhaseConfig {
+                recycle_distance: 0.0,
+                ..default()
+            })
             .init_resource::<FpsSettings>()
             .add_message::<Footstep>()
             .add_message::<Landed>()
@@ -670,6 +677,13 @@ impl FpsController {
     }
 }
 
+/// Unity's layers "Player" and "GroundOnly": some bodies of an online game only collide with
+/// the map, so players have a layer of their own. Everything else has Avian's first one.
+const PLAYER_BIT: u32 = 1 << 1;
+const GROUND_ONLY_BIT: u32 = 1 << 2;
+pub const PLAYERS: CollisionLayers = CollisionLayers::from_bits(PLAYER_BIT, u32::MAX);
+pub const GROUND_ONLY: CollisionLayers = CollisionLayers::from_bits(GROUND_ONLY_BIT, 1);
+
 /// Everything needed for a controllable player body.
 pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
     let controller = FpsController::new(&tuning);
@@ -691,6 +705,7 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
             // Rigidbody: interpolate, continuous speculative, sleepThreshold 0.
             SpeculativeCcd::default(),
             ActiveCollisionHooks::MODIFY_CONTACTS,
+            PLAYERS,
             TransformInterpolation,
             SleepingDisabled,
             // Gravity is integrated by `integrate_forces`, the way PhysX does it
@@ -2064,6 +2079,16 @@ pub fn gun_shake(c: &mut FpsController, s: f32) {
 /// `obf_11107.ShakeWithPreset`: any preset at full strength.
 pub fn shake_camera(c: &mut FpsController, preset: ShakePreset) {
     c.shake_requests.push((preset, 1.0));
+}
+
+/// `ShakeWithPresetAndRatio` `0x11EB390`, as everything uses it that shakes the ground: full
+/// strength up to half of `reach`, weaker behind that.
+pub fn shake_from_afar(c: &mut FpsController, preset: ShakePreset, distance: f32, reach: f32) {
+    let ratio = 1.0 - distance / reach;
+    if ratio > 0.0 {
+        c.shake_requests
+            .push((preset, (ratio + ratio).clamp(0.2, 1.0)));
+    }
 }
 
 /// `BouncePlayer`: replaces the velocity and turns gravity on.

@@ -531,3 +531,28 @@ fn floor_seams_do_not_pop_player() {
         wall_end.z
     );
 }
+
+#[test]
+fn a_push_never_gets_lost_on_level_ground() {
+    let (mut app, p) = app();
+    for step in 0..60 {
+        // Exactly the height of a standing player, somewhere on the ground.
+        let (x, z) = (step as f32 * 37.7 % 300.0, step as f32 * 91.3 % 300.0);
+        let place = Vec3::new(x - 150.0, 1.9, z - 150.0);
+        app.world_mut().get_mut::<Position>(p).unwrap().0 = place;
+        app.world_mut().get_mut::<LinearVelocity>(p).unwrap().0 = Vec3::ZERO;
+        run(&mut app, 0.6);
+        let (sin, cos) = (step as f32 * 2.4).sin_cos();
+        let world = app.world_mut();
+        let mut players = world.query::<(&mut LinearVelocity, &mut FpsController)>();
+        let (mut velocity, mut controller) = players.single_mut(world).unwrap();
+        push_player(
+            &mut velocity,
+            &mut controller,
+            Vec3::new(cos, 0.0, sin) * 10.0,
+        );
+        run(&mut app, 0.02);
+        let speed = vel(&app, p).xz().length();
+        assert!(speed > 9.5, "at {place}: {speed}");
+    }
+}

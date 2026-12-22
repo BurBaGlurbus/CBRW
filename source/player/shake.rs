@@ -151,6 +151,16 @@ impl ShakePreset {
         position_influence: Vec3::new(1.0, 1.0, 0.5),
         rotation_influence: Vec3::splat(1.0),
     };
+    /// "MediumShake": blocks that land, and what the crab does.
+    pub const MEDIUM: Self = Self {
+        shake_type: ShakeType::OneShot,
+        strength: 1.0,
+        roughness: 9.0,
+        fade_in: 0.05,
+        fade_out: 1.0,
+        position_influence: Vec3::new(1.0, 1.0, 0.5),
+        rotation_influence: Vec3::splat(1.0),
+    };
     /// `menuCamera` ("MenuShake", sharedassets0 #904): sustained drift on the Main Menu camera.
     pub const MENU: Self = Self {
         shake_type: ShakeType::Sustained,
