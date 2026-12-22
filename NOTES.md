@@ -352,7 +352,7 @@ The code is in `source/net` (the protocol, without Bevy's schedules), `source/on
 |---|---|---|
 | `Packet` (12a4280, 12a2980, 12a3bc0) | `i32` length, `i32` id, fields without padding, little endian. Texts are a count and ASCII; every other UTF-16 unit becomes `?` | `net::wire`, `net::packet` |
 | `SteamPacketManager` (9dcfb0, 9be290, 9b56e0) | Channel 0 host to client, channel 1 client to host **and player to player**. Clients listen only to the owner of the lobby, except for ids 0, 13 and 14. A packet to oneself is handled at once | `net::transport`, `net::session` |
-| `SteamManager.Start` (114f5f0), `OnEnable` (114ef90) | 250 000 bytes/s, a look for broken connections every 10 s, handshake with id 0 | `net::steam` |
+| `SteamManager.Start` (114f5f0), `OnEnable` (114ef90) | 250 000 bytes/s, a look for broken connections every 10 s, handshake with id 0. The original leaves the search for Steam's relays to the first message, here it begins with Steam itself | `net::steam` |
 | `SteamManager.LobbyEnter` (1154970), `LobbyManager.StartLobby` (d123d0) | The nine settings of a lobby, version check, refusals | `net::lobby` |
 | `ClientHandle.ActuallyLoad` (d47df0), `LoadingScreen` (12ac400, 12ae680), `GameManager.RequestSpawn` (e2b0f0) | Load, ask every second to be let in (at most 10 s), ask for a body every 5 s | `net::session` |
 | `PlayerServerCommunication` (d8b920, d88880, d8c920) | Own position and view, unreliable, straight to every member: 10/7/4 positions and 5/2/1 views a second below 45 m, between, and from 80 m on, only after 0.1 m or 4 degrees | `net::movement` |
@@ -391,7 +391,7 @@ One person hosts a private lobby in the original (a host with mods, or one who k
 | `Steam knows this program as Crab Game` | when Steam has accepted the program | |
 | `No Steam: …` | instead, when Steam is not running or the account does not own the game | the window says the same |
 | `In lobby …: … host Modified, …` | when Steam has let this player in, with the lobby's settings | `Not staying there` names the reason: the version, or a host without mods |
-| `The host has not named a map yet. Connection: …` | every 3 s until the host answers packet 6 | `Closed` or `Opening`: Steam finds no way to the host, and `No connection to player …` has Steam's own words. `Open`: the host ignores packets 0 and 6 |
+| `The host has not named a map yet. Connection: …` | every 3 s until the host answers packet 6 | `Closed` or `Opening`: Steam finds no way to the host, and `No connection to player …` has Steam's own words and the state of its relays (`Current` is good). `Open`: the host ignores packets 0 and 6 |
 | `The host goes to map … with mode …` | with packet 9 | `The host's packet … is of no use` names what could not be read |
 | `Map … is loaded` | when this computer is done | from here on it sends packet 9 every second |
 | `The host lets this player wait: …` | with packet 10 | the host itself still loads |

@@ -165,6 +165,9 @@ impl Steam {
         }
         let client = Client::init_app(lobby::APP_ID).map_err(|error| error.to_string())?;
         set_send_rate();
+        // Steam needs a few seconds to find its relays. The original leaves that to the first
+        // message to another player, here it happens while the player still looks for a lobby.
+        client.networking_utils().init_relay_network_access();
         let messages = client.networking_messages();
         let notices = Notices::default();
 
@@ -209,6 +212,14 @@ impl Steam {
             to_self: VecDeque::new(),
             strangers: Vec::new(),
         })
+    }
+
+    /// How it stands with the relays that connect players who cannot reach each other.
+    fn relays(&self) -> String {
+        match self.client.networking_utils().relay_network_status() {
+            Ok(status) => format!("{status:?}"),
+            Err(error) => format!("{error:?}"),
+        }
     }
 
     fn info(&self, id: LobbyId) -> LobbyInfo {
@@ -368,10 +379,11 @@ impl Lobbies for Steam {
                 }
                 // The session notices it by itself and tries again.
                 Notice::SessionFailed(failed) => warn!(
-                    "No connection to player {}: {} (reason {})",
+                    "No connection to player {}: {} (reason {}). Steam's relays: {}",
                     short(failed.player),
                     failed.explanation,
-                    failed.reason
+                    failed.reason,
+                    self.relays(),
                 ),
             }
         }
