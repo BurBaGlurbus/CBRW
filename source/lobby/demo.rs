@@ -454,6 +454,7 @@ struct Guest {
     way: f32,
     next_remark: f64,
     next_press: f64,
+    next_swing: f64,
 }
 
 impl Guests {
@@ -491,15 +492,18 @@ impl Guest {
             way: std::f32::consts::TAU * fastrand::f32(),
             next_remark: now + 6.0 + 20.0 * fastrand::f64(),
             next_press: now,
+            next_swing: now + 3.0,
         }
     }
 
     fn update(&mut self, now: f64, step: f32) {
-        self.walk(step);
+        // Down for two seconds out of ten, everybody at another time.
+        let crouching = (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
+        self.walk(step, crouching);
         let incoming = self.link.receive();
         let own = self.body.map(|movement| OwnBody {
             movement,
-            crouching: false,
+            crouching,
         });
         let news = self.client.update(now, &mut self.link, &incoming, own);
         self.client.fixed_step(step);
@@ -540,9 +544,11 @@ impl Guest {
         });
     }
 
-    fn walk(&mut self, step: f32) {
+    fn walk(&mut self, step: f32, crouching: bool) {
         const RADIUS: f32 = 1.6;
         const SPEED: f32 = 3.0;
+        /// The middle of a crouched body is so much lower.
+        const CROUCHING: f32 = 0.45 * 1.9;
         let frozen = self.client.round().is_some_and(|round| round.frozen());
         if let Some(body) = &mut self.body
             && !frozen
@@ -550,6 +556,9 @@ impl Guest {
             self.way += SPEED / RADIUS * step;
             let outwards = Vec3::new(self.way.cos(), 0.0, -self.way.sin());
             body.position = self.middle + RADIUS * outwards;
+            if crouching {
+                body.position.y -= CROUCHING;
+            }
             // Unity's yaw is zero towards +z and grows towards +x.
             body.yaw = (self.way.to_degrees() + 180.0).rem_euclid(360.0);
         }
@@ -559,6 +568,14 @@ impl Guest {
         if now >= self.next_press && is_time_to_be_ready(&self.client, self.link.me()) {
             self.next_press = now + 1.5 + fastrand::f64();
             self.client.interact(&mut self.link, READY_BUTTON);
+        }
+        if now >= self.next_swing {
+            self.next_swing = now + 1.0 + 3.0 * fastrand::f64();
+            if self.client.ready_item().is_some() {
+                self.client.use_item(&mut self.link, self.middle);
+            } else {
+                self.client.punch(&mut self.link, None, Vec3::Z);
+            }
         }
         if now >= self.next_remark {
             self.next_remark = now + 15.0 + 40.0 * fastrand::f64();
