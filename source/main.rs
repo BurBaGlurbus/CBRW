@@ -19,6 +19,7 @@ mod world;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use fps_controller::{
+    online::OnlinePlugin,
     player::controller::{
         FpsCamera, FpsControllerPlugin, FpsLook, FpsSettings, FpsTuning, physics_plugins,
         player_bundle,
@@ -82,6 +83,7 @@ fn main() -> std::io::Result<()> {
         default_plugins,
         physics_plugins(),
         FpsControllerPlugin,
+        OnlinePlugin,
         SettingsPlugin,
         SingleThreadedSchedulesPlugin,
     ))

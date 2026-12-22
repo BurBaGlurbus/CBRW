@@ -2,6 +2,7 @@
 scripts. Shared by the importers."""
 import json
 import math
+import os
 import struct
 from functools import cache
 from pathlib import Path
@@ -110,6 +111,20 @@ class BankLoader:
         return ekey, self._objs[ekey].get(path_id)
 
 
+def plain_material(name, rgb, alpha=1.0, glow=0.0):
+    return dict(
+        name=name,
+        color=[*rgb, alpha],
+        glow=[value * glow for value in rgb],
+        gloss=0.0,
+        metallic=0.0,
+        bump=1.0,
+        alpha_mode="blend" if alpha < 1.0 else "opaque",
+        texture=None,
+        normal=None,
+    )
+
+
 class Assets:
     """Materials, textures and meshes of all files, each converted once."""
 
@@ -141,27 +156,21 @@ class Assets:
                 Image.Resampling.BILINEAR,
             )
         w, h = pixels.size
-        tmp = self.tex_root / f"{tex_id}.tmp"
-        tmp.write_bytes(pixels.tobytes())
-        tmp.replace(tex_file)
-        meta_file.write_text(json.dumps({"w": w, "h": h}))
+        # Two importers can meet at a texture that their maps share.
+        for file, content in [
+            (tex_file, pixels.tobytes()),
+            (meta_file, json.dumps({"w": w, "h": h}).encode()),
+        ]:
+            tmp = file.with_suffix(f"{file.suffix}.{os.getpid()}.tmp")
+            tmp.write_bytes(content)
+            tmp.replace(file)
         return [tex_id, w, h]
 
     @cache
     def material(self, bank_key, file_id, path_id):
         mkey, obj = self.loader.get_obj(bank_key, file_id, path_id)
         if obj is None or obj.type.name != "Material":
-            return dict(
-                name="Default",
-                color=[0.8, 0.8, 0.8, 1.0],
-                glow=[0.0, 0.0, 0.0],
-                gloss=0.0,
-                metallic=0.0,
-                bump=1.0,
-                alpha_mode="opaque",
-                texture=None,
-                normal=None,
-            ), [1.0, 1.0]
+            return plain_material("Default", [0.8, 0.8, 0.8]), [1.0, 1.0]
         tt = obj.read_typetree()
         keywords = set(tt.get("m_ShaderKeywords", "").split())
         settings = tt["m_SavedProperties"]
@@ -170,6 +179,10 @@ class Assets:
         tex_envs = dict(settings["m_TexEnvs"])
         c = colors.get("_Color", {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
         color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
+        if "_Globalopacity" in floats and "_Maincolor" in colors:
+            return self.wall_of_light(obj.peek_name(), colors["_Maincolor"]), [1.0, 1.0]
+        if "_DeepColor" in colors and "_ShallowColor" in colors:
+            return self.liquid(obj.peek_name(), colors["_DeepColor"]), [1.0, 1.0]
         if "_EMISSION" in keywords and "_EmissionColor" in colors:
             ec = colors["_EmissionColor"]
             glow = [float(ec["r"]), float(ec["g"]), float(ec["b"])]
@@ -212,6 +225,19 @@ class Assets:
             texture=tex,
             normal=norm,
         ), uv_scale
+
+    @staticmethod
+    def wall_of_light(name, color):
+        """The "AdultLink/HoloShield" shader: a glowing colour that one can see through."""
+        rgb = [float(color[key]) for key in "rgb"]
+        brightest = max(*rgb, 1e-3)
+        return plain_material(name, [value / brightest for value in rgb], alpha=0.25, glow=0.35)
+
+    @staticmethod
+    def liquid(name, color):
+        """Water and lava of the "Stylized/Water" shader, which light does not darken much.
+        Its colours for shallow and for far places are left out."""
+        return plain_material(name, [min(float(color[key]), 1.0) for key in "rgb"], glow=0.25)
 
     @cache
     def geometry(self, bank_key, file_id, path_id):

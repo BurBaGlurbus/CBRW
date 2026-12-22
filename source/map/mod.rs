@@ -1,5 +1,7 @@
 //! Universal 67-map Crab Game loader, explorer UI, Pause Menu, and HUD.
 
 pub mod explorer;
+pub mod import;
+pub mod scene;
 
 pub use explorer::{MapPickerState, has_cli_map_arg, install, open_map_picker};

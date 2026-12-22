@@ -1,6 +1,10 @@
 //! Universal Crab Game Map Explorer (`level2..level69`), Map Picker overlay (all 67 maps),
 //! in-game Pause Menu, and Noclip HUD.
 
+use super::{
+    import::{MapEntry, ensure_catalog},
+    scene::{self, LoadedMap, MapAssets},
+};
 use crate::{
     AppMode,
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
@@ -13,44 +17,23 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::{
-    asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     input::mouse::MouseWheel,
-    mesh::PrimitiveTopology,
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
-    render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
-        view::screenshot::{Screenshot, save_to_disk},
-    },
+    render::view::screenshot::{Screenshot, save_to_disk},
     window::{CursorGrabMode, CursorOptions},
 };
 use fps_controller::{
-    controller::{
-        FpsCamera, FpsController, FpsLook, FpsSettings, FpsTuning, Ladder, Surface, Water,
-        build_solid_trimesh, player_bundle,
-    },
-    settings::{GameSettings, ManagedGraphicsCamera, NoDynamicShadow},
+    controller::{FpsCamera, FpsController, FpsLook, FpsSettings, FpsTuning, player_bundle},
+    online::level::OfMap,
+    settings::{GameSettings, ManagedGraphicsCamera},
 };
-use serde::Deserialize;
-use std::{
-    collections::HashMap,
-    fs, io,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, io, path::Path};
 
 const BG_WINDOW: Color = Color::srgb(0.239, 0.239, 0.322);
 const BG_ROW: Color = Color::srgba(0.08, 0.085, 0.135, 0.78);
 const BG_BLUE: Color = Color::srgb(0.227, 0.278, 0.800);
 const BG_GREEN: Color = Color::srgb(0.23, 0.68, 0.22);
-
-#[derive(Deserialize, Clone, Debug)]
-pub struct MapEntry {
-    pub id: u32,
-    pub name: String,
-    pub category: String,
-}
 
 #[derive(Resource, Default)]
 pub struct MapCatalog {
@@ -123,133 +106,6 @@ enum PauseAction {
     Exit,
 }
 
-#[derive(Deserialize)]
-struct MapBatch {
-    color: [f32; 4],
-    glow: [f32; 3],
-    count: usize,
-    gloss: f32,
-    metallic: f32,
-    bump: f32,
-    alpha_mode: String,
-    texture: Option<(String, u32, u32)>,
-    normal: Option<(String, u32, u32)>,
-}
-
-#[derive(Deserialize)]
-struct MapCollider {
-    shape: String,
-    kind: String,
-    sensor: bool,
-    #[serde(default)]
-    pos: [f32; 3],
-    #[serde(default)]
-    rot: [f32; 4],
-    #[serde(default)]
-    size: [f32; 3],
-    #[serde(default)]
-    radius: f32,
-    #[serde(default)]
-    length: f32,
-    #[serde(default)]
-    dir: u32,
-    #[serde(default)]
-    offset: usize,
-    #[serde(default)]
-    count: usize,
-}
-
-#[derive(Deserialize)]
-struct MapLight {
-    #[serde(rename = "type")]
-    kind: u32,
-    pos: [f32; 3],
-    dir: [f32; 3],
-    color: [f32; 3],
-    intensity: f32,
-    range: f32,
-    shadows: bool,
-}
-
-#[derive(Deserialize)]
-#[allow(dead_code)]
-struct MapScene {
-    id: u32,
-    name: String,
-    category: String,
-    spawn: [f32; 3],
-    ambient: [f32; 3],
-    sky: [f32; 3],
-    lights: Vec<MapLight>,
-    batches: Vec<MapBatch>,
-    colliders: Vec<MapCollider>,
-}
-
-pub fn maps_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/maps")
-}
-
-pub fn ensure_catalog() -> io::Result<Vec<MapEntry>> {
-    let dir = maps_dir();
-    let cat_path = dir.join("catalog.json");
-    if !cat_path.exists() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let status = Command::new("uv")
-            .args([
-                "run",
-                "--no-project",
-                "--with",
-                "UnityPy==1.25.4",
-                "--with",
-                "numpy",
-                "python",
-            ])
-            .arg(root.join("importers/import_map.py"))
-            .arg("--list")
-            .arg(crate::effect::game_data())
-            .arg(&cat_path)
-            .status()?;
-        if !status.success() {
-            return Err(io::Error::other("import_map.py --list failed"));
-        }
-    }
-    let text = fs::read_to_string(&cat_path)?;
-    serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-pub fn ensure_map_imported(level_id: u32) -> io::Result<PathBuf> {
-    let root_maps = maps_dir();
-    let dest = root_maps.join(format!("level{level_id}"));
-    if dest.join("scene.json").exists()
-        && dest.join("vertices.bin").exists()
-        && dest.join("colliders.bin").exists()
-    {
-        return Ok(dest);
-    }
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let status = Command::new("uv")
-        .args([
-            "run",
-            "--no-project",
-            "--with",
-            "UnityPy==1.25.4",
-            "--with",
-            "numpy",
-            "python",
-        ])
-        .arg(root.join("importers/import_map.py"))
-        .arg(crate::effect::game_data())
-        .arg(level_id.to_string())
-        .arg(&root_maps)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "import_map.py failed for level{level_id}"
-        )));
-    }
-    Ok(dest)
-}
-
 pub fn open_map_picker(state: &mut MapPickerState) {
     state.open = true;
     state.scroll_px = 0.0;
@@ -272,10 +128,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
         }
     }
 
+    scene::install(app);
     app.insert_resource(MapCatalog { entries })
         .insert_resource(initial)
         .init_resource::<MapPickerState>()
         .init_resource::<PauseMenuState>()
+        .init_resource::<PreparedMap>()
         .add_systems(OnEnter(AppMode::Map), spawn_active_map)
         .add_systems(OnExit(AppMode::Map), despawn_map)
         .add_systems(OnEnter(AppMode::Dorm), spawn_explorer_hud)
@@ -439,9 +297,9 @@ fn reload_map_if_requested(
     mut active_map: ResMut<ActiveMap>,
     settings: Res<FpsSettings>,
     entities: Query<Entity, With<MapEntity>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    of_map: Query<Entity, With<OfMap>>,
+    mut prepared: ResMut<PreparedMap>,
+    mut assets: MapAssets,
 ) {
     if !active_map.reload {
         return;
@@ -450,13 +308,13 @@ fn reload_map_if_requested(
     for e in &entities {
         commands.entity(e).despawn();
     }
+    scene::clear(&mut commands, &of_map);
     load_map_into_world(
         &mut commands,
         &mut active_map,
         &settings,
-        &mut meshes,
-        &mut mats,
-        &mut images,
+        &mut prepared,
+        &mut assets,
     );
 }
 
@@ -464,18 +322,16 @@ fn spawn_active_map(
     mut commands: Commands,
     mut active_map: ResMut<ActiveMap>,
     settings: Res<FpsSettings>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    mut prepared: ResMut<PreparedMap>,
+    mut assets: MapAssets,
 ) {
     active_map.reload = false;
     load_map_into_world(
         &mut commands,
         &mut active_map,
         &settings,
-        &mut meshes,
-        &mut mats,
-        &mut images,
+        &mut prepared,
+        &mut assets,
     );
     spawn_explorer_hud(commands);
 }
@@ -483,11 +339,13 @@ fn spawn_active_map(
 fn despawn_map(
     mut commands: Commands,
     entities: Query<Entity, With<MapEntity>>,
+    of_map: Query<Entity, With<OfMap>>,
     huds: Query<Entity, With<ExplorerHudText>>,
 ) {
     for e in &entities {
         commands.entity(e).despawn();
     }
+    scene::clear(&mut commands, &of_map);
     for e in &huds {
         commands.entity(e).despawn();
     }
@@ -560,264 +418,28 @@ fn update_explorer_hud(
     }
 }
 
-fn load_map_texture(
-    tex_root: &Path,
-    tex_id: &str,
-    w: u32,
-    h: u32,
-    linear: bool,
-    cache: &mut HashMap<(String, bool), Handle<Image>>,
-    images: &mut Assets<Image>,
-) -> Option<Handle<Image>> {
-    let key = (tex_id.to_string(), linear);
-    if let Some(h) = cache.get(&key) {
-        return Some(h.clone());
-    }
-    let data = fs::read(tex_root.join(format!("{tex_id}.rgba"))).ok()?;
-    let mut img = Image::new(
-        Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        if linear {
-            TextureFormat::Rgba8Unorm
-        } else {
-            TextureFormat::Rgba8UnormSrgb
-        },
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        ..ImageSamplerDescriptor::linear()
-    });
-    let handle = images.add(img);
-    cache.insert(key, handle.clone());
-    Some(handle)
-}
+/// A map that is ready before the fade to it has ended.
+#[derive(Resource, Default)]
+pub struct PreparedMap(pub Option<LoadedMap>);
 
 fn load_map_into_world(
     commands: &mut Commands,
     active_map: &mut ActiveMap,
     settings: &FpsSettings,
-    meshes: &mut Assets<Mesh>,
-    mats: &mut Assets<StandardMaterial>,
-    images: &mut Assets<Image>,
+    prepared: &mut PreparedMap,
+    assets: &mut MapAssets,
 ) {
-    let dest = ensure_map_imported(active_map.id).expect("Failed to import map");
-    let scene: MapScene =
-        serde_json::from_str(&fs::read_to_string(dest.join("scene.json")).unwrap()).unwrap();
-    let vbytes = fs::read(dest.join("vertices.bin")).unwrap();
-    let cbytes = fs::read(dest.join("colliders.bin")).unwrap();
+    let map = match prepared.0.take() {
+        Some(map) if map.id == active_map.id => map,
+        _ => scene::load(active_map.id).expect("Failed to import map"),
+    };
+    active_map.name.clone_from(&map.name);
+    active_map.category.clone_from(&map.category);
+    active_map.spawn = map.spawn;
+    let sky = map.sky;
+    map.spawn(commands, assets);
 
-    active_map.name = scene.name.clone();
-    active_map.category = scene.category.clone();
-    active_map.spawn = Vec3::from_array(scene.spawn);
-
-    let mut vfloats = vbytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let cfloats: Vec<f32> = cbytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
-
-    let tex_root = maps_dir().join("textures");
-    let mut tex_cache = HashMap::new();
-
-    // 1. Render meshes
-    for b in &scene.batches {
-        if b.count == 0 {
-            continue;
-        }
-        let mut positions: Vec<[f32; 3]> = Vec::with_capacity(b.count);
-        let mut normals: Vec<[f32; 3]> = Vec::with_capacity(b.count);
-        let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(b.count);
-        for _ in 0..b.count {
-            positions.push(std::array::from_fn(|_| vfloats.next().unwrap()));
-            normals.push(std::array::from_fn(|_| vfloats.next().unwrap()));
-            uvs.push(std::array::from_fn(|_| vfloats.next().unwrap()));
-        }
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        mesh.insert_indices(bevy::mesh::Indices::U32((0..b.count as u32).collect()));
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-
-        let base_color_texture = b.texture.as_ref().and_then(|(id, w, h)| {
-            load_map_texture(&tex_root, id, *w, *h, false, &mut tex_cache, images)
-        });
-        let normal_map_texture = b.normal.as_ref().and_then(|(id, w, h)| {
-            let _ = mesh.generate_tangents();
-            load_map_texture(&tex_root, id, *w, *h, true, &mut tex_cache, images)
-        });
-
-        let [r, g, bl, a] = b.color;
-        let [er, eg, eb] = b.glow;
-        let alpha_mode = match b.alpha_mode.as_str() {
-            "blend" => AlphaMode::Blend,
-            "mask" => AlphaMode::Mask(0.5),
-            _ => AlphaMode::Opaque,
-        };
-        let mat = mats.add(StandardMaterial {
-            base_color: Color::srgba(r, g, bl, a),
-            base_color_texture,
-            normal_map_texture,
-            flip_normal_map_y: true,
-            perceptual_roughness: (1.0 - b.gloss).clamp(0.12, 1.0),
-            metallic: b.metallic.clamp(0.0, 1.0),
-            emissive: LinearRgba::new(er, eg, eb, 1.0),
-            alpha_mode,
-            double_sided: alpha_mode != AlphaMode::Opaque,
-            cull_mode: if alpha_mode != AlphaMode::Opaque {
-                None
-            } else {
-                Some(bevy::render::render_resource::Face::Back)
-            },
-            ..default()
-        });
-        let _ = b.bump;
-        commands.spawn((MapEntity, Mesh3d(meshes.add(mesh)), MeshMaterial3d(mat)));
-    }
-
-    // 2. Physics colliders
-    for c in &scene.colliders {
-        let mut e = commands.spawn((MapEntity, RigidBody::Static, Friction::ZERO));
-        if c.sensor {
-            e.insert(Sensor);
-        }
-        match c.kind.as_str() {
-            "ice" => {
-                e.insert(Surface::Ice);
-            }
-            "light_ice" => {
-                e.insert(Surface::IceButNotThatIcy);
-            }
-            "water" => {
-                e.insert(Water);
-            }
-            "ladder" => {
-                e.insert(Ladder);
-            }
-            _ => {}
-        }
-        match c.shape.as_str() {
-            "box" => {
-                let q = Quat::from_array(c.rot).normalize();
-                e.insert((
-                    Collider::cuboid(
-                        c.size[0].max(0.01),
-                        c.size[1].max(0.01),
-                        c.size[2].max(0.01),
-                    ),
-                    Transform::from_translation(Vec3::from_array(c.pos)).with_rotation(q),
-                ));
-            }
-            "sphere" => {
-                e.insert((
-                    Collider::sphere(c.radius.max(0.02)),
-                    Transform::from_translation(Vec3::from_array(c.pos)),
-                ));
-            }
-            "capsule" => {
-                let mut q = Quat::from_array(c.rot).normalize();
-                if c.dir == 0 {
-                    q *= Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-                } else if c.dir == 2 {
-                    q *= Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-                }
-                e.insert((
-                    Collider::capsule(c.radius.max(0.05), c.length.max(0.01)),
-                    Transform::from_translation(Vec3::from_array(c.pos)).with_rotation(q),
-                ));
-            }
-            "mesh" => {
-                if c.count >= 3 && (c.offset + c.count) * 3 <= cfloats.len() {
-                    let mut verts = Vec::with_capacity(c.count);
-                    for i in c.offset..c.offset + c.count {
-                        verts.push(Vec3::new(
-                            cfloats[i * 3],
-                            cfloats[i * 3 + 1],
-                            cfloats[i * 3 + 2],
-                        ));
-                    }
-                    let indices: Vec<[u32; 3]> = (0..c.count as u32)
-                        .collect::<Vec<_>>()
-                        .chunks_exact(3)
-                        .map(|t| [t[0], t[1], t[2]])
-                        .collect();
-                    if let Some(col) = build_solid_trimesh(verts, indices) {
-                        e.insert(col);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // 3. Lighting & Sky
-    let [ar, ag, ab] = scene.ambient;
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(ar, ag, ab),
-        brightness: 460.0,
-        ..default()
-    });
-    let mut has_dir = false;
-    for l in &scene.lights {
-        let [cr, cg, cb] = l.color;
-        if l.kind == 1 {
-            has_dir = true;
-            let dir = Vec3::from_array(l.dir).normalize_or(Vec3::new(-0.3, -0.8, -0.5));
-            let mut e = commands.spawn((
-                MapEntity,
-                DirectionalLight {
-                    color: Color::srgb(cr, cg, cb),
-                    illuminance: (l.intensity * 4500.0).clamp(1500.0, 9000.0),
-                    shadow_maps_enabled: l.shadows,
-                    ..default()
-                },
-                Transform::from_translation(-dir * 40.0).looking_at(Vec3::ZERO, Vec3::Y),
-            ));
-            if !l.shadows {
-                e.insert(NoDynamicShadow);
-            }
-        } else if l.kind == 2 {
-            let mut e = commands.spawn((
-                MapEntity,
-                PointLight {
-                    color: Color::srgb(cr, cg, cb),
-                    intensity: (l.intensity * 180_000.0).clamp(20_000.0, 2_000_000.0),
-                    range: l.range.max(10.0),
-                    shadow_maps_enabled: l.shadows,
-                    ..default()
-                },
-                Transform::from_translation(Vec3::from_array(l.pos)),
-            ));
-            if !l.shadows {
-                e.insert(NoDynamicShadow);
-            }
-        }
-    }
-    if !has_dir {
-        commands.spawn((
-            MapEntity,
-            DirectionalLight {
-                illuminance: 4500.0,
-                shadow_maps_enabled: true,
-                ..default()
-            },
-            Transform::from_xyz(30.0, 50.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
-    }
-
-    // 4. Player + FPS Camera with ManagedGraphicsCamera
-    let [sr, sg, sb] = scene.sky;
+    // Player + FPS Camera with ManagedGraphicsCamera
     let player = commands
         .spawn((
             MapEntity,
@@ -829,7 +451,7 @@ fn load_map_into_world(
         Camera3d::default(),
         bevy::core_pipeline::tonemapping::Tonemapping::Linear,
         Camera {
-            clear_color: ClearColorConfig::Custom(Color::srgb(sr, sg, sb)),
+            clear_color: ClearColorConfig::Custom(sky),
             ..default()
         },
         Projection::from(PerspectiveProjection {
@@ -1392,15 +1014,18 @@ fn rebuild_pause_ui(
 fn map_preview(
     mut stage: Local<u8>,
     mut timer: Local<f32>,
+    mut frames: Local<u32>,
     time: Res<Time>,
     active_map: Res<ActiveMap>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
 ) {
     *timer += time.delta_secs();
+    *frames += 1;
     let out = format!("target/map-{}.png", active_map.id);
     match *stage {
-        0 if *timer >= 2.5 => {
+        // The first frames are empty until the shaders are ready.
+        0 if *timer >= 8.0 && *frames >= 120 => {
             let _ = fs::remove_file(&out);
             commands
                 .spawn(Screenshot::primary_window())
