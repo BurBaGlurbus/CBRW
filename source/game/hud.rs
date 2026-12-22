@@ -103,6 +103,8 @@ pub fn spawn_game_hud(commands: &mut Commands, visuals: &GameplayVisualAssets) {
     let jeff_h = visuals.jeff_icon.clone();
     let hollow_h = visuals.hollow_circle.clone();
     let solid_h = visuals.solid_circle.clone();
+    let vignette_h = visuals.vignette.clone();
+    let left_vignette_h = visuals.left_vignette.clone();
 
     commands
         .spawn((
@@ -118,20 +120,33 @@ pub fn spawn_game_hud(commands: &mut Commands, visuals: &GameplayVisualAssets) {
             },
         ))
         .with_children(|root| {
-            // 1. Full-screen DamageVignette pulse
-            root.spawn((
-                HudDamageVignette,
-                Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: percent(100),
-                    height: percent(100),
-                    border: UiRect::all(px(28.0)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.85, 0.05, 0.05, 0.0)),
-                BorderColor::all(Color::srgba(0.95, 0.08, 0.08, 0.0)),
-            ));
+            // 1. Exact 1:1 `GameUI/Vignettes/DamageVignette` (`level4#144`, `sa0#307` `vignette.png`,
+            //    Unity Image m_Color = rgba(0.453, 0.0, 0.0, alpha); zero alpha at full HP).
+            if let Some(vh) = vignette_h.clone() {
+                root.spawn((
+                    HudDamageVignette,
+                    Pickable::IGNORE,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: percent(100),
+                        height: percent(100),
+                        ..default()
+                    },
+                    ImageNode::new(vh).with_color(Color::srgba(0.453, 0.0, 0.0, 0.0)),
+                ));
+            } else {
+                root.spawn((
+                    HudDamageVignette,
+                    Pickable::IGNORE,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: percent(100),
+                        height: percent(100),
+                        ..default()
+                    },
+                    ImageNode::default().with_color(Color::srgba(0.453, 0.0, 0.0, 0.0)),
+                ));
+            }
 
             // 2. Center 4-tick Crosshair (4x10 ticks, 6px gap) + 45x6 ReloadProgress bar (`GameUI/Crosshair`)
             root.spawn((
@@ -317,81 +332,119 @@ pub fn spawn_game_hud(commands: &mut Commands, visuals: &GameplayVisualAssets) {
                 });
             });
 
-            // 5. Left-Side `IntroUI` card (shown during Freeze countdown, matching `ref_08.jpg` 1:1!)
+            // 5. Exact 1:1 `GameUI/IntroUI/IntroUI` during Freeze countdown (`level4#192/#193`):
+            //    `LeftVignette` (`GradientLeftLong.png`, alpha 0.769) + `Vignette` (`vignette.png`, alpha 0.149)
+            //    behind the left-side rules card.
             root.spawn((
                 HudIntroCard,
                 Pickable::IGNORE,
                 Visibility::Hidden,
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(48.0),
-                    top: px(56.0),
-                    width: px(420.0),
-                    min_height: px(440.0),
-                    padding: UiRect::axes(px(34.0), px(38.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(12.0),
+                    width: percent(100),
+                    height: percent(100),
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.54)),
             ))
-            .with_children(|card| {
-                card.spawn((
-                    HudIntroMapTitle,
-                    Pickable::IGNORE,
-                    Text::new("Plains"),
-                    TextFont::from_font_size(34.0),
-                    TextColor(Color::WHITE),
-                ));
-                card.spawn((
-                    HudIntroModeSub,
-                    Pickable::IGNORE,
-                    Text::new("Red Light Green Light"),
-                    TextFont::from_font_size(20.0),
-                    TextColor(Color::srgba(0.92, 0.94, 0.98, 0.90)),
-                ));
-                // Iconic cyan-blue divider line (`GameUI/IntroUI/IntroUI/Meta/Overlay/Line`)
-                card.spawn((
-                    Pickable::IGNORE,
-                    Node {
-                        width: percent(100),
-                        height: px(3.0),
-                        margin: UiRect::vertical(px(4.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.22, 0.72, 1.0)),
-                ));
-                card.spawn((
-                    HudIntroDesc,
-                    Pickable::IGNORE,
-                    Node {
-                        margin: UiRect::top(px(6.0)),
-                        ..default()
-                    },
-                    Text::new(""),
-                    TextFont::from_font_size(18.0),
-                    TextColor(Color::srgb(0.95, 0.96, 0.98)),
-                ));
-                // Blue `Continue` visual badge at bottom (`UiButtonKids`)
-                card.spawn((
-                    Pickable::IGNORE,
-                    Node {
-                        margin: UiRect::top(px(28.0)),
-                        align_self: AlignSelf::Center,
-                        padding: UiRect::axes(px(24.0), px(8.0)),
-                        border_radius: BorderRadius::all(px(3.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.14, 0.44, 0.95)),
-                ))
-                .with_children(|btn| {
-                    btn.spawn((
+            .with_children(|intro| {
+                if let Some(lvh) = left_vignette_h {
+                    intro.spawn((
                         Pickable::IGNORE,
-                        Text::new("Starting Soon..."),
-                        TextFont::from_font_size(18.0),
-                        TextColor(Color::WHITE),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: percent(100),
+                            height: percent(100),
+                            ..default()
+                        },
+                        ImageNode::new(lvh).with_color(Color::srgba(0.0, 0.0, 0.0, 0.769)),
                     ));
-                });
+                }
+                if let Some(vh) = vignette_h {
+                    intro.spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            width: percent(100),
+                            height: percent(100),
+                            ..default()
+                        },
+                        ImageNode::new(vh).with_color(Color::srgba(0.0, 0.0, 0.0, 0.149)),
+                    ));
+                }
+                intro
+                    .spawn((
+                        Pickable::IGNORE,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(48.0),
+                            top: px(56.0),
+                            width: px(420.0),
+                            min_height: px(440.0),
+                            padding: UiRect::axes(px(34.0), px(38.0)),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(12.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.54)),
+                    ))
+                    .with_children(|card| {
+                        card.spawn((
+                            HudIntroMapTitle,
+                            Pickable::IGNORE,
+                            Text::new("Plains"),
+                            TextFont::from_font_size(34.0),
+                            TextColor(Color::WHITE),
+                        ));
+                        card.spawn((
+                            HudIntroModeSub,
+                            Pickable::IGNORE,
+                            Text::new("Red Light Green Light"),
+                            TextFont::from_font_size(20.0),
+                            TextColor(Color::srgba(0.92, 0.94, 0.98, 0.90)),
+                        ));
+                        // Iconic cyan-blue divider line (`GameUI/IntroUI/IntroUI/Meta/Overlay/Line`)
+                        card.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                width: percent(100),
+                                height: px(3.0),
+                                margin: UiRect::vertical(px(4.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.22, 0.72, 1.0)),
+                        ));
+                        card.spawn((
+                            HudIntroDesc,
+                            Pickable::IGNORE,
+                            Node {
+                                margin: UiRect::top(px(6.0)),
+                                ..default()
+                            },
+                            Text::new(""),
+                            TextFont::from_font_size(18.0),
+                            TextColor(Color::srgb(0.95, 0.96, 0.98)),
+                        ));
+                        // Blue `Continue` visual badge at bottom (`UiButtonKids`)
+                        card.spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                margin: UiRect::top(px(28.0)),
+                                align_self: AlignSelf::Center,
+                                padding: UiRect::axes(px(24.0), px(8.0)),
+                                border_radius: BorderRadius::all(px(3.0)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.14, 0.44, 0.95)),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Pickable::IGNORE,
+                                Text::new("Starting Soon..."),
+                                TextFont::from_font_size(18.0),
+                                TextColor(Color::WHITE),
+                            ));
+                        });
+                    });
             });
 
             // 6. Subtle Event Alert Banner (used only for SAFE! / ELIMINATED! / ROUND WON!)
@@ -649,7 +702,7 @@ pub fn update_game_hud_status(
     manifest: Res<GameplayManifest>,
     vitals: Res<PlayerVitals>,
     inv: Res<InventoryState>,
-    mut vig_q: Query<(&mut BackgroundColor, &mut BorderColor), With<HudDamageVignette>>,
+    mut vig_q: Query<&mut ImageNode, (With<HudDamageVignette>, Without<HudHpRingImg>)>,
     mut timer_q: Query<
         &mut Text,
         (
@@ -707,10 +760,12 @@ pub fn update_game_hud_status(
         return;
     }
 
-    if let Ok((mut bg, mut border)) = vig_q.single_mut() {
-        let a = vitals.damage_flash.clamp(0.0, 1.0);
-        *bg = BackgroundColor(Color::srgba(0.85, 0.04, 0.04, a * 0.28));
-        *border = BorderColor::all(Color::srgba(0.95, 0.06, 0.06, a * 0.72));
+    if let Ok(mut img) = vig_q.single_mut() {
+        let hp_ratio = (vitals.hp / vitals.max_hp).clamp(0.0, 1.0);
+        let low_hp = ((0.35 - hp_ratio) / 0.35).clamp(0.0, 1.0) * 0.45;
+        let hit_flash = vitals.damage_flash.clamp(0.0, 1.0) * 0.85;
+        let alpha = hit_flash.max(low_hp).clamp(0.0, 0.90);
+        img.color = Color::srgba(0.453, 0.0, 0.0, alpha);
     }
 
     let secs = match_state.time_remaining().ceil() as u32;

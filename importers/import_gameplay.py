@@ -43,6 +43,8 @@ TEXTURES_TO_EXPORT = [
     ("sharedassets0.assets", "Jeff_icon", "Jeff_icon.png"),
     ("sharedassets0.assets", "HollowCircle", "HollowCircle.png"),
     ("sharedassets0.assets", "Circle", "Circle.png"),
+    ("sharedassets0.assets", "vignette", "vignette.png"),
+    ("sharedassets0.assets", "GradientLeftLong", "GradientLeftLong.png"),
     ("sharedassets3.assets", "Face", "StatueFace.png"),
     ("sharedassets3.assets", "Denim", "StatueDenim.png"),
     ("resources.assets", "Bat_Icon", "Bat_Icon.png"),
@@ -373,7 +375,7 @@ def main():
     ]
 
     manifest = {
-        "version": 2,
+        "version": 3,
         "audio": audio_meta,
         "textures": textures_meta,
         "statue_meshes": statue_meshes,
@@ -383,7 +385,7 @@ def main():
     manifest_path = os.path.join(OUT_DIR, "gameplay.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    print(f"Wrote {manifest_path} (version 2, {len(audio_meta)} audio, {len(textures_meta)} textures, {len(statue_meshes)} statue parts)")
+    print(f"Wrote {manifest_path} (version 3, {len(audio_meta)} audio, {len(textures_meta)} textures, {len(statue_meshes)} statue parts)")
 
 
 if __name__ == "__main__":

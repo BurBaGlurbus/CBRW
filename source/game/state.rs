@@ -144,6 +144,8 @@ pub struct GameplayVisualAssets {
     pub jeff_icon: Option<Handle<Image>>,
     pub hollow_circle: Option<Handle<Image>>,
     pub solid_circle: Option<Handle<Image>>,
+    pub vignette: Option<Handle<Image>>,
+    pub left_vignette: Option<Handle<Image>>,
     pub statue_face: Option<Handle<Image>>,
     pub statue_denim: Option<Handle<Image>>,
     pub weapon_icons: HashMap<String, Handle<Image>>,
@@ -154,15 +156,18 @@ pub fn gameplay_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/gameplay")
 }
 
-/// Ensure `target/gameplay/gameplay.json` (version 2) exists, running `importers/import_gameplay.py` if needed.
+/// Ensure `target/gameplay/gameplay.json` (version 3) exists, running `importers/import_gameplay.py` if needed.
 pub fn ensure_gameplay_imported() -> io::Result<GameplayManifest> {
     let dir = gameplay_dir();
     let json_path = dir.join("gameplay.json");
-    let mut needs_import = !json_path.is_file() || !dir.join("statue_meshes.bin").is_file();
+    let mut needs_import = !json_path.is_file()
+        || !dir.join("statue_meshes.bin").is_file()
+        || !dir.join("ui/vignette.png").is_file()
+        || !dir.join("ui/GradientLeftLong.png").is_file();
     if !needs_import {
         if let Ok(text) = fs::read_to_string(&json_path) {
             if let Ok(m) = serde_json::from_str::<GameplayManifest>(&text) {
-                if m.version >= 2 {
+                if m.version >= 3 {
                     return Ok(m);
                 }
             }
@@ -270,6 +275,8 @@ pub fn load_gameplay_visuals(
         jeff_icon: load_ui_png("ui/Jeff_icon.png", images),
         hollow_circle: load_ui_png("ui/HollowCircle.png", images),
         solid_circle: load_ui_png("ui/Circle.png", images),
+        vignette: load_ui_png("ui/vignette.png", images),
+        left_vignette: load_ui_png("ui/GradientLeftLong.png", images),
         statue_face: load_ui_png("ui/StatueFace.png", images),
         statue_denim: load_ui_png("ui/StatueDenim.png", images),
         weapon_icons,
