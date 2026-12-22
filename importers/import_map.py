@@ -13,7 +13,7 @@ from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 3
+FORMAT = 5
 
 
 def build_catalog(source: Path):
@@ -64,7 +64,9 @@ class Batches:
         self.mins = []
         self.maxs = []
 
-    def add(self, bank_key, renderer, geometry, matrix, part=None, paint=None, scroll_of=None):
+    def add(
+        self, bank_key, renderer, geometry, matrix, part=None, paint=None, scroll_of=None, usable=False
+    ):
         if geometry is None:
             return
         verts, norms, uvs, parts = geometry
@@ -89,13 +91,15 @@ class Batches:
             material = paint or (bank_key, ptr["m_FileID"], ptr["m_PathID"])
             info, uv_scale = self.assets.material(*material)
             scroll = scroll_of(idx) if scroll_of else None
-            key = (part, *material, scroll is not None)
+            key = (part, *material, scroll is not None, usable)
             if key not in self.infos:
                 self.infos[key] = dict(info)
                 if part is not None:
                     self.infos[key]["part"] = part
                 if scroll is not None:
                     self.infos[key]["scroll"] = scroll
+                if usable:
+                    self.infos[key]["usable"] = True
             uv = uvs[inds] * np.array(uv_scale)
             self.groups[key].append(np.hstack([pos, nrm, uv]).astype(np.float32))
             if part is None:
@@ -130,6 +134,7 @@ def render_batches(assets, rules):
             part,
             rules.paint_of(part),
             lambda material, pid=renderer_pid: rules.scroll_of(pid, material),
+            rules.is_usable(scene, gpid),
         )
     for scene, renderer, _, _, part, _ in rules.components("SkinnedMeshRenderer"):
         # The bones have already carried the vertices into the world.

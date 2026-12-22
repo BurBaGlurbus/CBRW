@@ -12,6 +12,7 @@ use super::{field::Typing, is_online, kit::placed};
 use crate::{AppMode, ui::menu::unit};
 use bevy::{picking::Pickable, prelude::*};
 
+pub use panels::countdown;
 pub use status::ClockTurned;
 
 /// Above the map and below every window.
@@ -21,26 +22,26 @@ const LAYER: i32 = 5;
 struct Hud;
 
 /// Something that the original does again and again after the same pause (`InvokeRepeating`).
-struct Every {
+pub struct Every {
     period: f32,
     left: f32,
 }
 
 impl Every {
     /// For the first time after a whole period.
-    const fn after(period: f32) -> Self {
+    pub const fn after(period: f32) -> Self {
         Self {
             period,
             left: period,
         }
     }
 
-    const fn at_once(period: f32) -> Self {
+    pub const fn at_once(period: f32) -> Self {
         Self { period, left: 0.0 }
     }
 
     /// Whether it happens now, after so much more time.
-    fn is_due(&mut self, seconds: f32) -> bool {
+    pub fn is_due(&mut self, seconds: f32) -> bool {
         self.left -= seconds;
         let is_due = self.left <= 0.0;
         if is_due {

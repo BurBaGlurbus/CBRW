@@ -8,9 +8,16 @@ SIGNS = {
     "GameModeTimer": ["round_time", "freeze_time"],
     "HatScoreboard": ["hat_scores"],
     "KingScoreboard": ["king_scores"],
-    "ButtonTimer": ["turn_time", "turn_now", "turn_next"],
+    "ButtonTimer": ["turn_time", "turn_now", "turn_next", "turn_color"],
     "WaitingCountdown": ["countdown"],
 }
+# This one is no text but a coloured rectangle in front of the others.
+PLAIN = "turn_color"
+
+# `HorizontalAlignmentOptions` and `VerticalAlignmentOptions`: the edge of its rectangle that a
+# text keeps to, in shares of the size, seen from the middle.
+SIDES = {1: -0.5, 2: 0.0, 4: 0.5}
+HEIGHTS = {256: 0.5, 512: 0.0, 1024: -0.5}
 
 
 class Canvas:
@@ -48,7 +55,8 @@ class Canvas:
 
 
 def text_style(raw):
-    """Text, colour and font size of a `TextMeshProUGUI`."""
+    """What a `TextMeshProUGUI` says and how it looks: text, colour, font size, the edges that it
+    keeps to, and the room between letters and between lines in font sizes."""
     f = Fields(raw)
     f.pointer(), f.bool(), f.pointer(), f.text()
     f.pointer(), f.color(), f.bool()
@@ -65,7 +73,12 @@ def text_style(raw):
         f.color()
     f.pointer(), f.pointer(), f.bool(), f.pointer(), f.bool(), f.int()
     f.int()
-    return text, color, f.float()
+    font_size = f.float()
+    f.float(), f.int(), f.bool(), f.float(), f.float(), f.int()
+    anchor = [SIDES[f.int()], HEIGHTS[f.int()]]
+    f.int()
+    letters, _words, lines = f.float(), f.float(), f.float()
+    return text, color, font_size, anchor, [0.01 * letters, 0.01 * lines]
 
 
 def signs_of(scene, scripts, is_shown, part_of):
@@ -89,7 +102,10 @@ def signs_of(scene, scripts, is_shown, part_of):
                 center = matrix @ np.array([*((0.5 - pivot) * size), 0.0, 1.0])
                 x = MIRROR[:3, :3] @ right / width
                 y = MIRROR[:3, :3] @ up / height
-                words, color, font_size = text_style(scene.objs[text].get_raw_data())
+                raw = scene.objs[text].get_raw_data()
+                words, color, font_size, anchor, spacing = (
+                    ("", [0.0] * 4, 0.0, [0.0] * 2, [0.0] * 2) if kind == PLAIN else text_style(raw)
+                )
                 signs.append(
                     {
                         "kind": kind,
@@ -97,6 +113,8 @@ def signs_of(scene, scripts, is_shown, part_of):
                         "rotation": mat_quat(np.stack([x, y, np.cross(x, y)], axis=1)),
                         "size": [float(size[0] * width), float(size[1] * height)],
                         "font_size": float(font_size * height),
+                        "anchor": anchor,
+                        "spacing": spacing,
                         "color": color,
                         "text": words,
                         "part": part_of(gpid),

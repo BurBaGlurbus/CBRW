@@ -79,12 +79,14 @@ class MapRules:
         self._scrolls = {}
         self._pane_surfaces = {}
         self._paints = {}
+        self._usable = set()
         self._collect_moving()
         self._collect_panes()
         self._collect_tiles()
         self._collect_stage()
         self._collect_pieces()
         self._collect_boulder()
+        self._collect_usable()
         self._collect_modes()
         self._collect_statue()
         self._collect_ground()
@@ -245,6 +247,7 @@ class MapRules:
             for index, pid in enumerate(buttons):
                 button = self.scripts.owner(pid)
                 self._add_part("stage_button", self.scene.parent(button), index=index)
+                self._usable.update(self.scene.family(button))
                 part = self.part_of(button)
                 self._add_zones(self.scene, button, part, {"kind": "stage_button", "index": index})
             for gpid in visuals:
@@ -287,6 +290,15 @@ class MapRules:
                 matrix, _ = self.scene.world(self.scene.owner(transform))
                 self.boulders.append(place(matrix[:3, 3]))
             self._add_template("boulder", f.pointer())
+
+    def _collect_usable(self):
+        """Buttons and snow piles are parts, because what a player can use gets an outline."""
+        for script in ("LobbyReadyInteract", "SnowballPile"):
+            for _, gpid, f in self._shown_scripts(script):
+                number, skipped = f.int(), f.bool()
+                if not skipped:
+                    self._add_part("object", gpid, id=number)
+                    self._usable.update(self.scene.family(gpid))
 
     def _collect_modes(self):
         """What only one mode shows or hides: `OnlyShowForGamemode` and the `Dorm`. Objects
@@ -377,6 +389,10 @@ class MapRules:
     def traits_of(self, scene, gpid):
         """What a solid collider does to a player who touches it."""
         return self._traits.get((id(scene), gpid), {})
+
+    def is_usable(self, scene, gpid):
+        """Whether an object gets an outline when a player can use it."""
+        return scene is self.scene and gpid in self._usable
 
     def scroll_of(self, renderer_pid, material):
         return self._scrolls.get((renderer_pid, material))

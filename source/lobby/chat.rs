@@ -2,6 +2,7 @@
 
 use super::{
     WindowInput,
+    art::Art,
     field::{Field, Submitted, Typing, spawn_field},
     is_online,
     kit::{GAP, Group, NeedsKeys, black, column, placed, rgb, sized, white},
@@ -74,7 +75,14 @@ impl Window {
     }
 }
 
-fn open_window(mut commands: Commands, mode: Res<State<AppMode>>) {
+fn open_window(
+    mut commands: Commands,
+    mode: Res<State<AppMode>>,
+    art: Res<Art>,
+    mut online: ResMut<Online>,
+) {
+    let words = art.chat_words().iter().cloned();
+    online.act(|client, _| client.replace_words(words));
     let messages = Node {
         justify_content: JustifyContent::FlexEnd,
         overflow: Overflow::clip(),

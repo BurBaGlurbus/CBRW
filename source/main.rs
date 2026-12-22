@@ -109,6 +109,7 @@ fn main() -> std::io::Result<()> {
         world::test_level::install(&mut app);
     } else {
         ui::caption::install(&mut app);
+        ui::writing::install(&mut app);
         ui::fade::install(&mut app);
         ui::hover::install(&mut app);
         ui::menu::install(&mut app)?;

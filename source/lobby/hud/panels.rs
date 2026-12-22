@@ -113,17 +113,23 @@ fn spawn_lobby_panel(hud: &mut ChildSpawnerCommands) {
     });
 }
 
+/// The countdown of the waiting room.
+pub fn countdown(round: &Round) -> String {
+    let (_, players) = round.ready_count();
+    match round.seconds_left() {
+        _ if players < 2 => "Waiting..".into(),
+        Some(seconds) => format!("{:.0}", seconds.ceil()),
+        None => "...".into(),
+    }
+}
+
 /// What the lines of the waiting room say (`StatusUI.SetReadyStatus` `0x9AD5B0`).
 fn lobby_text(round: &Round, line: LobbyLine) -> (String, Color) {
     let (ready, players) = round.ready_count();
     let limit = round.rules().max_players;
     let text = match line {
         LobbyLine::Players => format!("Players: {players}/{limit}"),
-        LobbyLine::Countdown if players < 2 => "Waiting..".into(),
-        LobbyLine::Countdown => match round.seconds_left() {
-            Some(seconds) => format!("{:.0}", seconds.ceil()),
-            None => "...".into(),
-        },
+        LobbyLine::Countdown => countdown(round),
         LobbyLine::Status if players < 2 => {
             let missing = 2 - players;
             let plural = if missing == 1 { "" } else { "s" };

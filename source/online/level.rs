@@ -71,6 +71,10 @@ pub enum PartKind {
     StageButton {
         index: i32,
     },
+    /// A snow pile or the ready button, with the number that all computers know.
+    Object {
+        id: i32,
+    },
     /// A wall of light, red while the stage is closed.
     ForceField,
     /// The body that keeps everybody off the stage.

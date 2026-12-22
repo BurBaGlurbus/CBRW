@@ -1,8 +1,12 @@
 //! Text in the game's own letters (`TextMeshProUGUI`). Those fonts are pictures of the ASCII
-//! letters, so a text with any other letter, for example a player's name, falls back to a
-//! font of the system.
+//! letters. All others, for example in a player's name, come from a picture of Liberation
+//! Sans, as in the original. A text with a letter that is missing there too uses a font of the
+//! system.
 
-use super::menu::{FontData, GlyphInfo, MenuFonts, sample_sdf, unit};
+use super::{
+    copies::with_smaller_copies,
+    menu::{FontData, GlyphInfo, MenuFonts, sample_sdf, unit},
+};
 use bevy::{
     asset::RenderAssetUsages,
     picking::Pickable,
@@ -23,6 +27,13 @@ const BULLET: char = '•';
 const BULLET_ADVANCE: f32 = 0.34;
 const BULLET_RADIUS: f32 = 0.105;
 const BULLET_HEIGHT: f32 = 0.3;
+/// Takes the place of what does not fit into a line.
+const ELLIPSIS: char = '…';
+/// `<b>` in a font without bold letters of its own: the edge of a letter lies where the
+/// distance in the picture has this value instead of 0.5 (`_WeightBold` 0.75), and there is
+/// more room between the letters (`boldSpacing` 7).
+const STRONG_EDGE: f32 = 0.416;
+const STRONG_SPACING: f32 = 0.07;
 
 /// The letters of a text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -37,19 +48,62 @@ pub enum Face {
     Item,
     /// Share Tech Mono, clocks.
     Digits,
+    /// Liberation Sans, only the letters that all the others lack.
+    Others,
 }
 
 /// The fonts that the main menu does not have. Until they are there, the text is bold.
 #[derive(Resource, Default)]
 pub struct MoreFonts(pub HashMap<Face, (FontData, Vec<u8>)>);
 
+/// A font and the picture of its letters.
+#[derive(Clone, Copy)]
+struct Letters<'a> {
+    font: &'a FontData,
+    atlas: &'a [u8],
+}
+
+/// The letters for one text.
+#[derive(Clone, Copy)]
+pub(super) struct Fonts<'a> {
+    main: Letters<'a>,
+    others: Option<Letters<'a>>,
+}
+
+impl<'a> Fonts<'a> {
+    pub fn has(&self, letter: char) -> bool {
+        matches!(letter, '\n' | BULLET) || self.find(letter).is_some()
+    }
+
+    fn find(&self, letter: char) -> Option<(&'a GlyphInfo, Letters<'a>)> {
+        let choices = [Some(self.main), self.others].into_iter().flatten();
+        choices
+            .filter_map(|letters| Some((letters.font.glyph(letter)?, letters)))
+            .next()
+    }
+}
+
 impl MoreFonts {
-    fn of<'a>(&'a self, menu: &'a MenuFonts, face: Face) -> (&'a FontData, &'a [u8]) {
-        match self.0.get(&face) {
-            Some((font, atlas)) => (font, atlas),
-            None if face == Face::Italic => (&menu.italic, &menu.italic_atlas),
-            None if face == Face::Light => self.of(menu, Face::Regular),
-            None => (&menu.bold, &menu.bold_atlas),
+    pub(super) fn of<'a>(&'a self, menu: &'a MenuFonts, face: Face) -> Fonts<'a> {
+        let read = |face| {
+            let (font, atlas) = self.0.get(&face)?;
+            Some(Letters { font, atlas })
+        };
+        let bold = Letters {
+            font: &menu.bold,
+            atlas: &menu.bold_atlas,
+        };
+        let italic = Letters {
+            font: &menu.italic,
+            atlas: &menu.italic_atlas,
+        };
+        Fonts {
+            main: match face {
+                Face::Italic => italic,
+                Face::Light => read(face).or_else(|| read(Face::Regular)).unwrap_or(bold),
+                _ => read(face).unwrap_or(bold),
+            },
+            others: read(Face::Others),
         }
     }
 }
@@ -73,6 +127,8 @@ enum Room {
     Fit { width: f32, smallest: f32 },
     /// Longer lines break, and too many lines get smaller letters.
     Block { box_size: Vec2, smallest: f32 },
+    /// A longer line ends with an ellipsis.
+    Cut { width: f32 },
 }
 
 /// One or more lines of text of the interface. Its node takes the size of the text.
@@ -82,10 +138,14 @@ pub struct Caption {
     pub spans: Vec<(String, Color)>,
     /// The original's font size, in units of its 1080 lines high canvas.
     pub size: f32,
-    face: Face,
+    pub(super) face: Face,
     side: Side,
     room: Room,
     shadow: bool,
+    /// Additional room between letters and between lines, in font sizes.
+    spacing: Vec2,
+    /// Its strokes are thicker than those of its font.
+    is_strong: bool,
 }
 
 /// `1.0` shows a text as it is, `0.0` not at all.
@@ -112,6 +172,8 @@ impl Caption {
             side: Side::Left,
             room: Room::Free,
             shadow: false,
+            spacing: Vec2::ZERO,
+            is_strong: false,
         }
     }
 
@@ -147,6 +209,17 @@ impl Caption {
         }
     }
 
+    pub fn cut(self, width: f32) -> Self {
+        Self {
+            room: Room::Cut { width },
+            ..self
+        }
+    }
+
+    pub fn strong(self, is_strong: bool) -> Self {
+        Self { is_strong, ..self }
+    }
+
     pub fn shadowed(self) -> Self {
         Self {
             shadow: true,
@@ -154,13 +227,32 @@ impl Caption {
         }
     }
 
+    /// More or less room between letters (`x`) and between lines (`y`), in font sizes.
+    pub fn spaced(self, spacing: Vec2) -> Self {
+        Self { spacing, ..self }
+    }
+
     /// Where the lines break.
     fn width(&self) -> Option<f32> {
         match self.room {
             Room::Lines { width } => Some(width),
             Room::Block { box_size, .. } => Some(box_size.x),
-            Room::Free | Room::Fit { .. } => None,
+            Room::Free | Room::Fit { .. } | Room::Cut { .. } => None,
         }
+    }
+
+    /// Additional room between two letters, in font sizes.
+    fn letter_spacing(&self) -> f32 {
+        self.spacing.x + if self.is_strong { STRONG_SPACING } else { 0.0 }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.spans.iter().all(|(text, _)| text.is_empty())
+    }
+
+    /// The colour of its first letters.
+    pub(super) fn main_color(&self) -> Color {
+        self.spans.first().map_or(Color::WHITE, |(_, color)| *color)
     }
 
     /// Replaces the text by one of one colour. Nothing is drawn again if it is the same.
@@ -173,14 +265,31 @@ impl Caption {
 }
 
 /// A picture of a text.
-struct Picture {
-    image: Image,
+pub(super) struct Picture {
+    canvas: Canvas,
     /// The size of the text without the border, in pixels.
-    size: Vec2,
+    pub size: Vec2,
+    /// From one line to the next.
+    pub step: f32,
+}
+
+impl Picture {
+    pub fn whole_size(&self) -> Vec2 {
+        Vec2::new(self.canvas.width as f32, self.canvas.height as f32)
+    }
+
+    pub fn into_image(self) -> Image {
+        self.canvas.into_image()
+    }
+
+    pub fn with_smaller_copies(self) -> Image {
+        let Canvas { width, height, .. } = self.canvas;
+        with_smaller_copies(self.canvas.into_bytes(), width as u32, height as u32)
+    }
 }
 
 enum Shape<'a> {
-    Glyph(&'a GlyphInfo),
+    Glyph(&'a GlyphInfo, Letters<'a>),
     Bullet,
     Nothing,
 }
@@ -195,34 +304,61 @@ struct Letter<'a> {
     ends_line: bool,
 }
 
-/// The letters of all spans, one behind the other. `None` if the font lacks one of them.
-fn set_letters<'a>(font: &'a FontData, caption: &Caption, scale: f32) -> Option<Vec<Letter<'a>>> {
-    let mut letters = Vec::new();
+/// A letter in a size. `None` if no font has it.
+fn letter<'a>(fonts: &Fonts<'a>, letter: char, size: f32, color: Color) -> Option<Letter<'a>> {
+    let (shape, advance) = match letter {
+        '\n' => (Shape::Nothing, 0.0),
+        BULLET => (Shape::Bullet, BULLET_ADVANCE * size),
+        _ => {
+            let (glyph, letters) = fonts.find(letter)?;
+            let scale = size / letters.font.point_size as f32;
+            let advance = glyph.adv * scale * glyph.scale * glyph.cscale;
+            (Shape::Glyph(glyph, letters), advance)
+        }
+    };
+    Some(Letter {
+        shape,
+        x: 0.0,
+        advance,
+        color,
+        is_space: letter == ' ',
+        ends_line: letter == '\n',
+    })
+}
+
+/// The letters of all spans in a size, one behind the other. `None` if a letter is missing.
+fn set_letters<'a>(fonts: &Fonts<'a>, caption: &Caption, size: f32) -> Option<Vec<Letter<'a>>> {
+    let spacing = caption.letter_spacing() * size;
+    let mut letters: Vec<Letter> = Vec::new();
     let mut pen = 0.0;
     for (span, color) in &caption.spans {
-        for letter in span.chars() {
-            let shape = match letter {
-                '\n' => Shape::Nothing,
-                BULLET => Shape::Bullet,
-                _ => Shape::Glyph(font.glyph(letter)?),
-            };
-            let advance = match shape {
-                Shape::Glyph(glyph) => glyph.adv * scale * glyph.scale * glyph.cscale,
-                Shape::Bullet => BULLET_ADVANCE * scale * font.point_size as f32,
-                Shape::Nothing => 0.0,
-            };
-            letters.push(Letter {
-                shape,
-                x: pen,
-                advance,
-                color: *color,
-                is_space: letter == ' ',
-                ends_line: letter == '\n',
-            });
-            pen += advance;
+        for sign in span.chars() {
+            let letter = letter(fonts, sign, size, *color)?;
+            let next = pen + letter.advance + if letter.ends_line { 0.0 } else { spacing };
+            letters.push(Letter { x: pen, ..letter });
+            pen = next;
+        }
+    }
+    if let Room::Cut { width } = caption.room {
+        let width = width * size / caption.size;
+        if line_width(&letters) > width {
+            let dots = letter(fonts, ELLIPSIS, size, Color::WHITE);
+            cut(&mut letters, dots, spacing, width);
         }
     }
     Some(letters)
+}
+
+/// Takes letters away until the rest of the line has room together with the ellipsis.
+fn cut<'a>(letters: &mut Vec<Letter<'a>>, ellipsis: Option<Letter<'a>>, spacing: f32, width: f32) {
+    let needed = ellipsis.as_ref().map_or(0.0, |dots| spacing + dots.advance);
+    while !letters.is_empty() && line_width(letters) + needed > width {
+        letters.pop();
+    }
+    if let (Some(dots), Some(last)) = (ellipsis, letters.last()) {
+        let (x, color) = (last.x + last.advance + spacing, last.color);
+        letters.push(Letter { x, color, ..dots });
+    }
 }
 
 /// Where the lines of a text start and end.
@@ -262,47 +398,67 @@ fn line_width(letters: &[Letter]) -> f32 {
     last.map_or(0.0, |last| last.x + last.advance - letters[0].x)
 }
 
-/// Draws a text. `None` if the font lacks one of the letters.
-fn draw(font: &FontData, atlas: &[u8], caption: &Caption, pixels_per_unit: f32) -> Option<Picture> {
-    let mut scale = caption.size * pixels_per_unit / font.point_size as f32;
-    let mut letters = set_letters(font, caption, scale)?;
-    if let Room::Fit { width, smallest } = caption.room {
-        let share = width * pixels_per_unit / line_width(&letters).max(1.0);
-        if share < 1.0 {
-            scale *= share.max(smallest / caption.size).min(1.0);
-            letters = set_letters(font, caption, scale)?;
+/// Length of the longest word.
+fn longest_word(letters: &[Letter]) -> f32 {
+    let words = letters.split(|letter| letter.is_space || letter.ends_line);
+    let lengths = words.filter(|word| !word.is_empty()).map(line_width);
+    lengths.fold(0.0, f32::max)
+}
+
+/// Height of the first line, and the step from one line to the next, for a font size.
+fn line_heights(fonts: &Fonts, caption: &Caption, size: f32) -> (f32, f32) {
+    let font = fonts.main.font;
+    let height = size * font.line_height / font.point_size as f32;
+    (height, height + caption.spacing.y * size)
+}
+
+/// The font size with which a text fits into its room, in units.
+pub(super) fn fitting_size(fonts: &Fonts, caption: &Caption) -> Option<f32> {
+    let mut size = caption.size;
+    let mut letters = set_letters(fonts, caption, size)?;
+    match caption.room {
+        Room::Free | Room::Lines { .. } | Room::Cut { .. } => {}
+        Room::Fit { width, smallest } => {
+            let share = width / line_width(&letters).max(f32::EPSILON);
+            size *= share.max(smallest / size).min(1.0);
         }
+        Room::Block { box_size, smallest } => loop {
+            let lines = break_lines(&letters, Some(box_size.x)).len();
+            let (height, step) = line_heights(fonts, caption, size);
+            // Only a word in the smallest letters may break.
+            let fits = height + step * (lines - 1) as f32 <= box_size.y
+                && longest_word(&letters) <= box_size.x;
+            if fits || size <= smallest {
+                break;
+            }
+            size = (0.96 * size).max(smallest);
+            letters = set_letters(fonts, caption, size)?;
+        },
     }
-    let widest = match caption.room {
-        Room::Lines { width } => Some(width * pixels_per_unit),
-        Room::Block { box_size, .. } => Some(box_size.x * pixels_per_unit),
-        Room::Free | Room::Fit { .. } => None,
-    };
-    let mut lines = break_lines(&letters, widest);
-    if let Room::Block { box_size, smallest } = caption.room {
-        let least = smallest * pixels_per_unit / font.point_size as f32;
-        while lines.len() as f32 * font.line_height * scale > box_size.y * pixels_per_unit
-            && scale > least
-        {
-            scale = (0.96 * scale).max(least);
-            letters = set_letters(font, caption, scale)?;
-            lines = break_lines(&letters, widest);
-        }
-    }
+    Some(size)
+}
+
+/// Draws a text. `None` if one of its letters is missing.
+pub(super) fn draw(fonts: &Fonts, caption: &Caption, pixels_per_unit: f32) -> Option<Picture> {
+    let size = fitting_size(fonts, caption)? * pixels_per_unit;
+    let letters = set_letters(fonts, caption, size)?;
+    let widest = caption.width().map(|width| width * pixels_per_unit);
+    let lines = break_lines(&letters, widest);
     let width = widest.unwrap_or_else(|| {
         let widths = lines.iter().map(|line| line_width(&letters[line.clone()]));
         widths.fold(1.0, f32::max)
     });
-    let line_height = font.line_height * scale;
-    let size = Vec2::new(width, line_height * lines.len() as f32);
+    let (line_height, step) = line_heights(fonts, caption, size);
+    let picture_size = Vec2::new(width, line_height + step * (lines.len() - 1) as f32);
 
-    let mut canvas = Canvas::new(size + 2.0 * BORDER);
+    let mut canvas = Canvas::new(picture_size + 2.0 * BORDER, caption.main_color());
+    let font = fonts.main.font;
+    let scale = size / font.point_size as f32;
     let margin = 0.5 * (line_height - (font.ascent - font.descent) * scale);
     let pen = Pen {
-        font,
-        atlas,
-        scale,
+        size,
         shadow: caption.shadow,
+        edge: if caption.is_strong { STRONG_EDGE } else { 0.5 },
     };
     for (number, line) in lines.iter().enumerate() {
         let letters = &letters[line.clone()];
@@ -316,24 +472,25 @@ fn draw(font: &FontData, atlas: &[u8], caption: &Caption, pixels_per_unit: f32) 
                 Side::Middle => 0.5 * room,
                 Side::Right => room,
             };
-        let baseline = BORDER + margin + font.ascent * scale + line_height * number as f32;
+        let baseline = BORDER + margin + font.ascent * scale + step * number as f32;
         for letter in letters {
             canvas.draw(&pen, letter, Vec2::new(left + letter.x, baseline));
         }
     }
     Some(Picture {
-        image: canvas.into_image(),
-        size,
+        canvas,
+        size: picture_size,
+        step,
     })
 }
 
 /// What all letters of a text have in common.
-struct Pen<'a> {
-    font: &'a FontData,
-    atlas: &'a [u8],
-    /// Pixels per unit of the font.
-    scale: f32,
+struct Pen {
+    /// The font size in pixels.
+    size: f32,
     shadow: bool,
+    /// The distance in the picture at which a letter ends.
+    edge: f32,
 }
 
 /// Pixels with straight alpha.
@@ -344,34 +501,44 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(size: Vec2) -> Self {
+    /// The colour also belongs to the transparent pixels, because the graphics card mixes
+    /// neighbours.
+    fn new(size: Vec2, color: Color) -> Self {
         let (width, height) = (size.x.ceil() as usize, size.y.ceil() as usize);
+        let Srgba {
+            red, green, blue, ..
+        } = color.to_srgba();
         Self {
             width,
             height,
-            pixels: vec![[0.0; 4]; width * height],
+            pixels: vec![[red, green, blue, 0.0]; width * height],
         }
     }
 
     /// Draws a letter whose line begins at `place`.
     fn draw(&mut self, pen: &Pen, letter: &Letter, place: Vec2) {
         match letter.shape {
-            Shape::Glyph(glyph) if glyph.rw > 0 && glyph.rh > 0 => {
-                self.draw_glyph(pen, glyph, place, letter.color);
+            Shape::Glyph(glyph, letters) if glyph.rw > 0 && glyph.rh > 0 => {
+                self.draw_glyph(pen, glyph, letters, place, letter.color);
             }
             Shape::Bullet => {
-                let size = pen.font.point_size as f32 * pen.scale;
-                let middle = place + Vec2::new(0.5 * letter.advance, -BULLET_HEIGHT * size);
-                self.draw_disc(middle, BULLET_RADIUS * size, letter.color);
+                let middle = place + Vec2::new(0.5 * letter.advance, -BULLET_HEIGHT * pen.size);
+                self.draw_disc(middle, BULLET_RADIUS * pen.size, letter.color);
             }
-            Shape::Glyph(_) | Shape::Nothing => {}
+            Shape::Glyph(..) | Shape::Nothing => {}
         }
     }
 
     /// The same drawing as [`render_sdf_text`](super::menu::render_sdf_text).
-    fn draw_glyph(&mut self, pen: &Pen, glyph: &GlyphInfo, place: Vec2, color: Color) {
-        let Pen { font, atlas, .. } = *pen;
-        let scale = pen.scale * glyph.scale * glyph.cscale;
+    fn draw_glyph(
+        &mut self,
+        pen: &Pen,
+        glyph: &GlyphInfo,
+        Letters { font, atlas }: Letters,
+        place: Vec2,
+        color: Color,
+    ) {
+        let scale = pen.size / font.point_size as f32 * glyph.scale * glyph.cscale;
         let padding = font.padding as f32;
         let corner = place + Vec2::new(glyph.bx - padding, -glyph.by - padding) * scale;
         let size = Vec2::new(glyph.rw as f32, glyph.rh as f32) + 2.0 * padding;
@@ -388,7 +555,7 @@ impl Canvas {
             }
             let cover = |x, y, edge: f32| {
                 let distance = sample_sdf(atlas, font.atlas_size, atlas_left + x, atlas_top + y);
-                ((distance - 0.5) / edge + 0.5).clamp(0.0, 1.0) * alpha
+                ((distance - pen.edge) / edge + 0.5).clamp(0.0, 1.0) * alpha
             };
             let shadow = if pen.shadow {
                 cover(x - offset, y - offset, edge * 1.3)
@@ -443,8 +610,13 @@ impl Canvas {
         }
     }
 
-    fn into_image(self) -> Image {
+    fn into_bytes(self) -> Vec<u8> {
         let to_byte = |value: f32| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+        let pixels = self.pixels.into_iter();
+        pixels.flat_map(|pixel| pixel.map(to_byte)).collect()
+    }
+
+    fn into_image(self) -> Image {
         Image::new(
             Extent3d {
                 width: self.width as u32,
@@ -452,10 +624,7 @@ impl Canvas {
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
-            self.pixels
-                .iter()
-                .flat_map(|pixel| pixel.map(to_byte))
-                .collect(),
+            self.into_bytes(),
             TextureFormat::Rgba8UnormSrgb,
             RenderAssetUsages::RENDER_WORLD,
         )
@@ -494,17 +663,17 @@ fn draw_captions(
         if let Some(drawn) = drawn {
             commands.entity(drawn.child).try_despawn();
         }
-        let (font, atlas) = more.of(&menu, caption.face);
+        let fonts = more.of(&menu, caption.face);
         node.flex_shrink = 0.0;
-        let child = match draw(font, atlas, &caption, pixels_per_unit) {
+        let child = match draw(&fonts, &caption, pixels_per_unit) {
             Some(picture) => {
                 let units = |pixels: f32| unit(pixels / pixels_per_unit);
                 node.width = units(picture.size.x);
                 node.height = units(picture.size.y);
-                let whole = picture.image.size_f32();
+                let whole = picture.whole_size();
                 let image = ImageNode {
                     color: Color::WHITE.with_alpha(opacity.0),
-                    ..ImageNode::new(images.add(picture.image))
+                    ..ImageNode::new(images.add(picture.into_image()))
                 };
                 let node = Node {
                     position_type: PositionType::Absolute,
@@ -536,7 +705,9 @@ fn spawn_system_text(commands: &mut Commands, caption: &Caption, opacity: f32) -
     let font = TextFont {
         font: FontSource::Family("Arial".into()),
         weight: match caption.face {
-            Face::Regular | Face::Italic | Face::Light | Face::Digits => FontWeight::NORMAL,
+            Face::Regular | Face::Italic | Face::Light | Face::Digits | Face::Others => {
+                FontWeight::NORMAL
+            }
             Face::Bold | Face::Black | Face::Item => FontWeight::BOLD,
         },
         font_size: FontSize::Vh(caption.size / 10.8 * SYSTEM_FONT_SHARE),
@@ -656,6 +827,49 @@ mod tests {
             ["incomp", "rehens", "ible"]
         );
         assert_eq!(lines("", Some(60.0)), [""]);
+        assert_eq!(longest_word(&letters("one three\ntwo")), 50.0);
+    }
+
+    /// A font whose letters are all half as wide as they are high.
+    fn font(letters: &str) -> FontData {
+        let glyph = serde_json::json!({
+            "w": 5.0, "h": 5.0, "bx": 0.0, "by": 5.0, "adv": 5.0,
+            "rx": 0, "ry": 0, "rw": 0, "rh": 0, "scale": 1.0, "cscale": 1.0,
+        });
+        let chars = letters.chars().map(|letter| {
+            let number = u32::from(letter).to_string();
+            (number, glyph.clone())
+        });
+        let font = serde_json::json!({
+            "point_size": 10, "line_height": 12.0, "ascent": 9.0, "descent": -3.0,
+            "atlas_size": 16, "padding": 1,
+            "chars": chars.collect::<serde_json::Map<_, _>>(),
+        });
+        serde_json::from_value(font).unwrap()
+    }
+
+    #[test]
+    fn a_long_name_is_cut_alike_in_every_size() {
+        let font = font("ab…");
+        let fonts = Fonts {
+            main: Letters {
+                font: &font,
+                atlas: &[],
+            },
+            others: None,
+        };
+        let count = |text: &str, size: f32| {
+            let caption = Caption::new(text, 0.4, Color::WHITE).cut(1.1);
+            let letters = set_letters(&fonts, &caption, size).unwrap();
+            assert!(line_width(&letters) <= 1.1 * size / 0.4);
+            letters.len()
+        };
+        // Five letters have room. The last one is the ellipsis if there are more.
+        for size in [0.4, 1.0, 38.0, 128.0] {
+            assert_eq!(count("abab", size), 4);
+            assert_eq!(count("ababa", size), 5);
+            assert_eq!(count("abababab", size), 5);
+        }
     }
 
     #[test]

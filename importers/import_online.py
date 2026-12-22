@@ -10,9 +10,9 @@ from PIL import Image
 
 from import_fx import append_clip
 from unity_assets import BankLoader, Fields
-from unity_fonts import read_font
+from unity_fonts import draw_font, read_font
 
-FORMAT = 2
+FORMAT = 3
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -44,6 +44,11 @@ FONTS = [
     (GAME, 842, "Atkinson Hyperlegible", GAME, 69, "atkinson"),
     (COMMON, 1082, "Share Tech Mono", COMMON, 126, "mono"),
 ]
+
+# `LiberationSans`, from which TextMesh Pro takes the letters that its own fonts lack.
+OTHER_LETTERS = (COMMON, 606)
+# `Chatbox.profanityList`: one word per line.
+CHAT_WORDS = (COMMON, 532)
 
 SOUNDS = [
     # Rounds (`GameAudio`)
@@ -228,6 +233,12 @@ def save_pixels(dest, name, picture):
     sizes[name] = list(picture.size)
 
 
+def read_chat_words(files):
+    """The words that the original replaces in the lines of its player."""
+    lines = files.object(*CHAT_WORDS).read_typetree()["m_Script"].split("\n")
+    return ["".join(line.split()) for line in lines]
+
+
 def main(source: Path, dest: Path):
     dest.mkdir(exist_ok=True, parents=True)
     files = Files(source)
@@ -242,11 +253,17 @@ def main(source: Path, dest: Path):
         save_pixels(dest, f"font_{ours}", picture)
         print("Font", ours, fonts[ours]["style"], len(fonts[ours]["chars"]), "letters")
 
+    data = bytes(files.object(*OTHER_LETTERS).read().m_FontData)
+    fonts["others"], picture = draw_font(data, "Liberation Sans")
+    save_pixels(dest, "font_others", picture)
+    print("Font others", len(fonts["others"]["chars"]), "letters")
+
     scene = dict(
         format=FORMAT,
         maps=read_maps(files, dest),
         modes=read_modes(files),
         items=read_items(files, dest),
+        chat_words=read_chat_words(files),
         fonts=fonts,
         sounds=[name for _, _, name in SOUNDS],
         pictures=sizes,

@@ -11,6 +11,7 @@ use crate::{
             GAP, Presses, WINDOW, black, button, centered, column, covering, glass, placed, rgb,
             screen, scroll_view, sized,
         },
+        name_of,
         pause::Pause,
     },
     settings::ui::SettingsUiState,
@@ -87,11 +88,7 @@ fn rows(round: &Round, link: &dyn Link, hides_names: bool) -> Vec<Row> {
     let players = round.players().filter(|(id, _)| members.contains(id));
     let mut rows: Vec<Row> = players
         .map(|(id, player)| {
-            let name = if player.streamer_mode || hides_names {
-                String::new()
-            } else {
-                link.name(id)
-            };
+            let name = name_of(round, link, id, hides_names);
             Row {
                 player: id,
                 name: format!("#{} {name}", player.number),

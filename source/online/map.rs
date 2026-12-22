@@ -304,7 +304,7 @@ impl Overview {
     }
 }
 
-/// A text in the world that the game writes anew all the time.
+/// A text in the world that the game writes anew all the time, or a coloured surface.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Sign {
     pub kind: SignKind,
@@ -314,6 +314,11 @@ pub struct Sign {
     pub size: Vec2,
     /// Height of a line in metres.
     pub font_size: f32,
+    /// The edge of the rectangle that the text keeps to, in shares of its size and seen from
+    /// the middle: (-0.5, 0.5) is the corner at the top left.
+    pub anchor: Vec2,
+    /// Additional room between letters and between lines, in font sizes.
+    pub spacing: Vec2,
     pub color: [f32; 4],
     /// What it says in the file.
     pub text: String,
@@ -330,10 +335,11 @@ pub enum SignKind {
     /// `HatScoreboard` and `KingScoreboard`.
     HatScores,
     KingScores,
-    /// `ButtonTimer`.
+    /// `ButtonTimer`. The colour is in front of the texts and says what the button did.
     TurnTime,
     TurnNow,
     TurnNext,
+    TurnColor,
     /// `WaitingCountdown`.
     Countdown,
 }

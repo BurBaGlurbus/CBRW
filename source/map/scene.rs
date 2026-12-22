@@ -7,12 +7,13 @@ use super::{
     import::{ensure_map_imported, maps_dir},
     paint::{Look, Paint, Textures, build_mesh, parse, read_vectors},
 };
-use bevy::{ecs::system::SystemParam, prelude::*};
+use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
 use fps_controller::{
     online::{
-        level::{BuiltLevel, Level, OfMap, Parts, Piece},
+        level::{BuiltLevel, Level, OfMap, PartKind, Parts, Piece},
         map::MapFacts,
         modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
+        things::{Target, Usable},
     },
     settings::{GameSettings, NoDynamicShadow},
 };
@@ -29,6 +30,9 @@ struct BatchData {
     /// Texture widths and heights per second.
     #[serde(default)]
     scroll: Option<Vec2>,
+    /// Gets an outline when a player can use it.
+    #[serde(default)]
+    usable: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +75,7 @@ struct Batch {
     look: Look,
     part: Option<usize>,
     scroll: Option<Vec2>,
+    usable: bool,
 }
 
 /// A map that only has to be put into the world.
@@ -89,8 +94,12 @@ pub struct LoadedMap {
     level: BuiltLevel,
 }
 
-/// The mesh of a part and its material.
-type PartMesh = (Handle<Mesh>, Handle<StandardMaterial>);
+/// One mesh of a part.
+struct PartMesh {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+    usable: bool,
+}
 
 /// What every copy of a part looks like.
 #[derive(Resource, Default)]
@@ -143,11 +152,17 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         }
         let look = Look::new(&data.paint, &mut textures);
         let corners = (0..u32::try_from(mine.len()).unwrap_or(0)).collect();
+        let mut mesh = build_mesh(mine, corners, look.has_normal_map());
+        if data.usable {
+            // The outline is made out of it.
+            mesh.asset_usage = RenderAssetUsages::default();
+        }
         batches.push(Batch {
-            mesh: build_mesh(mine, corners, look.has_normal_map()),
+            mesh,
             look,
             part: data.part,
             scroll: data.scroll,
+            usable: data.usable,
         });
     }
     let open_looks = scene.parts.iter().enumerate();
@@ -209,9 +224,13 @@ impl LoadedMap {
             let material = batch.look.add(&images, &mut assets.materials);
             if let Some(part) = batch.part {
                 if looks.meshes.len() <= part {
-                    looks.meshes.resize(part + 1, Vec::new());
+                    looks.meshes.resize_with(part + 1, Vec::new);
                 }
-                looks.meshes[part].push((mesh, material));
+                looks.meshes[part].push(PartMesh {
+                    mesh,
+                    material,
+                    usable: batch.usable,
+                });
                 continue;
             }
             let mut entity = commands.spawn((OfMap, Mesh3d(mesh), MeshMaterial3d(material)));
@@ -308,17 +327,34 @@ pub fn clear(commands: &mut Commands, entities: &Query<Entity, With<OfMap>>) {
 fn dress_pieces(
     mut commands: Commands,
     looks: Res<PartLooks>,
+    parts: Res<Parts>,
     pieces: Query<(Entity, &Piece), Added<Piece>>,
 ) {
     for (entity, piece) in &pieces {
         let Some(meshes) = looks.meshes.get(piece.0) else {
             continue;
         };
+        let target = parts.kind(piece.0).and_then(target_of);
         commands.entity(entity).with_children(|children| {
-            for (mesh, material) in meshes {
-                children.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone())));
+            for part in meshes {
+                let mut mesh = children.spawn((
+                    Mesh3d(part.mesh.clone()),
+                    MeshMaterial3d(part.material.clone()),
+                ));
+                if let Some(target) = target.filter(|_| part.usable) {
+                    mesh.insert(Usable(target));
+                }
             }
         });
+    }
+}
+
+/// What a player uses with a part.
+fn target_of(part: PartKind) -> Option<Target> {
+    match part {
+        PartKind::Object { id } => Some(Target::Object(id)),
+        PartKind::StageButton { index } => Some(Target::StageButton(index)),
+        _ => None,
     }
 }
 
@@ -362,7 +398,7 @@ fn paint_tiles(
                 .or_insert_with(|| materials.add(Color::srgb(red, green, blue)))
                 .clone(),
             None => match plain {
-                Some((_, material)) => material.clone(),
+                Some(plain) => plain.material.clone(),
                 None => continue,
             },
         };
@@ -392,8 +428,8 @@ fn paint_force_fields(
         let red = looks.meshes.get(piece.0).and_then(|meshes| meshes.first());
         let material = if open.0 {
             green
-        } else if let Some((_, red)) = red {
-            red
+        } else if let Some(red) = red {
+            &red.material
         } else {
             continue;
         };

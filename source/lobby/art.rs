@@ -7,6 +7,7 @@ use crate::{
     sound::{PcmClip, decode_pcm_chunk},
     ui::{
         caption::{Face, MoreFonts},
+        copies::with_smaller_copies,
         menu::FontData,
     },
 };
@@ -14,7 +15,6 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{CompressedImageFormats, ImageSampler, ImageType},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 use fps_controller::net::tables::MAPS;
 use serde::Deserialize;
@@ -30,7 +30,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// Pictures that the main menu uses as well: its name and size there, and ours.
 const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [
@@ -40,12 +40,13 @@ const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [
     ("logo", [2048, 2048], "logo"),
 ];
 
-const FACES: [(&str, Face); 5] = [
+const FACES: [(&str, Face); 6] = [
     ("regular", Face::Regular),
     ("light", Face::Light),
     ("black", Face::Black),
     ("atkinson", Face::Item),
     ("mono", Face::Digits),
+    ("others", Face::Others),
 ];
 
 /// Shows a picture of the original. Until it has been read, nothing is there.
@@ -66,6 +67,8 @@ pub struct ModeText {
 struct Contents {
     modes: Vec<ModeText>,
     items: Vec<String>,
+    /// `Chatbox.profanityList`.
+    chat_words: Vec<String>,
     fonts: HashMap<String, FontData>,
     sounds: Vec<String>,
     pictures: HashMap<String, [u32; 2]>,
@@ -94,6 +97,7 @@ pub struct Art {
     sounds: HashMap<String, Handle<PcmClip>>,
     modes: Vec<ModeText>,
     items: Vec<String>,
+    chat_words: Vec<String>,
     /// How many of the maps can be loaded without reading the original's files first.
     ready_maps: Arc<AtomicUsize>,
 }
@@ -125,6 +129,11 @@ impl Art {
     pub fn item_name(&self, item: i32) -> Option<&str> {
         let name = self.items.get(usize::try_from(item).ok()?);
         name.map(String::as_str)
+    }
+
+    /// Words that the original replaces in what its player writes.
+    pub fn chat_words(&self) -> &[String] {
+        &self.chat_words
     }
 
     /// A round starts late on maps that are not ready.
@@ -203,61 +212,8 @@ fn read_picture(folder: &Path, name: &str, [width, height]: [u32; 2]) -> io::Res
     if pixels.len() != 4 * width as usize * height as usize {
         return Err(io::Error::other(format!("{name}.rgba has a wrong size")));
     }
+    // The windows show most pictures far smaller than they are.
     Ok(with_smaller_copies(pixels, width, height))
-}
-
-/// The windows show most pictures far smaller than they are.
-fn with_smaller_copies(mut pixels: Vec<u8>, width: u32, height: u32) -> Image {
-    let (mut columns, mut rows) = (width as usize, height as usize);
-    let mut start = 0;
-    let mut copies = 1;
-    while columns.min(rows) > 1 {
-        let source = start;
-        start = pixels.len();
-        let row_length = columns;
-        (columns, rows) = (columns / 2, rows / 2);
-        for y in 0..rows {
-            for x in 0..columns {
-                let corner = source + 4 * (2 * y * row_length + 2 * x);
-                let below = corner + 4 * row_length;
-                let four = [corner, corner + 4, below, below + 4];
-                let average = average(
-                    four.map(|at| [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]),
-                );
-                pixels.extend(average);
-            }
-        }
-        copies += 1;
-    }
-    let mut image = Image::new_uninit(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = copies;
-    image.sampler = ImageSampler::linear();
-    image.data = Some(pixels);
-    image
-}
-
-/// Colours of transparent pixels do not count.
-fn average(pixels: [[u8; 4]; 4]) -> [u8; 4] {
-    let cover: u32 = pixels.iter().map(|pixel| u32::from(pixel[3])).sum();
-    let mut result = [0; 4];
-    for (channel, value) in result.iter_mut().take(3).enumerate() {
-        let sum: u32 = pixels
-            .iter()
-            .map(|pixel| u32::from(pixel[channel]) * u32::from(pixel[3]))
-            .sum();
-        *value = sum.checked_div(cover).unwrap_or(0) as u8;
-    }
-    result[3] = (cover / 4) as u8;
-    result
 }
 
 /// The picture of a map that fills the screen while the map is loaded.
@@ -305,11 +261,12 @@ fn take_art(
     let Contents {
         modes,
         items,
+        chat_words,
         fonts: mut letters,
         sounds,
         ..
     } = read.contents;
-    (art.modes, art.items) = (modes, items);
+    (art.modes, art.items, art.chat_words) = (modes, items, chat_words);
     let pictures = read.pictures.into_iter();
     art.pictures = pictures
         .map(|(name, image)| (name, images.add(image)))
@@ -350,17 +307,6 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn smaller_copies_keep_the_colour_at_the_edge_of_a_shape() {
-        let red = [200, 0, 0, 255];
-        let nothing = [0, 0, 0, 0];
-        assert_eq!(average([red, nothing, red, nothing]), [200, 0, 0, 127]);
-        assert_eq!(average([nothing; 4]), nothing);
-        let image = with_smaller_copies([red; 16].concat(), 4, 4);
-        assert_eq!(image.texture_descriptor.mip_level_count, 3);
-        assert_eq!(image.data.expect("pixels").len(), 4 * (16 + 4 + 1));
-    }
 
     #[test]
     fn every_map_has_its_place_on_the_sheet() {
