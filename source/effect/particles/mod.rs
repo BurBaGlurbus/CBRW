@@ -342,19 +342,23 @@ fn finish(
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Update, end_rehearsals).add_systems(
-        PostUpdate,
-        (
-            follow
-                .after(MovementEvents)
-                .before(TransformSystems::Propagate),
-            (run, draw, shine, finish)
-                .chain()
-                .after(TransformSystems::Propagate)
-                .before(VisibilitySystems::VisibilityPropagate)
-                .before(AssetEventSystems),
-        ),
-    );
+    app.add_systems(Update, end_rehearsals)
+        .add_systems(
+            PostUpdate,
+            (
+                follow
+                    .after(MovementEvents)
+                    .before(TransformSystems::Propagate),
+                (run, draw, shine)
+                    .chain()
+                    .after(TransformSystems::Propagate)
+                    .before(VisibilitySystems::VisibilityPropagate)
+                    .before(AssetEventSystems),
+            ),
+        )
+        // In the same frame Bevy still adds a component to each light that has moved, and stops
+        // the game if the light is gone by then (`update_point_light_bounding_spheres`).
+        .add_systems(Last, finish);
 }
 
 #[cfg(test)]
