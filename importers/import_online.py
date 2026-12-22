@@ -12,11 +12,16 @@ from import_fx import append_clip
 from unity_assets import BankLoader, Fields
 from unity_fonts import draw_font, read_font
 
-FORMAT = 3
+FORMAT = 4
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
 ITEMS = "resources.assets"
+STATUE = "sharedassets3.assets"
+BLOCKS = "sharedassets19.assets"
+STAGE = "sharedassets43.assets"
+LAVA = "sharedassets47.assets"
+CRAB = "sharedassets64.assets"
 
 # Bank, path id and name of a texture, and our name for it.
 PICTURES = [
@@ -34,6 +39,10 @@ PICTURES = [
     (GAME, 51, "Jeff_good", "good"),
     (GAME, 52, "Jeff_evil", "evil"),
     (GAME, 63, "MoreButton", "more"),
+    # Marks and sparks of the effects
+    (ITEMS, 110, "CircleFade", "hole"),
+    (ITEMS, 82, "MeleeDecal", "cut"),
+    ("sharedassets50.assets", 4, "plusParticle", "plus"),
 ]
 
 # Bank of the font, its path id and family, bank and path id of the atlas, and our name.
@@ -50,6 +59,7 @@ OTHER_LETTERS = (COMMON, 606)
 # `Chatbox.profanityList`: one word per line.
 CHAT_WORDS = (COMMON, 532)
 
+# Bank, path id and name of a clip, and our name for it if that is another one.
 SOUNDS = [
     # Rounds (`GameAudio`)
     (GAME, 95, "Riser0"),
@@ -61,8 +71,7 @@ SOUNDS = [
     (GAME, 106, "Reward"),
     (GAME, 113, "Lights"),
     (COMMON, 598, "Tag"),
-    (COMMON, 593, "GlassBreak"),
-    (GAME, 102, "Whoosh"),
+    (GAME, 115, "The Chris Alan - 8-Bit SFX & UI - Button Open Menu 2", "Ready"),
     # Players
     (GAME, 100, "Punch1"),
     (GAME, 107, "Punch2"),
@@ -89,6 +98,41 @@ SOUNDS = [
     (ITEMS, 199, "SnowballHit"),
     (ITEMS, 201, "Metal_swing"),
     (ITEMS, 203, "BulletHit_object"),
+    (ITEMS, 179, "AR_equip"),
+    (ITEMS, 185, "AR_Shot"),
+    (ITEMS, 195, "Shotgun_Equip"),
+    (ITEMS, 206, "Shotgun_Shoot"),
+    # Things of the maps
+    (COMMON, 593, "GlassBreak"),
+    ("sharedassets6.assets", 25, "IceBreak"),
+    (STATUE, 37, "GreenLight"),
+    (STATUE, 38, "StatueSounds"),
+    (STATUE, 39, "RedLight"),
+    (STATUE, 40, "StatueTurn"),
+    (STATUE, 41, "StatueAlarm"),
+    (STATUE, 42, "StatueScan"),
+    ("sharedassets8.assets", 13, "onTile"),
+    ("sharedassets10.assets", 4, "Rock_Breaking"),
+    (BLOCKS, 18, "Move Fast"),
+    (BLOCKS, 19, "Move 1"),
+    (BLOCKS, 20, "HitGroundHard"),
+    (STAGE, 20, "ButtonClick"),
+    (STAGE, 21, "Timer_Fast_clock"),
+    (STAGE, 22, "ButtonMove"),
+    (STAGE, 23, "PM_LFT_117 UI, HUD, Short, Terminal, Beep, Lofi, Reto, Scifi, Menu, Action,", "NextPlayer"),
+    (LAVA, 14, "FireDamage"),
+    (LAVA, 15, "RockSlide"),
+    (LAVA, 16, "siren"),
+    (CRAB, 25, "BallSpawn"),
+    (CRAB, 26, "Fireball_ambient"),
+    (CRAB, 27, "CrabRain"),
+    (CRAB, 28, "SpikesStart"),
+    (CRAB, 29, "SlamWindup"),
+    (CRAB, 30, "CrabBallExplode"),
+    (CRAB, 31, "CrabAmbience"),
+    (CRAB, 32, "CrabJump"),
+    (CRAB, 33, "SpikesRumbling"),
+    (CRAB, 34, "CrabDeath"),
     # Music (`MusicController`)
     (COMMON, 588, "Intense1"),
     (COMMON, 583, "Intense2"),
@@ -265,14 +309,14 @@ def main(source: Path, dest: Path):
         items=read_items(files, dest),
         chat_words=read_chat_words(files),
         fonts=fonts,
-        sounds=[name for _, _, name in SOUNDS],
+        sounds=[sound[-1] for sound in SOUNDS],
         pictures=sizes,
     )
 
     sounds = bytearray()
     # UnityPy mixes up the files behind textures and sounds if both come from one loader.
     files = Files(source)
-    for bank, path_id, name in SOUNDS:
+    for bank, path_id, name, *_ in SOUNDS:
         append_clip(sounds, files.object(bank, path_id), name)
     (dest / "sounds.bin").write_bytes(sounds)
 
