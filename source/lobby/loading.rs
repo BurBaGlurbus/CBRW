@@ -3,9 +3,12 @@
 //! of the map and the rules of the mode at their left side.
 
 use super::{
-    art::{Art, Picture, map_picture},
+    art::{Art, map_picture},
     journey::{Journey, Travel},
-    kit::{BLUE, Presses, RED, black, button, centered, column, covering, rgb, sized, spinner},
+    kit::{
+        BLUE, Presses, RED, black, button, centered, column, covering, rgb, sized, spawn_shade,
+        spinner,
+    },
 };
 use crate::{
     AppMode,
@@ -63,16 +66,8 @@ fn spawn_camera(mut commands: Commands) {
 
 /// The dark edges of the picture.
 fn spawn_shades(root: &mut ChildSpawnerCommands) {
-    for (picture, darkness) in [("long_fade_left", 0.769), ("vignette", 0.149)] {
-        root.spawn((
-            Picture(picture),
-            ImageNode {
-                color: black(darkness),
-                ..default()
-            },
-            covering(),
-        ));
-    }
+    spawn_shade(root, "long_fade_left", 0.769);
+    spawn_shade(root, "vignette", 0.149);
 }
 
 /// The column with the names and the rules. `fill` adds what stands below them.

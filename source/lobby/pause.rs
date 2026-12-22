@@ -9,7 +9,7 @@ use super::{
     journey::Travel,
     kit::{
         BLUE, GAP, NeedsPointer, Presses, WINDOW, black, button, centered, close_button, column,
-        covering, placed, rgb, scroll_view, shown, sized,
+        covering, placed, rgb, scroll_view, shown, sized, spawn_shade,
     },
     service::Service,
 };
@@ -164,13 +164,8 @@ fn show(
         BackgroundColor(black(0.502)),
     );
     commands.spawn(root).with_children(|root| {
-        for (picture, darkness) in [("vignette", 0.251), ("long_fade_left", 0.894)] {
-            let shade = ImageNode {
-                color: black(darkness),
-                ..default()
-            };
-            root.spawn((Picture(picture), shade, Pickable::IGNORE, covering()));
-        }
+        spawn_shade(root, "vignette", 0.251);
+        spawn_shade(root, "long_fade_left", 0.894);
         root.spawn((
             Picture("logo"),
             Pickable::IGNORE,

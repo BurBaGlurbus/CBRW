@@ -121,6 +121,20 @@ pub fn covering() -> Node {
     }
 }
 
+/// A black picture over the whole box. The original darkens colours as they are written, and
+/// leaves `(1 - darkness)^2.2` of the light behind them. Three layers come close to that.
+pub fn spawn_shade(parent: &mut ChildSpawnerCommands, picture: &'static str, darkness: f32) {
+    for share in [1.0, 1.0, 0.2] {
+        let color = Color::BLACK.with_alpha(share * darkness);
+        parent.spawn((
+            Picture(picture),
+            ImageNode { color, ..default() },
+            Pickable::IGNORE,
+            covering(),
+        ));
+    }
+}
+
 /// Its content stands one below the other, from the top.
 pub fn column(width: f32, height: f32, gap: f32) -> Node {
     Node {
