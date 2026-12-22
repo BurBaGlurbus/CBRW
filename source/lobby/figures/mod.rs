@@ -13,9 +13,10 @@ mod outline;
 mod players;
 mod skeleton;
 
-use super::Panel;
+use super::{Panel, is_online};
+use crate::effect::particles::rehearse;
 use bevy::prelude::*;
-use fps_controller::online::Online;
+use fps_controller::{online::Online, settings::ManagedGraphicsCamera};
 use models::Workshop;
 
 /// The shape of an item with this number, wherever it is.
@@ -29,6 +30,21 @@ fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Optio
     }
 }
 
+/// A scene begins with a new camera, for which all materials get ready.
+fn prepare(
+    mut commands: Commands,
+    workshop: Res<Workshop>,
+    cameras: Query<(), Added<ManagedGraphicsCamera>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut is_due: Local<bool>,
+) {
+    *is_due |= !cameras.is_empty();
+    if let Some(models) = workshop.models().filter(|_| *is_due) {
+        rehearse(&mut commands, &mut meshes, models.surfaces());
+        *is_due = false;
+    }
+}
+
 pub fn install(app: &mut App) {
     models::install(app);
     outline::install(app);
@@ -36,5 +52,5 @@ pub fn install(app: &mut App) {
     names::install(app);
     items::install(app);
     hand::install(app);
-    app.add_systems(Update, order);
+    app.add_systems(Update, (order, prepare.run_if(is_online)));
 }

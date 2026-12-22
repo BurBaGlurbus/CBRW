@@ -1,7 +1,9 @@
 //! Materials, textures and meshes as the importers write them. Maps and figures share them.
 
+use super::shield::ShieldMaterial;
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::system::SystemParam,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
@@ -25,6 +27,9 @@ pub struct Paint {
     /// It is as bright as its colour, whatever light there is.
     #[serde(default)]
     unlit: bool,
+    /// Only walls of light have this second colour.
+    #[serde(default)]
+    edge: Option<[f32; 3]>,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
 }
@@ -63,16 +68,41 @@ impl Cover {
     }
 }
 
+/// A material in the world.
+#[derive(Debug, Clone)]
+pub enum Coat {
+    Plain(Handle<StandardMaterial>),
+    Light(Handle<ShieldMaterial>),
+}
+
+impl Coat {
+    pub fn put_on(&self, mesh: &mut EntityCommands) {
+        match self {
+            Self::Plain(material) => mesh.insert(MeshMaterial3d(material.clone())),
+            Self::Light(material) => mesh.insert(MeshMaterial3d(material.clone())),
+        };
+    }
+}
+
 /// A material that is ready to be used.
 pub struct Surface {
-    pub material: Handle<StandardMaterial>,
+    pub coat: Coat,
     pub cover: Cover,
+}
+
+/// Where materials are kept.
+#[derive(SystemParam)]
+pub struct Paints<'w> {
+    pub plain: ResMut<'w, Assets<StandardMaterial>>,
+    light: ResMut<'w, Assets<ShieldMaterial>>,
 }
 
 /// A material whose textures are still numbers.
 pub struct Look {
     material: StandardMaterial,
     cover: Cover,
+    /// The two colours of a wall of light.
+    shield: Option<[Vec4; 2]>,
     texture: Option<usize>,
     normal: Option<usize>,
 }
@@ -141,10 +171,15 @@ impl Look {
             let of = of.as_ref()?;
             textures.read(of, is_color)
         };
+        let shield = paint.edge.map(|[r, g, b]| {
+            let color = Vec4::new(red, green, blue, 1.0);
+            [color, Vec4::new(r, g, b, 1.0)]
+        });
         Self {
-            texture: read(&paint.texture, true),
+            texture: read(&paint.texture, shield.is_none()),
             normal: read(&paint.normal, false),
             cover: if paint.unlit { cover } else { Cover::Lit },
+            shield,
             material: StandardMaterial {
                 unlit: paint.unlit,
                 base_color: Color::srgba(red, green, blue, alpha),
@@ -168,17 +203,21 @@ impl Look {
         self.cover
     }
 
-    pub fn add(
-        self,
-        images: &[Handle<Image>],
-        materials: &mut Assets<StandardMaterial>,
-    ) -> Handle<StandardMaterial> {
+    pub fn add(self, images: &[Handle<Image>], paints: &mut Paints) -> Coat {
         let image = |texture: Option<usize>| texture.map(|texture| images[texture].clone());
-        materials.add(StandardMaterial {
-            base_color_texture: image(self.texture),
+        let texture = image(self.texture);
+        if let Some([color, rim]) = self.shield {
+            return Coat::Light(paints.light.add(ShieldMaterial {
+                color,
+                rim,
+                pattern: texture,
+            }));
+        }
+        Coat::Plain(paints.plain.add(StandardMaterial {
+            base_color_texture: texture,
             normal_map_texture: image(self.normal),
             ..self.material
-        })
+        }))
     }
 }
 

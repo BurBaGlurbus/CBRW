@@ -29,6 +29,8 @@ use std::{collections::VecDeque, sync::Arc};
 
 /// Lumens of a point light with Unity's intensity 1, as for the lights of maps.
 const LUMENS: f32 = 180_000.0;
+/// Seconds after which the renderer knows all materials.
+const REHEARSAL: f32 = 2.0;
 
 /// An effect that runs. It goes away when nothing of it is left.
 #[derive(Component, Debug)]
@@ -47,6 +49,13 @@ enum Picture {
 /// The light of a system.
 #[derive(Component)]
 struct Flash;
+
+/// Something without any area that only shows the renderer a material.
+#[derive(Component, Debug)]
+#[require(Transform, Visibility, NoFrustumCulling, NotShadowCaster)]
+struct Rehearsal {
+    left: f32,
+}
 
 /// The line behind something that flies. It is no child of it, because it stays for a moment.
 #[derive(Component, Debug)]
@@ -71,11 +80,6 @@ pub struct Stage<'a, 'w, 's> {
 }
 
 impl Stage<'_, '_, '_> {
-    fn surface(&self, number: usize) -> (MeshMaterial3d<StandardMaterial>, Cover) {
-        let surface = &self.surfaces[number];
-        (MeshMaterial3d(surface.material.clone()), surface.cover)
-    }
-
     /// Starts the particle systems of an effect below an entity.
     pub fn begin(&mut self, effect: &Effect, root: Entity) {
         self.commands.entity(root).insert(Show {
@@ -86,8 +90,7 @@ impl Stage<'_, '_, '_> {
             let cloud = (cloud, system.standing(), ChildOf(root));
             let cloud = self.commands.spawn(cloud).id();
             if let Some(look) = &system.look {
-                let (material, cover) = self.surface(look.material);
-                let mut mesh = self.picture(cloud, material, Picture::Particles(cover));
+                let mut mesh = self.picture(cloud, look.material, Picture::Particles);
                 if !look.casts_shadows {
                     mesh.insert(NotShadowCaster);
                 }
@@ -96,8 +99,7 @@ impl Stage<'_, '_, '_> {
                 }
             }
             if let Some(tail) = &system.trail {
-                let (material, cover) = self.surface(tail.material);
-                self.picture(cloud, material, Picture::Tails(cover))
+                self.picture(cloud, tail.material, Picture::Tails)
                     .insert((NotShadowCaster, NotShadowReceiver));
             }
             if let Some(light) = &system.light {
@@ -116,27 +118,29 @@ impl Stage<'_, '_, '_> {
     fn picture(
         &mut self,
         cloud: Entity,
-        material: MeshMaterial3d<StandardMaterial>,
-        shows: Picture,
+        material: usize,
+        shows: fn(Cover) -> Picture,
     ) -> EntityCommands<'_> {
-        self.commands.spawn((
-            shows,
+        let surface = &self.surfaces[material];
+        let mut mesh = self.commands.spawn((
+            shows(surface.cover),
             Mesh3d(self.meshes.reserve_handle()),
-            material,
             Visibility::Hidden,
             NoFrustumCulling,
             ChildOf(cloud),
-        ))
+        ));
+        surface.coat.put_on(&mut mesh);
+        mesh
     }
 
     /// Starts the lines behind a thing that is no child of anything.
     pub fn trail(&mut self, effect: &Effect, thing: Entity, place: Vec3, runs_out: bool) {
         for trail in &effect.trails {
-            let (material, cover) = self.surface(trail.material);
-            self.commands.spawn((
+            let surface = &self.surfaces[trail.material];
+            let mut band = self.commands.spawn((
                 Band {
                     trail: trail.clone(),
-                    cover,
+                    cover: surface.cover,
                     thing,
                     runs_out,
                     age: 0.0,
@@ -144,8 +148,33 @@ impl Stage<'_, '_, '_> {
                 },
                 Transform::from_translation(place),
                 Mesh3d(self.meshes.reserve_handle()),
-                material,
             ));
+            surface.coat.put_on(&mut band);
+        }
+    }
+}
+
+/// The renderer builds a shader when something needs it for the first time, and leaves that out
+/// until it is done. A flash would be over by then, so all materials are shown before.
+pub fn rehearse(commands: &mut Commands, meshes: &mut Assets<Mesh>, surfaces: &[Surface]) {
+    for surface in surfaces {
+        if let Some(mesh) = draw::nothing(surface.cover) {
+            let rehearsal = Rehearsal { left: REHEARSAL };
+            let mut mesh = commands.spawn((rehearsal, Mesh3d(meshes.add(mesh))));
+            surface.coat.put_on(&mut mesh);
+        }
+    }
+}
+
+fn end_rehearsals(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut rehearsals: Query<(Entity, &mut Rehearsal)>,
+) {
+    for (entity, mut rehearsal) in &mut rehearsals {
+        rehearsal.left -= time.delta_secs();
+        if rehearsal.left <= 0.0 {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -302,7 +331,7 @@ fn finish(
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(
+    app.add_systems(Update, end_rehearsals).add_systems(
         PostUpdate,
         (
             follow

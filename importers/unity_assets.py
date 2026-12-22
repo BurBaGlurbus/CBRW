@@ -180,7 +180,7 @@ class Assets:
         c = colors.get("_Color", {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
         color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
         if "_Globalopacity" in floats and "_Maincolor" in colors:
-            return self.wall_of_light(obj.peek_name(), colors["_Maincolor"]), [1.0, 1.0]
+            return self.wall_of_light(mkey, obj.peek_name(), colors, tex_envs["_Maintexture"])
         if "_DeepColor" in colors and "_ShallowColor" in colors:
             return self.liquid(obj.peek_name(), colors["_DeepColor"]), [1.0, 1.0]
         if "_EMISSION" in keywords and "_EmissionColor" in colors:
@@ -226,12 +226,19 @@ class Assets:
             normal=norm,
         ), uv_scale
 
-    @staticmethod
-    def wall_of_light(name, color):
-        """The "AdultLink/HoloShield" shader: a glowing colour that one can see through."""
-        rgb = [float(color[key]) for key in "rgb"]
-        brightest = max(*rgb, 1e-3)
-        return plain_material(name, [value / brightest for value in rgb], alpha=0.25, glow=0.35)
+    def wall_of_light(self, bank_key, name, colors, pattern):
+        """The shader "AdultLink/HoloShield", which `source/map/shield.wesl` repeats: a colour
+        with a pattern that runs along, and another one where the surface is seen from the
+        side. All other numbers of the game's four materials with it are the same."""
+        main, edge = (
+            [float(colors[slot][key]) for key in "rgb"] for slot in ("_Maincolor", "_Edgecolor")
+        )
+        pointer, scale = pattern["m_Texture"], pattern["m_Scale"]
+        key, picture = self.loader.get_obj(bank_key, pointer["m_FileID"], pointer["m_PathID"])
+        material = plain_material(name, main) | dict(
+            alpha_mode="blend", edge=edge, texture=self.texture(key, picture.path_id)
+        )
+        return material, [float(scale["x"]), float(scale["y"])]
 
     @staticmethod
     def liquid(name, color):

@@ -179,6 +179,16 @@ pub fn line(
     sheet.mesh(cover)
 }
 
+/// A picture without any area.
+pub fn nothing(cover: Cover) -> Option<Mesh> {
+    let mut sheet = Sheet::default();
+    for corner in 0..3 {
+        sheet.add(Vec3::ZERO, Vec3::Y, Vec2::ZERO, [0.0; 4]);
+        sheet.corners.push(corner);
+    }
+    sheet.mesh(cover)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

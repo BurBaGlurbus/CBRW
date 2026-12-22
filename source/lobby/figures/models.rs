@@ -12,7 +12,7 @@ use crate::{
     },
     map::{
         import::{has_format, python},
-        paint::{Look, Paint, Surface, Textures, build_mesh, read_vectors},
+        paint::{Coat, Cover, Look, Paint, Paints, Surface, Textures, build_mesh, read_vectors},
     },
 };
 use bevy::{
@@ -37,7 +37,12 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
+
+/// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
+/// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
+/// colours are written. This looks the same over sand.
+const MARK_LIGHT: LinearRgba = LinearRgba::new(0.318, 0.0255, 0.03, 0.364);
 
 /// One material of a mesh: the first of its vertices and corners in the files, and how many
 /// there are.
@@ -219,7 +224,7 @@ struct Contents {
 /// A mesh with one material.
 struct Part {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    coat: Coat,
 }
 
 /// Where the parts of something are in the list of all parts.
@@ -666,18 +671,18 @@ impl Models {
         parts: &Parts,
     ) -> impl Iterator<Item = (&Handle<Mesh>, &Handle<StandardMaterial>)> {
         let parts = self.parts[parts.clone()].iter();
-        parts.map(|part| (&part.mesh, &part.material))
+        parts.filter_map(|part| match &part.coat {
+            Coat::Plain(material) => Some((&part.mesh, material)),
+            Coat::Light(_) => None,
+        })
     }
 
     /// Hangs parts on an entity.
     pub fn hang(&self, parts: &Parts, commands: &mut Commands, parent: Entity) -> Vec<Entity> {
         let parts = self.parts[parts.clone()].iter();
         let meshes = parts.map(|part| {
-            let mesh = commands.spawn((
-                Mesh3d(part.mesh.clone()),
-                MeshMaterial3d(part.material.clone()),
-                ChildOf(parent),
-            ));
+            let mut mesh = commands.spawn((Mesh3d(part.mesh.clone()), ChildOf(parent)));
+            part.coat.put_on(&mut mesh);
             mesh.id()
         });
         meshes.collect()
@@ -693,21 +698,20 @@ impl Models {
         Puppet { nodes }
     }
 
-    /// Puts a skin on a skeleton. Every mesh of it becomes an entity with the bundle that
-    /// `look` makes out of the usual material.
-    pub fn dress<B: Bundle>(
+    /// Puts a skin on a skeleton. Every mesh of it becomes an entity that gets its material,
+    /// the usual one or another, from `paint`.
+    pub fn dress(
         &self,
         skin: &Skin,
         puppet: &Puppet,
         commands: &mut Commands,
-        look: impl Fn(Handle<StandardMaterial>) -> B,
+        paint: impl Fn(&Coat, &mut EntityCommands),
     ) -> Vec<Entity> {
         let joints: Vec<Entity> = skin.joints.iter().map(|&node| puppet.nodes[node]).collect();
         let parts = self.parts[skin.parts.clone()].iter();
         let meshes = parts.map(|part| {
-            let mesh = commands.spawn((
+            let mut mesh = commands.spawn((
                 Mesh3d(part.mesh.clone()),
-                look(part.material.clone()),
                 SkinnedMesh {
                     inverse_bindposes: self.bind_poses[skin.poses].clone(),
                     joints: joints.clone(),
@@ -716,25 +720,31 @@ impl Models {
                 NoFrustumCulling,
                 ChildOf(puppet.nodes[0]),
             ));
+            paint(&part.coat, &mut mesh);
             mesh.id()
         });
         meshes.collect()
     }
 
     /// Sweater and trousers of a team, if the mode has such.
-    pub fn clothes(&self, mode: ModeKind, team: usize) -> Option<[Handle<StandardMaterial>; 2]> {
+    pub fn clothes(&self, mode: ModeKind, team: usize) -> Option<[&Coat; 2]> {
         let clothes = match mode {
             ModeKind::TileDrive => &self.clothes.tile_drive,
             ModeKind::DodgeBall => &self.clothes.dodgeball,
             _ => return None,
         };
         let numbers = clothes.get(team)?;
-        Some(numbers.map(|number| self.surfaces[number].material.clone()))
+        Some(numbers.map(|number| &self.surfaces[number].coat))
+    }
+
+    /// All materials, in the order in which the effects number them, and that of the marks.
+    pub fn surfaces(&self) -> &[Surface] {
+        &self.surfaces
     }
 
     /// The material of a mark on a wall.
-    pub fn decal(&self, number: usize) -> Handle<StandardMaterial> {
-        self.surfaces[number].material.clone()
+    pub fn decal(&self, number: usize) -> &Coat {
+        &self.surfaces[number].coat
     }
 
     pub fn effect(&self, fx: Fx) -> Option<&Effect> {
@@ -757,7 +767,7 @@ impl Models {
 #[derive(SystemParam)]
 struct Stores<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
+    paints: Paints<'w>,
     images: ResMut<'w, Assets<Image>>,
     bind_poses: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
 }
@@ -767,18 +777,31 @@ impl Stores<'_> {
         let images = read.images.into_iter();
         let images: Vec<_> = images.map(|image| self.images.add(image)).collect();
         let looks = read.looks.into_iter();
-        let surfaces: Vec<_> = looks
-            .map(|look| Surface {
-                cover: look.cover(),
-                material: look.add(&images, &mut self.materials),
-            })
-            .collect();
+        let surfaces = looks.map(|look| Surface {
+            cover: look.cover(),
+            coat: look.add(&images, &mut self.paints),
+        });
+        let mut surfaces: Vec<_> = surfaces.collect();
+        surfaces.push(Surface {
+            cover: Cover::Lit,
+            coat: Coat::Plain(self.paints.plain.add(StandardMaterial {
+                base_color: MARK_LIGHT.into(),
+                unlit: true,
+                alpha_mode: AlphaMode::Blend,
+                ..default()
+            })),
+        });
         let meshes = read.meshes.into_iter().map(|(mesh, material)| Part {
             mesh: self.meshes.add(mesh),
-            material: surfaces[material].material.clone(),
+            coat: surfaces[material].coat.clone(),
         });
+        let mut parts: Vec<_> = meshes.collect();
+        if let Some(glass) = surfaces.last() {
+            for part in &mut parts[read.things.mark.clone()] {
+                part.coat = glass.coat.clone();
+            }
+        }
         let bind_poses = read.bind_poses.into_iter();
-        let parts = meshes.collect();
         Models {
             parts,
             surfaces,
@@ -818,6 +841,11 @@ fn finish_reading(mut workshop: ResMut<Workshop>, mut stores: Stores) {
 pub fn install(app: &mut App) {
     app.init_resource::<Workshop>()
         .add_systems(Update, finish_reading);
+}
+
+#[cfg(test)]
+pub fn read_crab() -> Figure {
+    read().unwrap().crab
 }
 
 #[cfg(test)]

@@ -5,7 +5,8 @@
 
 use super::{
     import::{ensure_map_imported, maps_dir},
-    paint::{Look, Paint, Textures, build_mesh, parse, read_vectors},
+    paint::{Coat, Look, Paint, Paints, Textures, build_mesh, parse, read_vectors},
+    shield,
 };
 use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
 use fps_controller::{
@@ -97,7 +98,7 @@ pub struct LoadedMap {
 /// One mesh of a part.
 struct PartMesh {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    coat: Coat,
     usable: bool,
 }
 
@@ -106,7 +107,7 @@ struct PartMesh {
 struct PartLooks {
     meshes: Vec<Vec<PartMesh>>,
     /// Another material for parts that change it.
-    open: HashMap<usize, Handle<StandardMaterial>>,
+    open: HashMap<usize, Coat>,
 }
 
 /// A texture that runs over its surface.
@@ -124,7 +125,7 @@ struct FadingSun {
 #[derive(SystemParam)]
 pub struct MapAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
+    paints: Paints<'w>,
     images: ResMut<'w, Assets<Image>>,
 }
 
@@ -221,26 +222,28 @@ impl LoadedMap {
         let mut looks = PartLooks::default();
         for batch in self.batches {
             let mesh = assets.meshes.add(batch.mesh);
-            let material = batch.look.add(&images, &mut assets.materials);
+            let coat = batch.look.add(&images, &mut assets.paints);
             if let Some(part) = batch.part {
                 if looks.meshes.len() <= part {
                     looks.meshes.resize_with(part + 1, Vec::new);
                 }
                 looks.meshes[part].push(PartMesh {
                     mesh,
-                    material,
+                    coat,
                     usable: batch.usable,
                 });
                 continue;
             }
-            let mut entity = commands.spawn((OfMap, Mesh3d(mesh), MeshMaterial3d(material)));
+            let mut entity = commands.spawn((OfMap, Mesh3d(mesh)));
+            coat.put_on(&mut entity);
             if let Some(speed) = batch.scroll {
                 entity.insert(Scroll(speed));
             }
         }
         for (part, look) in self.open_looks {
-            let look = look.add(&images, &mut assets.materials);
-            looks.open.insert(part, look);
+            looks
+                .open
+                .insert(part, look.add(&images, &mut assets.paints));
         }
         commands.insert_resource(looks);
         commands.insert_resource(GlobalAmbientLight {
@@ -337,10 +340,8 @@ fn dress_pieces(
         let target = parts.kind(piece.0).and_then(target_of);
         commands.entity(entity).with_children(|children| {
             for part in meshes {
-                let mut mesh = children.spawn((
-                    Mesh3d(part.mesh.clone()),
-                    MeshMaterial3d(part.material.clone()),
-                ));
+                let mut mesh = children.spawn(Mesh3d(part.mesh.clone()));
+                part.coat.put_on(&mut mesh);
                 if let Some(target) = target.filter(|_| part.usable) {
                     mesh.insert(Usable(target));
                 }
@@ -372,17 +373,15 @@ fn scroll_textures(
     }
 }
 
-type Painted = (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>);
-
 /// The tiles of Tile Drive show the colour of the team that has walked over them last.
 fn paint_tiles(
     mut commands: Commands,
     facts: Res<MapFacts>,
     looks: Res<PartLooks>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut colors: Local<HashMap<usize, Handle<StandardMaterial>>>,
+    mut colors: Local<HashMap<usize, Coat>>,
     tiles: Query<(&Tile, &Piece, &Children), Changed<Tile>>,
-    meshes: Query<Entity, Painted>,
+    meshes: Query<Entity, With<Mesh3d>>,
 ) {
     if facts.is_changed() {
         colors.clear();
@@ -392,20 +391,17 @@ fn paint_tiles(
         let color = tile
             .team
             .and_then(|team| facts.team_colors.get(team).map(|color| (team, color)));
-        let material = match color {
+        let coat = match color {
             Some((team, &[red, green, blue])) => colors
                 .entry(team)
-                .or_insert_with(|| materials.add(Color::srgb(red, green, blue)))
-                .clone(),
+                .or_insert_with(|| Coat::Plain(materials.add(Color::srgb(red, green, blue)))),
             None => match plain {
-                Some(plain) => plain.material.clone(),
+                Some(plain) => &plain.coat,
                 None => continue,
             },
         };
         for child in children.iter().filter_map(|child| meshes.get(child).ok()) {
-            commands
-                .entity(child)
-                .insert(MeshMaterial3d(material.clone()));
+            coat.put_on(&mut commands.entity(child));
         }
     }
 }
@@ -416,7 +412,7 @@ fn paint_force_fields(
     open: Res<StageOpen>,
     looks: Res<PartLooks>,
     pieces: Query<(Ref<Piece>, &Children)>,
-    meshes: Query<Entity, Painted>,
+    meshes: Query<Entity, With<Mesh3d>>,
 ) {
     for (piece, children) in &pieces {
         let Some(green) = looks.open.get(&piece.0) else {
@@ -426,17 +422,15 @@ fn paint_force_fields(
             continue;
         }
         let red = looks.meshes.get(piece.0).and_then(|meshes| meshes.first());
-        let material = if open.0 {
+        let coat = if open.0 {
             green
         } else if let Some(red) = red {
-            &red.material
+            &red.coat
         } else {
             continue;
         };
         for child in children.iter().filter_map(|child| meshes.get(child).ok()) {
-            commands
-                .entity(child)
-                .insert(MeshMaterial3d(material.clone()));
+            coat.put_on(&mut commands.entity(child));
         }
     }
 }
@@ -456,6 +450,7 @@ fn fade_shadows(
 }
 
 pub fn install(app: &mut App) {
+    shield::install(app);
     app.init_resource::<PartLooks>().add_systems(
         Update,
         (

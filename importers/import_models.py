@@ -14,7 +14,7 @@ from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, rea
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 4
+FORMAT = 5
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"

@@ -9,7 +9,10 @@ use super::{
     outline::{Line, Lines},
     skeleton::Skeleton,
 };
-use crate::lobby::{hud::Every, is_online};
+use crate::{
+    lobby::{hud::Every, is_online},
+    map::paint::Coat,
+};
 use bevy::prelude::*;
 use fps_controller::{
     controller::{FpsCamera, FpsController},
@@ -76,7 +79,7 @@ impl Doll {
             let Some(skin) = player.skin(name) else {
                 continue;
             };
-            let meshes = models.dress(skin, &puppet, commands, MeshMaterial3d);
+            let meshes = models.dress(skin, &puppet, commands, Coat::put_on);
             if matches!(name, "sweater" | "trousers") {
                 clothes.extend(meshes.first());
             }
@@ -113,8 +116,8 @@ impl Doll {
         }
         self.team = team;
         let clothes = team.and_then(|team| models.clothes(mode, team));
-        for (&mesh, material) in self.clothes.iter().zip(clothes.into_iter().flatten()) {
-            commands.entity(mesh).insert(MeshMaterial3d(material));
+        for (&mesh, coat) in self.clothes.iter().zip(clothes.into_iter().flatten()) {
+            coat.put_on(&mut commands.entity(mesh));
         }
     }
 
@@ -129,8 +132,10 @@ impl Doll {
             let mut meshes = Vec::new();
             for skin in OUTLINED.iter().filter_map(|name| models.player.skin(name)) {
                 for (_, look) in line.looks() {
-                    let drawn = models.dress(skin, &self.puppet, commands, |_| look.clone());
-                    meshes.extend(drawn);
+                    let paint = |_: &Coat, mesh: &mut EntityCommands| {
+                        mesh.insert(look.clone());
+                    };
+                    meshes.extend(models.dress(skin, &self.puppet, commands, paint));
                 }
             }
             (line.clone(), meshes)
