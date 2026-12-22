@@ -216,12 +216,16 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         return mat, active
 
     @cache
-    def export_texture(bank_key, path_id):
+    def export_texture(bank_key, path_id, is_normal=False, bump_scale=1.0):
         obj = loader._objs[bank_key].get(path_id)
         if obj is None or obj.type.name != "Texture2D":
             return None
         bank_tag = Path(bank_key).stem.replace(" ", "_")
-        tex_id = f"{bank_tag}_{path_id}"
+        if is_normal:
+            btag = int(round(max(0.0, min(4.0, bump_scale)) * 100))
+            tex_id = f"{bank_tag}_{path_id}_nm_{btag}"
+        else:
+            tex_id = f"{bank_tag}_{path_id}"
         tex_file = tex_root / f"{tex_id}.rgba"
         meta_file = tex_root / f"{tex_id}.json"
         if tex_file.exists() and meta_file.exists():
@@ -238,9 +242,30 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 (max(1, int(pixels.width * scale)), max(1, int(pixels.height * scale))),
                 Image.Resampling.BILINEAR,
             )
-        w, h = pixels.size
+        if is_normal:
+            # All 36 Crab Game _BumpMap textures are Unity DXT5nm (R=255, G=ny, A=nx).
+            # Unpack tangent-space XYZ and apply exact material _BumpScale.
+            arr = np.asarray(pixels, dtype=np.float32)
+            r_chan = arr[:, :, 0]
+            if r_chan.mean() > 250.0 and r_chan.std() < 2.0:
+                nx = (arr[:, :, 3] * (2.0 / 255.0) - 1.0) * bump_scale
+                ny = (arr[:, :, 1] * (2.0 / 255.0) - 1.0) * bump_scale
+            else:
+                nx = (arr[:, :, 0] * (2.0 / 255.0) - 1.0) * bump_scale
+                ny = (arr[:, :, 1] * (2.0 / 255.0) - 1.0) * bump_scale
+            nz = np.sqrt(np.clip(1.0 - nx * nx - ny * ny, 0.0, 1.0))
+            out = np.empty_like(arr, dtype=np.uint8)
+            out[:, :, 0] = np.clip((nx * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
+            out[:, :, 1] = np.clip((ny * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
+            out[:, :, 2] = np.clip((nz * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
+            out[:, :, 3] = 255
+            raw_bytes = out.tobytes()
+            w, h = out.shape[1], out.shape[0]
+        else:
+            raw_bytes = pixels.tobytes()
+            w, h = pixels.size
         tmp = tex_root / f"{tex_id}.tmp"
-        tmp.write_bytes(pixels.tobytes())
+        tmp.write_bytes(raw_bytes)
         tmp.replace(tex_file)
         meta_file.write_text(json.dumps({"w": w, "h": h}))
         return [tex_id, w, h]
@@ -261,6 +286,8 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 gloss=0.0,
                 metallic=0.0,
                 bump=1.0,
+                specular=True,
+                grass=None,
                 alpha_mode="opaque",
                 texture=None,
                 normal=None,
@@ -277,6 +304,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         shallow_color = None
         far_color = None
         foam_color = None
+        grass_params = None
 
         if "_Color" in colors:
             c = colors["_Color"]
@@ -308,7 +336,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 1.0,
             ]
         elif "_TopColor" in colors and "_BottomColor" in colors:
-            # Stylized Grass shader (`DesertGrass`, `GreenGrass`)
+            # Custom/Grass Geometry Shader 3 (`DesertGrass`, `GreenGrass`)
             shader_kind = "grass"
             tc, bc = colors["_TopColor"], colors["_BottomColor"]
             color = [
@@ -317,6 +345,24 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 float(tc["b"]) * 0.5 + float(bc["b"]) * 0.5,
                 1.0,
             ]
+            grass_params = dict(
+                name=obj.peek_name() or f"Grass_{path_id}",
+                bottom_color=[float(bc["r"]), float(bc["g"]), float(bc["b"])],
+                top_color=[float(tc["r"]), float(tc["g"]), float(tc["b"])],
+                grass_height=float(floats.get("_GrassHeight", 2.0)),
+                grass_width=float(floats.get("_GrassWidth", 0.25)),
+                random_height=float(floats.get("_RandomHeight", 0.15)),
+                blade_curve=float(floats.get("_BladeCurve", 2.0)),
+                blade_forward=float(floats.get("_BladeForward", 0.38)),
+                rad=float(floats.get("_Rad", 1.0)),
+                wind_speed=float(floats.get("_WindSpeed", 50.0)),
+                wind_strength=float(floats.get("_WindStrength", 0.05)),
+                ambient_strength=float(floats.get("_AmbientStrength", 0.4)),
+                min_dist=float(floats.get("_MinDist", 40.0)),
+                max_dist=float(floats.get("_MaxDist", 100.0)),
+                radius=float(floats.get("_Radius", 5.0)),
+                strength=float(floats.get("_Strength", 1.0)),
+            )
         elif "_BaseColor" in colors:
             c = colors["_BaseColor"]
             color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
@@ -351,16 +397,17 @@ def import_level(source: Path, level_id: int, maps_root: Path):
 
         tex = None
         norm = None
+        bump_scale = float(floats.get("_BumpScale", 1.0))
+        specular = float(floats.get("_SpecularHighlights", 1.0)) > 0.5 and "_SPECULARHIGHLIGHTS_OFF" not in keywords
         for slot, target in [("_MainTex", "tex"), ("_BumpMap", "norm")]:
             ptr = tex_envs.get(slot, {}).get("m_Texture", {})
             if ptr.get("m_PathID"):
                 tkey, tobj = loader.get_obj(mkey, ptr["m_FileID"], ptr["m_PathID"])
                 if tobj is not None:
-                    res = export_texture(tkey, tobj.path_id)
                     if target == "tex":
-                        tex = res
+                        tex = export_texture(tkey, tobj.path_id, False, 1.0)
                     else:
-                        norm = res
+                        norm = export_texture(tkey, tobj.path_id, True, bump_scale)
 
         return dict(
             name=obj.peek_name() or f"Mat_{path_id}",
@@ -373,11 +420,43 @@ def import_level(source: Path, level_id: int, maps_root: Path):
             foam_color=foam_color,
             gloss=float(floats.get("_Glossiness", 0.0)),
             metallic=float(floats.get("_Metallic", 0.0)),
-            bump=float(floats.get("_BumpScale", 1.0)),
+            bump=bump_scale,
+            specular=specular,
+            grass=grass_params,
             alpha_mode=alpha_mode,
             texture=tex,
             normal=norm,
         ), uv_scale, uv_offset
+
+    @cache
+    def point_cloud(bank_key, file_id, path_id):
+        _, obj = loader.get_obj(bank_key, file_id, path_id)
+        if obj is None or obj.type.name != "Mesh":
+            return None
+        try:
+            mdata = obj.read()
+            if not any(sm.topology == 5 for sm in mdata.m_SubMeshes):
+                return None
+            mesh = MeshHandler(mdata)
+            mesh.process()
+        except Exception:
+            return None
+        if not mesh.m_Vertices:
+            return None
+        verts = np.array(mesh.m_Vertices, dtype=np.float64)[:, :3]
+        if mesh.m_Normals and len(mesh.m_Normals) == len(verts):
+            norms = np.array(mesh.m_Normals, dtype=np.float64)[:, :3]
+        else:
+            norms = np.tile(np.array([0.0, 1.0, 0.0]), (len(verts), 1))
+        if mesh.m_UV0 and len(mesh.m_UV0) == len(verts):
+            uvs = np.array(mesh.m_UV0, dtype=np.float64)[:, :2]
+        else:
+            uvs = np.ones((len(verts), 2), dtype=np.float64)
+        if mesh.m_Colors and len(mesh.m_Colors) == len(verts):
+            cols = np.array(mesh.m_Colors, dtype=np.float64)[:, :3]
+        else:
+            cols = np.ones((len(verts), 3), dtype=np.float64)
+        return verts, norms, uvs, cols
 
     @cache
     def geometry(bank_key, file_id, path_id):
@@ -410,9 +489,12 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                  for t in raw_tris]
         return verts, norms, uvs, parts
 
-    # 1. Render batches
+    # 1. Render batches + Geometry Grass point-cloud fields
     groups = defaultdict(list)
     mat_meta = {}
+    grass_fields = []
+    grass_chunks = []
+    grass_offset = 0
     world_mins = []
     world_maxs = []
 
@@ -430,6 +512,28 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         ref = filters_by_go.get(gpid)
         if not ref or not ref["m_PathID"]:
             continue
+        # Check for Unity MeshTopology.Points Geometry Grass emitters (`Custom/Grass Geometry Shader 3`)
+        pc = point_cloud(level_key, ref["m_FileID"], ref["m_PathID"])
+        if pc is not None and r["m_Materials"]:
+            ptr = r["m_Materials"][0]
+            minfo, _, _ = read_material(level_key, ptr["m_FileID"], ptr["m_PathID"])
+            if minfo.get("grass") is not None:
+                pverts, pnorms, puvs, pcols = pc
+                mat = MIRROR @ matrix
+                det = np.linalg.det(mat[:3, :3])
+                if abs(det) >= 1e-10:
+                    inv_mat3 = np.linalg.inv(mat[:3, :3])
+                    pos = pverts @ mat[:3, :3].T + mat[:3, 3]
+                    nrm = pnorms @ inv_mat3
+                    nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
+                    packed = np.hstack([pos, nrm, puvs, pcols]).astype(np.float32)
+                    entry = dict(minfo["grass"])
+                    entry["offset"] = int(grass_offset)
+                    entry["count"] = int(len(packed))
+                    grass_fields.append(entry)
+                    grass_chunks.append(packed)
+                    grass_offset += len(packed)
+                continue
         geo = geometry(level_key, ref["m_FileID"], ref["m_PathID"])
         if geo is None:
             continue
@@ -808,6 +912,14 @@ def import_level(source: Path, level_id: int, maps_root: Path):
     tmp_c.write_bytes(cbuf.tobytes())
     tmp_c.replace(dest / "colliders.bin")
 
+    if grass_chunks:
+        gbuf = np.vstack(grass_chunks)
+        tmp_g = dest / "grass.tmp"
+        tmp_g.write_bytes(gbuf.tobytes())
+        tmp_g.replace(dest / "grass.bin")
+    elif (dest / "grass.bin").exists():
+        (dest / "grass.bin").unlink()
+
     scene_data = {
         "id": level_id,
         "name": meta["name"],
@@ -820,6 +932,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "fog": fog,
         "lights": lights,
         "particles": particles,
+        "grass_fields": grass_fields,
         "batches": batches,
         "colliders": colliders,
     }

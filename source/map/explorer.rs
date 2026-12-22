@@ -3,6 +3,10 @@
 
 use crate::{
     AppMode,
+    map::grass::{
+        CrabGrassMaterial, GrassLightingContext, MapGrassField, spawn_grass_fields,
+        update_grass_player_position,
+    },
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
@@ -99,7 +103,7 @@ pub struct PauseMenuState {
     pub dirty: bool,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 struct MapEntity;
 
 #[derive(Component)]
@@ -253,6 +257,8 @@ struct MapBatch {
     gloss: f32,
     metallic: f32,
     bump: f32,
+    #[serde(default = "default_true")]
+    specular: bool,
     alpha_mode: String,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
@@ -297,6 +303,8 @@ struct MapLight {
     #[serde(default = "default_spot_angle")]
     spot_angle: f32,
     shadows: bool,
+    #[serde(default = "default_one")]
+    shadow_strength: f32,
 }
 
 fn default_spot_angle() -> f32 {
@@ -375,6 +383,8 @@ struct MapScene {
     lights: Vec<MapLight>,
     #[serde(default)]
     particles: Vec<MapParticleSpec>,
+    #[serde(default)]
+    grass_fields: Vec<MapGrassField>,
     batches: Vec<MapBatch>,
     colliders: Vec<MapCollider>,
 }
@@ -468,9 +478,11 @@ pub fn install(app: &mut App) -> io::Result<()> {
 
     embedded_asset!(app, "source", "skybox.wesl");
     embedded_asset!(app, "source", "liquid.wesl");
+    embedded_asset!(app, "source", "grass.wesl");
     app.add_plugins((
         MaterialPlugin::<CrabSkyboxMaterial>::default(),
         MaterialPlugin::<CrabLiquidMaterial>::default(),
+        MaterialPlugin::<CrabGrassMaterial>::default(),
     ))
     .insert_resource(MapCatalog { entries })
     .insert_resource(initial)
@@ -490,6 +502,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
             reload_map_if_requested.run_if(in_state(AppMode::Map)),
             tick_map_ambient_particles.run_if(in_state(AppMode::Map)),
             tick_underwater_effect.run_if(in_state(AppMode::Map)),
+            update_grass_player_position.run_if(in_state(AppMode::Map)),
             update_explorer_hud,
             handle_picker_scroll,
             handle_picker_clicks,
@@ -648,6 +661,7 @@ fn reload_map_if_requested(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut sky_mats: ResMut<Assets<CrabSkyboxMaterial>>,
     mut liq_mats: ResMut<Assets<CrabLiquidMaterial>>,
+    mut grass_mats: ResMut<Assets<CrabGrassMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut sky_cache: ResMut<SkyboxCubeCache>,
     mut base_fog: ResMut<MapBaseFog>,
@@ -667,6 +681,7 @@ fn reload_map_if_requested(
         &mut mats,
         &mut sky_mats,
         &mut liq_mats,
+        &mut grass_mats,
         &mut images,
         &mut sky_cache,
         &mut base_fog,
@@ -682,6 +697,7 @@ fn spawn_active_map(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut sky_mats: ResMut<Assets<CrabSkyboxMaterial>>,
     mut liq_mats: ResMut<Assets<CrabLiquidMaterial>>,
+    mut grass_mats: ResMut<Assets<CrabGrassMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut sky_cache: ResMut<SkyboxCubeCache>,
     mut base_fog: ResMut<MapBaseFog>,
@@ -695,6 +711,7 @@ fn spawn_active_map(
         &mut mats,
         &mut sky_mats,
         &mut liq_mats,
+        &mut grass_mats,
         &mut images,
         &mut sky_cache,
         &mut base_fog,
@@ -967,6 +984,7 @@ fn load_map_into_world(
     mats: &mut Assets<StandardMaterial>,
     sky_mats: &mut Assets<CrabSkyboxMaterial>,
     liq_mats: &mut Assets<CrabLiquidMaterial>,
+    grass_mats: &mut Assets<CrabGrassMaterial>,
     images: &mut Assets<Image>,
     sky_cache: &mut SkyboxCubeCache,
     base_fog: &mut MapBaseFog,
@@ -1124,6 +1142,7 @@ fn load_map_into_world(
             flip_normal_map_y: true,
             perceptual_roughness: (1.0 - b.gloss).clamp(0.12, 1.0),
             metallic: b.metallic.clamp(0.0, 1.0),
+            reflectance: if b.specular { 0.5 } else { 0.0 },
             emissive: LinearRgba::new(er, eg, eb, 1.0),
             alpha_mode,
             double_sided: alpha_mode != AlphaMode::Opaque || b.shader_kind == "grass",
@@ -1139,6 +1158,40 @@ fn load_map_into_world(
         if !b.cast_shadows {
             ent.insert(NotShadowCaster);
         }
+    }
+
+    // 1b. Geometry Grass fields (`Custom/Grass Geometry Shader 3`: DesertGrass, GreenGrass)
+    if !scene.grass_fields.is_empty() {
+        let dir_light = scene.lights.iter().find(|l| l.kind == 1);
+        let sun_color_gamma = dir_light
+            .map(|l| {
+                [
+                    l.color[0] * l.intensity,
+                    l.color[1] * l.intensity,
+                    l.color[2] * l.intensity,
+                ]
+            })
+            .unwrap_or([0.5, 0.48, 0.42]);
+        let shadow_strength = dir_light.map(|l| l.shadow_strength).unwrap_or(0.65);
+        spawn_grass_fields(
+            &dest,
+            &scene.grass_fields,
+            GrassLightingContext {
+                sun_color_gamma,
+                ambient_gamma: scene.ambient,
+                shadow_strength,
+                fog_mode: fog_mode_f,
+                fog_density,
+                fog_start,
+                fog_end,
+                fog_linear: fog_lin,
+                initial_player_pos: Vec3::from_array(scene.spawn) - Vec3::Y * 0.6,
+            },
+            MapEntity,
+            commands,
+            meshes,
+            grass_mats,
+        );
     }
 
     // 2. Physics colliders
