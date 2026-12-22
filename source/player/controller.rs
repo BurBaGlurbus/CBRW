@@ -63,7 +63,8 @@ impl Plugin for FpsControllerPlugin {
             .add_systems(
                 Update,
                 (
-                    grab_cursor,
+                    // Windows of online games and the game share the pointer in their own way.
+                    grab_cursor.run_if(not(resource_exists::<crate::online::Online>)),
                     player_input,
                     mouse_look,
                     noclip_update,
@@ -140,6 +141,10 @@ pub struct FpsSettings {
     pub ui_open: bool,
     /// Off in online games, where flying through walls would be cheating.
     pub allow_noclip: bool,
+    /// While `ui_open` is true the original no longer reads the keys, but the player goes on
+    /// as they were pressed last (`PlayerInput.Update` `0x105EF50`, `FixedUpdate`
+    /// `0x105E080`). Off outside of online games, where the player stops.
+    pub keep_moving: bool,
 }
 
 impl Default for FpsSettings {
@@ -163,6 +168,7 @@ impl Default for FpsSettings {
             keys: crate::settings::KeyBindings::default(),
             ui_open: false,
             allow_noclip: true,
+            keep_moving: false,
         }
     }
 }
@@ -1012,6 +1018,10 @@ fn player_input(
     let mouse = mouse.as_deref().unwrap_or(&empty_mouse);
     for (mut input, mut vel, mut c, t) in &mut players {
         c.now = time.elapsed_secs_f64();
+        if settings.ui_open && settings.keep_moving && !input.frozen {
+            input.jumping = false;
+            continue;
+        }
         if input.frozen || settings.ui_open || c.noclip {
             // Frozen: x, y, jumping, crouching and sprinting are all zeroed
             // (this also drops a crouch toggle) and SetInput gets the zeros.
