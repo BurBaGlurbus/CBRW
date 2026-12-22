@@ -3,7 +3,7 @@
 
 use super::{
     hud::{Every, countdown},
-    is_online, name_of,
+    is_online,
 };
 use crate::{
     AppMode,
@@ -30,7 +30,6 @@ use fps_controller::{
         level::{OfMap, Parts},
         map::{MapFacts, Sign, SignKind},
     },
-    settings::GameSettings,
 };
 use std::cmp::Reverse;
 
@@ -191,7 +190,7 @@ fn line(kind: SignKind, round: &Round, name: impl Fn(PlayerId) -> String) -> Opt
     let is_ahead = round.phase() == ModeState::Freeze;
     let turn = || round.facts().turn;
     // Neither of the names shows without the one of the current player.
-    let is_there = |id| round.player(id).is_some_and(|player| player.alive);
+    let is_there = |id| round.player(id).is_some();
     let text = match kind {
         SignKind::RoundTime => clock(round.round_seconds()),
         SignKind::FreezeTime if is_ahead => clock(round.seconds_left().unwrap_or(0.0)),
@@ -214,11 +213,10 @@ fn line(kind: SignKind, round: &Round, name: impl Fn(PlayerId) -> String) -> Opt
 fn write_lines(
     time: Res<Time<Real>>,
     online: Res<Online>,
-    settings: Res<GameSettings>,
     mut lines: Query<(&mut Line, &mut Writing)>,
 ) {
     let Some(round) = online.round() else { return };
-    let name = |player| name_of(round, online.link(), player, settings.streamer_mode);
+    let name = |player| online.link().name(player);
     for (mut line_of, mut writing) in &mut lines {
         if line_of.looks.is_due(time.delta_secs())
             && let Some(text) = line(line_of.kind, round, name)
@@ -333,12 +331,11 @@ fn write_scores(
     }
 }
 
-/// Everybody who has a body in the dorm (`ReadyDisplay.SlowUpdate` `0x14EB2D0`), and the
+/// Everybody who has had a body in the dorm (`ReadyDisplay.SlowUpdate` `0x14EB2D0`), and the
 /// countdown of the panel (`WaitingCountdown.Update` `0x1228460`).
 fn fill_board(
     time: Res<Time<Real>>,
     online: Res<Online>,
-    settings: Res<GameSettings>,
     mut looks: Local<Option<Every>>,
     mut board: ResMut<Board>,
 ) {
@@ -353,12 +350,9 @@ fn fill_board(
     };
     let looks = looks.get_or_insert(Every::after(PLAYERS));
     if looks.is_due(time.delta_secs()) {
-        let living = round.players().filter(|(_, player)| player.alive);
-        next.players = living
-            .map(|(id, player)| {
-                let name = name_of(round, online.link(), id, settings.streamer_mode);
-                (name, player.ready)
-            })
+        next.players = round
+            .players()
+            .map(|(id, player)| (online.link().name(id), player.ready))
             .collect();
     }
     board.set_if_neq(next);

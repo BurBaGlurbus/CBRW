@@ -6,7 +6,7 @@ use super::{
     players::{Doll, PoseDolls},
 };
 use crate::{
-    lobby::{hud::Every, is_online, name_of},
+    lobby::{hud::Every, is_online},
     ui::{
         caption::{Caption, Opacity},
         writing::{Writing, WritingSystems},
@@ -145,7 +145,12 @@ fn place(
         if opacity.0 <= 0.0 {
             continue;
         }
-        let name = name_of(round, online.link(), id.0, settings.streamer_mode);
+        // Hidden by the player, or by the one at this computer (`DisplayNameUI`).
+        let name = if player.streamer_mode || settings.streamer_mode {
+            String::new()
+        } else {
+            online.link().name(id.0)
+        };
         Writing::set_text(&mut writing, &format!("#{} {name}", player.number));
         // It turns to the camera on all axes (`LookAtPlayer.Update` `0x10D6490`).
         let place = doll.crest + Vec3::Y * ABOVE;

@@ -9,10 +9,9 @@ use crate::{
         field::Typing,
         is_in_scene, is_online,
         kit::{
-            GAP, Presses, WINDOW, black, button, centered, column, covering, glass, placed, rgb,
-            screen, scroll_view, sized,
+            GAP, Presses, WINDOW, black, button, centered, column, covering, placed, rgb, screen,
+            scroll_view, sized,
         },
-        name_of,
         pause::Pause,
     },
     settings::ui::SettingsUiState,
@@ -83,32 +82,26 @@ struct Row {
 }
 
 /// Players with a body come first, then the other members of the lobby
-/// (`PlayerList.UpdateList` `0x14501D0`).
-fn rows(online: &Online, round: &Round, hides_names: bool) -> Vec<Row> {
+/// (`PlayerList.UpdateList` `0x14501D0`). Nobody's name is hidden here, not even in streamer
+/// mode (`PlayerManager.SetPlayer` `0xEE08E0`).
+fn rows(online: &Online, round: &Round) -> Vec<Row> {
     let link = online.link();
     let mut members = link.members();
     members.retain(|id| online.lists(*id));
     let players = round.players().filter(|(id, _)| members.contains(id));
     let mut rows: Vec<Row> = players
-        .map(|(id, player)| {
-            let name = name_of(round, link, id, hides_names);
-            Row {
-                player: id,
-                name: format!("#{} {name}", player.number),
-                score: if player.alive { "" } else { "Dead" },
-                ping: player.ping.to_string(),
-                is_grey: !player.alive,
-            }
+        .map(|(id, player)| Row {
+            player: id,
+            name: format!("#{} {}", player.number, link.name(id)),
+            score: if player.alive { "" } else { "Dead" },
+            ping: player.ping.to_string(),
+            is_grey: !player.alive,
         })
         .collect();
     let others = members.into_iter().filter(|id| round.player(*id).is_none());
     rows.extend(others.map(|id| Row {
         player: id,
-        name: if hides_names {
-            String::new()
-        } else {
-            link.name(id)
-        },
+        name: link.name(id),
         score: "",
         ping: String::new(),
         is_grey: true,
@@ -215,9 +208,9 @@ fn spawn_content(window: &mut ChildSpawnerCommands) {
 /// `PlayerListing`.
 fn spawn_row(list: &mut ChildSpawnerCommands, row: &Row, can_manage: bool) {
     let shade = if row.is_grey {
-        glass(rgb(0x808080), 0.251)
+        rgb(0x808080)
     } else {
-        black(0.251)
+        Color::BLACK
     };
     let text = |text: &str, size| Caption::new(text, size, Color::WHITE).face(Face::Regular);
     let place = Node {
@@ -246,7 +239,6 @@ fn spawn_row(list: &mut ChildSpawnerCommands, row: &Row, can_manage: bool) {
 fn show(
     mut commands: Commands,
     time: Res<Time<Real>>,
-    settings: Res<GameSettings>,
     online: Res<Online>,
     mut rosters: Query<&mut Roster>,
     lists: Query<Entity, With<Rows>>,
@@ -258,7 +250,7 @@ fn show(
         if let Ok(list) = lists.single()
             && roster.lists.is_due(time.delta_secs())
         {
-            let rows = rows(&online, round, settings.streamer_mode);
+            let rows = rows(&online, round);
             commands
                 .entity(list)
                 .despawn_related::<Children>()

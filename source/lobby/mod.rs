@@ -32,14 +32,7 @@ use bevy::{
     prelude::*,
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
 };
-use fps_controller::{
-    net::{
-        packet::PlayerId,
-        round::{Player, Round},
-        transport::Link,
-    },
-    online::{Online, OnlineSystems},
-};
+use fps_controller::online::{Online, OnlineSystems};
 use kit::NeedsPointer;
 use pause::Pause;
 
@@ -175,16 +168,6 @@ pub fn install(app: &mut App) {
             // An automatic run must not take the mouse away from the desktop.
             .run_if(|| !is_automatic()),
     );
-}
-
-/// The name of a player as it may be shown (`PlayerManager.username`). It is empty if either
-/// this player or the one at the computer hides names.
-fn name_of(round: &Round, link: &dyn Link, player: PlayerId, hides_names: bool) -> String {
-    let is_hidden = |player: &Player| player.streamer_mode || hides_names;
-    match round.player(player) {
-        Some(player) if is_hidden(player) => String::new(),
-        _ => link.name(player),
-    }
 }
 
 /// The program shows everything by itself and takes pictures of it.
