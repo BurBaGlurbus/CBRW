@@ -1,0 +1,21 @@
+//! What is heard of a round: music, the sounds of the round itself, of the fights and of the
+//! things in the map.
+
+mod fights;
+mod maps;
+mod music;
+mod rounds;
+mod sounds;
+
+use crate::AppMode;
+use bevy::prelude::*;
+
+pub fn install(app: &mut App) {
+    music::install(app);
+    rounds::install(app);
+    fights::install(app);
+    maps::install(app);
+    for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
+        app.add_systems(OnExit(scene), sounds::fall_silent);
+    }
+}

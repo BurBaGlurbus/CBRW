@@ -18,6 +18,10 @@ use bevy::prelude::*;
 use fps_controller::online::Online;
 use models::Workshop;
 
+/// The shape of an item with this number, wherever it is.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ItemModel(pub i32);
+
 /// Reads the figures as soon as somebody thinks about playing with others.
 fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Option<Res<Online>>) {
     if online.is_some() || *panel.get() != Panel::Closed {

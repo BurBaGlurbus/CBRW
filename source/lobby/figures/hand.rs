@@ -2,7 +2,10 @@
 //! movement, jumps back with a shot and flies around with a swing (`Gun.Update` `0x1146ED0`,
 //! `ItemAnimations.PlayMeleeAnimation` `0x17B5270`).
 
-use super::models::{Joint, Models, NodeMotion, Workshop};
+use super::{
+    ItemModel,
+    models::{Joint, Models, NodeMotion, Workshop},
+};
 use crate::lobby::is_online;
 use avian3d::prelude::LinearVelocity;
 use bevy::{
@@ -251,7 +254,12 @@ impl Shelf<'_, '_> {
     /// Hangs an item on the camera. It is seen as soon as it has a place.
     fn take(&mut self, held: HeldItem, models: &Models, camera: Entity) -> Option<Entity> {
         let item = models.items.get(usize::try_from(held.item).ok()?)?;
-        let hung = (Joint, Visibility::Hidden, ChildOf(camera));
+        let hung = (
+            Joint,
+            ItemModel(held.item),
+            Visibility::Hidden,
+            ChildOf(camera),
+        );
         let shown = self.commands.spawn(hung).id();
         for (mesh, material) in models.looks(&item.parts) {
             let base = self.usual.get(material)?.clone();
@@ -341,8 +349,9 @@ fn carry(
         }
     }
     for cue in cues.read() {
-        let &CombatCue::Used { item: number, .. } = cue else {
-            continue;
+        let number = match *cue {
+            CombatCue::Used { player, item, .. } if player == online.me() => item,
+            _ => continue,
         };
         match item(number) {
             Some(kind) if kind.slot == Slot::Melee => {

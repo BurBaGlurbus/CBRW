@@ -2,6 +2,7 @@
 //! interaction key would use now (`DetectItems.AddHighlight` `0xBDD460`).
 
 use super::{
+    ItemModel,
     models::Workshop,
     outline::{Lines, Step, closed},
 };
@@ -36,7 +37,8 @@ fn show(
                     .insert(Usable(Target::Object(thing.object)));
             }
         }
-        commands.entity(entity).try_insert(Shown);
+        let marks = (Shown, ItemModel(thing.item));
+        commands.entity(entity).try_insert(marks);
     }
     for entity in &snowballs {
         models.hang(&models.snowball, &mut commands, entity);

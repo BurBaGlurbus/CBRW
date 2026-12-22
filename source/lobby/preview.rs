@@ -32,6 +32,7 @@ use fps_controller::{
         things::{Reach, Target, Usable},
         view::View,
     },
+    settings::GameSettings,
 };
 use std::{fs, path::PathBuf};
 
@@ -238,9 +239,10 @@ fn use_item(world: &mut World) {
     let Some(mut online) = world.get_resource_mut::<Online>() else {
         return;
     };
+    let player = online.me();
     let used = online.act(|client, link| client.use_item(link, vector(aim)));
     if let Some(HeldItem { item, .. }) = used.filter(|held| held.item != SNOWBALL) {
-        world.write_message(CombatCue::Used { item, aim });
+        world.write_message(CombatCue::Used { player, item, aim });
     }
 }
 

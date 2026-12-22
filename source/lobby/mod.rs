@@ -6,6 +6,7 @@ mod art;
 mod browser;
 mod chat;
 mod demo;
+mod effects;
 mod field;
 mod figures;
 mod hosting;
@@ -111,6 +112,7 @@ pub fn install(app: &mut App) {
     hud::install(app);
     signs::install(app);
     figures::install(app);
+    effects::install(app);
     if is_automatic() {
         preview::install(app);
     }

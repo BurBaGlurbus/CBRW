@@ -1,6 +1,7 @@
 //! What another player has in the hands (`ItemHandle`).
 
 use super::{
+    ItemModel,
     arms::Arm,
     models::{Joint, Models},
     skeleton::Skeleton,
@@ -63,7 +64,12 @@ impl Hold {
         if let Some(item) = item {
             // Seen as soon as it has a place.
             let shown = commands
-                .spawn((Joint, Visibility::Hidden, ChildOf(on)))
+                .spawn((
+                    Joint,
+                    ItemModel(item as i32),
+                    Visibility::Hidden,
+                    ChildOf(on),
+                ))
                 .id();
             models.hang(&models.items[item].parts, commands, shown);
             self.shown = Some(shown);
