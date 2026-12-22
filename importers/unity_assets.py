@@ -510,6 +510,7 @@ SCRIPTS = {
     345: "ReadyDisplay",
     391: "GameModeTimer",
     393: "GlassManager",
+    424: "ScoreVisuals",
     440: "BoulderController",
     457: "Money",
     477: "BouncePlayer",

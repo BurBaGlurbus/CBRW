@@ -5,13 +5,13 @@
 
 use super::{
     import::{ensure_map_imported, maps_dir},
-    paint::{Coat, Look, Paint, Paints, Textures, build_mesh, parse, read_vectors},
+    paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
 };
 use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
 use fps_controller::{
     online::{
-        level::{BuiltLevel, Level, OfMap, PartKind, Parts, Piece},
+        level::{BuiltLevel, Level, MadeOf, OfMap, PartKind, Parts, Piece},
         map::MapFacts,
         modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
         things::{Target, Usable},
@@ -72,6 +72,7 @@ struct SceneData {
 }
 
 struct Batch {
+    number: usize,
     mesh: Mesh,
     look: Look,
     part: Option<usize>,
@@ -110,6 +111,20 @@ struct PartLooks {
     open: HashMap<usize, Coat>,
 }
 
+/// The materials of the map, for what weapons break out of it.
+#[derive(Resource, Default)]
+pub struct Walls(HashMap<usize, Surface>);
+
+impl Walls {
+    pub fn coat(&self, MadeOf(number): MadeOf) -> Option<&Coat> {
+        self.0.get(&number).map(|surface| &surface.coat)
+    }
+
+    pub fn surfaces(&self) -> impl Iterator<Item = &Surface> {
+        self.0.values()
+    }
+}
+
 /// A texture that runs over its surface.
 #[derive(Component)]
 struct Scroll(Vec2);
@@ -142,7 +157,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
     let mut textures = Textures::new(maps_dir().join("textures"));
     let mut batches = Vec::new();
     let mut rest = &vertices[..];
-    for data in scene.batches {
+    for (number, data) in scene.batches.into_iter().enumerate() {
         let Some((mine, others)) = rest.split_at_checked(data.count) else {
             return Err(io::Error::other(format!("level{id} has too few vertices")));
         };
@@ -159,6 +174,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
             mesh.asset_usage = RenderAssetUsages::default();
         }
         batches.push(Batch {
+            number,
             mesh,
             look,
             part: data.part,
@@ -220,9 +236,16 @@ impl LoadedMap {
             .map(|image| assets.images.add(image))
             .collect();
         let mut looks = PartLooks::default();
+        let mut walls = Walls::default();
         for batch in self.batches {
             let mesh = assets.meshes.add(batch.mesh);
+            let cover = batch.look.cover();
             let coat = batch.look.add(&images, &mut assets.paints);
+            let surface = Surface {
+                coat: coat.clone(),
+                cover,
+            };
+            walls.0.insert(batch.number, surface);
             if let Some(part) = batch.part {
                 if looks.meshes.len() <= part {
                     looks.meshes.resize_with(part + 1, Vec::new);
@@ -246,6 +269,7 @@ impl LoadedMap {
                 .insert(part, look.add(&images, &mut assets.paints));
         }
         commands.insert_resource(looks);
+        commands.insert_resource(walls);
         commands.insert_resource(GlobalAmbientLight {
             color: self.ambient,
             brightness: 460.0,
@@ -324,6 +348,7 @@ pub fn clear(commands: &mut Commands, entities: &Query<Entity, With<OfMap>>) {
     commands.insert_resource(Parts::default());
     commands.insert_resource(MapFacts::default());
     commands.insert_resource(PartLooks::default());
+    commands.insert_resource(Walls::default());
 }
 
 /// Hangs the meshes on every new piece of the map.
@@ -451,7 +476,8 @@ fn fade_shadows(
 
 pub fn install(app: &mut App) {
     shield::install(app);
-    app.init_resource::<PartLooks>().add_systems(
+    app.init_resource::<PartLooks>();
+    app.init_resource::<Walls>().add_systems(
         Update,
         (
             dress_pieces,

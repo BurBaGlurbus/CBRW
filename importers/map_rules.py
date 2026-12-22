@@ -512,6 +512,7 @@ class MapRules:
             "statue": self.statue,
             "crab": self.crab,
             "shakes": self.shakes,
+            "score_sparks": self._score_sparks(),
             "overview": self._overview(),
             "signs": signs_of(self.scene, self.scripts, self.is_shown, self.part_of),
         }
@@ -558,6 +559,12 @@ class MapRules:
                     position = self.scene.world(gpid)[0][:3, 3]
                     found.append({"id": number, "kind": kind, "position": place(position)})
         return found
+
+    def _score_sparks(self):
+        """Particles rise here while this player holds the hill (`ScoreVisuals`)."""
+        for _, gpid, _ in self._shown_scripts("ScoreVisuals"):
+            return place(self.scene.world(gpid)[0][:3, 3])
+        return None
 
     def _overview(self):
         """The camera that shows the map before a round (`MapCamera`)."""

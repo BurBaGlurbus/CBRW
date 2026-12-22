@@ -13,7 +13,7 @@ from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 7
+FORMAT = 8
 
 
 def build_catalog(source: Path):
@@ -106,6 +106,11 @@ class Batches:
                 self.mins.append(pos.min(axis=0))
                 self.maxs.append(pos.max(axis=0))
 
+    def number_of(self, material):
+        """The first batch with a material."""
+        numbers = (number for number, key in enumerate(self.groups) if key[1:4] == material)
+        return next(numbers, None)
+
     def write(self):
         """The descriptions of the batches and their vertices, in the same order."""
         batches = []
@@ -181,10 +186,20 @@ def ladder(common, matrix, corners):
     }
 
 
-def physics_colliders(assets, rules, tags):
+def physics_colliders(assets, rules, tags, drawn):
     """Box, Sphere, Capsule and Mesh colliders with their surface tags."""
     colliders = []
     collider_tris = []
+
+    def look_of(scene, gpid, part):
+        """What a hit breaks out of a surface looks like it (`BulletHit.SetHit` `0x173C8E0`):
+        the number of a batch with the first material of the object itself."""
+        for kind, pid in scene.parts_of(gpid):
+            if kind in ("MeshRenderer", "SkinnedMeshRenderer"):
+                pointers = [(m["m_FileID"], m["m_PathID"]) for m in scene.tree(pid)["m_Materials"]]
+                material = rules.paint_of(part) or (scene.key, *pointers[0]) if pointers else None
+                return drawn.number_of(material)
+        return None
 
     def wanted(kind):
         for scene, collider, _, gpid, part, matrix in rules.components(kind):
@@ -205,6 +220,9 @@ def physics_colliders(assets, rules, tags):
                 common["fence"] = True
             if part is not None:
                 common["part"] = part
+            look = None if is_sensor else look_of(scene, gpid, part)
+            if look is not None:
+                common["look"] = look
             yield scene, collider, matrix, common
 
     for _, c, mat, common in wanted("BoxCollider"):
@@ -389,7 +407,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
     rules = MapRules(scene, assets)
 
     drawn = render_batches(assets, rules)
-    colliders, points = physics_colliders(assets, rules, read_tags(source))
+    colliders, points = physics_colliders(assets, rules, read_tags(source), drawn)
     lights = scene_lights(scene, getattr(rules, "slab_sun", None))
     ambient, sky_color, fog = environment(scene)
     spawn = explorer_spawn(scene, drawn)

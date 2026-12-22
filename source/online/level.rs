@@ -155,6 +155,10 @@ pub struct Deadly;
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Fence;
 
+/// The number of the material that whoever hits this breaks pieces out of.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct MadeOf(pub usize);
+
 #[derive(Debug, Clone, Deserialize)]
 struct ShapeData {
     #[serde(flatten)]
@@ -170,6 +174,8 @@ struct ShapeData {
     deadly: bool,
     #[serde(default)]
     fence: bool,
+    #[serde(default)]
+    look: Option<MadeOf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -271,6 +277,7 @@ pub struct Shape {
     bounce: Option<Bounce>,
     is_deadly: bool,
     is_fence: bool,
+    look: Option<MadeOf>,
 }
 
 impl Shape {
@@ -302,6 +309,9 @@ impl Shape {
         }
         if self.is_fence {
             entity.insert(Fence);
+        }
+        if let Some(look) = self.look {
+            entity.insert(look);
         }
     }
 }
@@ -372,6 +382,7 @@ impl Level {
                 bounce: data.bounce,
                 is_deadly: data.deadly,
                 is_fence: data.fence,
+                look: data.look,
             };
             match data.part {
                 Some(part) => {

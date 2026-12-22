@@ -46,6 +46,8 @@ pub struct MapFacts {
     pub crab: Option<CrabFacts>,
     /// The cameras of all players shake all the time, because the map is on a train.
     pub shakes: bool,
+    /// Particles rise here as long as this player holds the hill.
+    pub score_sparks: Option<Vec3>,
     /// Shows the map before a round begins.
     pub overview: Option<Overview>,
     /// Clocks and score boards in the world.
