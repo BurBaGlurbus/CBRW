@@ -1,7 +1,10 @@
 //! Names over the heads of those whom this player looks at (`RevealPlayerNames`,
 //! `DisplayNameUI`).
 
-use super::players::{Doll, PoseDolls};
+use super::{
+    Backstage,
+    players::{Doll, PoseDolls},
+};
 use crate::{
     lobby::{hud::Every, is_online, name_of},
     ui::{
@@ -10,7 +13,7 @@ use crate::{
     },
 };
 use avian3d::prelude::*;
-use bevy::prelude::*;
+use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 use fps_controller::{
     controller::{FpsCamera, MovementEvents, PLAYERS},
     net::tables::ModeKind,
@@ -49,6 +52,14 @@ fn make(mut commands: Commands, players: Query<Entity, Added<OtherPlayer>>) {
             Opacity(0.0),
             ChildOf(player),
         ));
+    }
+}
+
+/// Texts get ready before the first one shows.
+fn rehearse(mut commands: Commands, stages: Query<Entity, Added<Backstage>>) {
+    for stage in &stages {
+        let text = Writing::new(Caption::new("0", SIZE, Color::WHITE));
+        commands.spawn((text, NoFrustumCulling, ChildOf(stage)));
     }
 }
 
@@ -144,7 +155,7 @@ fn place(
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Update, (make, reveal).run_if(is_online))
+    app.add_systems(Update, (make, reveal, rehearse).run_if(is_online))
         .add_systems(
             PostUpdate,
             place
