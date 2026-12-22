@@ -689,7 +689,7 @@ impl FpsController {
 
 /// Unity's layers "Player", "GroundOnly" and "Item": some bodies of an online game only collide
 /// with the map, so players have a layer of their own. Everything else has Avian's first one.
-const MAP_BIT: u32 = 1;
+pub const MAP_BIT: u32 = 1;
 const PLAYER_BIT: u32 = 1 << 1;
 const GROUND_ONLY_BIT: u32 = 1 << 2;
 const ITEM_BIT: u32 = 1 << 3;

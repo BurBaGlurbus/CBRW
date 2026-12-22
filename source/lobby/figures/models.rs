@@ -1,13 +1,19 @@
-//! The figures and items of the original as `importers/import_models.py` writes them. A
-//! thread reads them when online play begins.
+//! The figures, items and effects of the original as `importers/import_models.py` writes them.
+//! A thread reads them when online play begins.
 
 use super::{
     human::{Avatar, Pose},
     moves::Motion,
 };
-use crate::map::{
-    import::{has_format, python},
-    paint::{Look, Paint, Textures, build_mesh, read_vectors},
+use crate::{
+    effect::particles::{
+        Stage,
+        data::{Effect, EffectData, Tables, slice},
+    },
+    map::{
+        import::{has_format, python},
+        paint::{Look, Paint, Surface, Textures, build_mesh, read_vectors},
+    },
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -31,7 +37,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// One material of a mesh: the first of its vertices and corners in the files, and how many
 /// there are.
@@ -135,12 +141,77 @@ struct Clothes {
     dodgeball: TeamClothes,
 }
 
+/// What flies, lies or grows in the world. A mark is one metre wide, and a ring has the size
+/// 1; the rules of Crab Fight say how large they are.
+#[derive(Deserialize)]
+pub struct Things<T> {
+    pub snowball: T,
+    pub fire_ball: T,
+    pub mark: T,
+    pub ring: T,
+}
+
+/// The names of all effects.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Fx {
+    Snowball,
+    SnowballBurst,
+    Muzzle,
+    Bullet,
+    PaintBullet,
+    PlayerHit,
+    MeleeHit,
+    BulletHit,
+    Fuse,
+    Tag,
+    PlayerExplosion,
+    GlassBreaks,
+    IceBreaks,
+    RockBreaks,
+    SandPlatformCracks,
+    SandPlatformBreaks,
+    RockPlatformCracks,
+    RockPlatformBreaks,
+    IcePlatformCracks,
+    IcePlatformBreaks,
+    BlockLands,
+    SlabLands,
+    KingZone,
+    CrabLands,
+    SpikesStart,
+    Spikes,
+    FireBall,
+    BallBursts,
+    Ring,
+}
+
+#[derive(Deserialize)]
+struct PieceData {
+    parts: Vec<PartData>,
+    place: Vec3,
+    turn: Quat,
+    middle: Vec3,
+    size: Vec3,
+}
+
+/// The numbers of the materials for the marks of weapons on walls.
+#[derive(Deserialize, Debug, Clone, Copy)]
+pub struct Decals {
+    pub bullet: usize,
+    pub paint: usize,
+    pub cut: usize,
+}
+
 #[derive(Deserialize)]
 struct Contents {
     figures: FiguresData,
     clothes: Clothes,
     items: Vec<ItemData>,
-    snowball: Vec<PartData>,
+    things: Things<Vec<PartData>>,
+    effects: HashMap<Fx, EffectData>,
+    pieces: Vec<PieceData>,
+    decals: Decals,
     swing: NodeClipData,
     materials: Vec<Paint>,
 }
@@ -216,16 +287,29 @@ pub struct Item {
     pub tip: Option<Vec3>,
 }
 
+/// A body part of a player who has exploded.
+pub struct Piece {
+    pub parts: Parts,
+    /// Seen from the middle of the player.
+    pub place: Transform,
+    /// The box that collides, seen from the piece.
+    pub middle: Vec3,
+    pub size: Vec3,
+}
+
 /// Everything that is ready to be shown.
 pub struct Models {
     parts: Vec<Part>,
-    materials: Vec<Handle<StandardMaterial>>,
+    surfaces: Vec<Surface>,
     clothes: Clothes,
     bind_poses: Vec<Handle<SkinnedMeshInverseBindposes>>,
     pub player: Figure,
     pub crab: Figure,
     pub items: Vec<Item>,
-    pub snowball: Parts,
+    pub things: Things<Parts>,
+    effects: HashMap<Fx, Effect>,
+    pub pieces: Vec<Piece>,
+    pub decals: Decals,
     /// How the item in the own hand moves during a swing.
     pub swing: NodeMotion,
 }
@@ -240,7 +324,10 @@ struct Read {
     player: Figure,
     crab: Figure,
     items: Vec<Item>,
-    snowball: Parts,
+    things: Things<Parts>,
+    effects: HashMap<Fx, Effect>,
+    pieces: Vec<Piece>,
+    decals: Decals,
     swing: NodeMotion,
 }
 
@@ -320,7 +407,17 @@ fn read() -> io::Result<Read> {
     let crab = reader.figure(contents.figures.crab)?;
     let items = contents.items.iter().map(|item| reader.item(item));
     let items = items.collect::<io::Result<_>>()?;
-    let snowball = reader.parts(&contents.snowball)?;
+    let things = Things {
+        snowball: reader.parts(&contents.things.snowball)?,
+        fire_ball: reader.parts(&contents.things.fire_ball)?,
+        mark: reader.parts(&contents.things.mark)?,
+        ring: reader.parts(&contents.things.ring)?,
+    };
+    let effects = contents.effects.into_iter();
+    let effects = effects.map(|(fx, effect)| Ok((fx, effect.finish(&reader.tables())?)));
+    let effects = effects.collect::<io::Result<_>>()?;
+    let pieces = contents.pieces.iter().map(|piece| reader.piece(piece));
+    let pieces = pieces.collect::<io::Result<_>>()?;
     let swing = reader.node_motion(&contents.swing)?;
 
     let mut textures = Textures::new(folder.join("textures"));
@@ -336,17 +433,32 @@ fn read() -> io::Result<Read> {
         player,
         crab,
         items,
-        snowball,
+        things,
+        effects,
+        pieces,
+        decals: contents.decals,
         swing,
     })
 }
 
-fn slice<T>(values: &[T], first: usize, count: usize) -> io::Result<&[T]> {
-    let error = || io::Error::other("the files of the models do not belong together");
-    values.get(first..first + count).ok_or_else(error)
-}
-
 impl Reader {
+    fn tables(&self) -> Tables<'_> {
+        Tables {
+            vertices: &self.vertices,
+            corners: &self.corners,
+            numbers: &self.clips,
+        }
+    }
+
+    fn piece(&mut self, piece: &PieceData) -> io::Result<Piece> {
+        Ok(Piece {
+            parts: self.parts(&piece.parts)?,
+            place: Transform::from_translation(piece.place).with_rotation(piece.turn.normalize()),
+            middle: piece.middle,
+            size: piece.size,
+        })
+    }
+
     fn corners(&self, part: &PartData) -> io::Result<Vec<u32>> {
         let [first, count] = part.corners;
         Ok(slice(&self.corners, first, count)?.to_vec())
@@ -617,7 +729,28 @@ impl Models {
             _ => return None,
         };
         let numbers = clothes.get(team)?;
-        Some(numbers.map(|number| self.materials[number].clone()))
+        Some(numbers.map(|number| self.surfaces[number].material.clone()))
+    }
+
+    /// The material of a mark on a wall.
+    pub fn decal(&self, number: usize) -> Handle<StandardMaterial> {
+        self.surfaces[number].material.clone()
+    }
+
+    pub fn effect(&self, fx: Fx) -> Option<&Effect> {
+        self.effects.get(&fx)
+    }
+
+    pub fn stage<'a, 'w, 's>(
+        &'a self,
+        commands: &'a mut Commands<'w, 's>,
+        meshes: &'a Assets<Mesh>,
+    ) -> Stage<'a, 'w, 's> {
+        Stage {
+            commands,
+            meshes,
+            surfaces: &self.surfaces,
+        }
     }
 }
 
@@ -634,18 +767,21 @@ impl Stores<'_> {
         let images = read.images.into_iter();
         let images: Vec<_> = images.map(|image| self.images.add(image)).collect();
         let looks = read.looks.into_iter();
-        let materials: Vec<_> = looks
-            .map(|look| look.add(&images, &mut self.materials))
+        let surfaces: Vec<_> = looks
+            .map(|look| Surface {
+                cover: look.cover(),
+                material: look.add(&images, &mut self.materials),
+            })
             .collect();
         let meshes = read.meshes.into_iter().map(|(mesh, material)| Part {
             mesh: self.meshes.add(mesh),
-            material: materials[material].clone(),
+            material: surfaces[material].material.clone(),
         });
         let bind_poses = read.bind_poses.into_iter();
         let parts = meshes.collect();
         Models {
             parts,
-            materials,
+            surfaces,
             clothes: read.clothes,
             bind_poses: bind_poses
                 .map(|poses| {
@@ -656,7 +792,10 @@ impl Stores<'_> {
             player: read.player,
             crab: read.crab,
             items: read.items,
-            snowball: read.snowball,
+            things: read.things,
+            effects: read.effects,
+            pieces: read.pieces,
+            decals: read.decals,
             swing: read.swing,
         }
     }
@@ -690,6 +829,8 @@ mod tests {
     fn the_figures_can_be_read() {
         let read = read().unwrap();
         assert_eq!(read.items.len(), 14);
+        assert_eq!(read.effects.len(), Fx::Ring as usize + 1);
+        assert_eq!(read.pieces.len(), 10);
         assert_eq!(read.player.motions.len(), 25);
         assert_eq!(read.crab.node_motions.len(), 10);
         let mut swing = [Transform::IDENTITY];

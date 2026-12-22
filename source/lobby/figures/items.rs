@@ -41,7 +41,7 @@ fn show(
         commands.entity(entity).try_insert(marks);
     }
     for entity in &snowballs {
-        models.hang(&models.snowball, &mut commands, entity);
+        models.hang(&models.things.snowball, &mut commands, entity);
         commands.entity(entity).try_insert(Shown);
     }
 }

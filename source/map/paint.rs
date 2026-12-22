@@ -22,13 +22,57 @@ pub struct Paint {
     gloss: f32,
     metallic: f32,
     alpha_mode: String,
+    /// It is as bright as its colour, whatever light there is.
+    #[serde(default)]
+    unlit: bool,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
+}
+
+/// What a surface does with the colours of its corners, and with what is behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cover {
+    /// Light reaches it. Unity's standard shader does not know the colours of corners.
+    Lit,
+    Blend,
+    /// Lets through what the square of its opacity leaves.
+    Veil,
+    Add,
+}
+
+/// The original mixes colours as they are written (`m_ActiveColorSpace` is gamma), but Bevy
+/// mixes light.
+const GAMMA: f32 = 2.2;
+
+impl Cover {
+    /// The light and the opacity with which a colour gives the original's result over black
+    /// and over white.
+    pub fn tint(self, color: Vec4) -> [f32; 4] {
+        let alpha = color.w;
+        let added = color.truncate() * alpha;
+        let light = added.powf(GAMMA);
+        let kept = match self {
+            Self::Lit => return [1.0; 4],
+            Self::Add => return light.extend(1.0).to_array(),
+            Self::Blend => 1.0 - alpha,
+            Self::Veil => 1.0 - alpha * alpha,
+        };
+        let over_white = (added + kept).min(Vec3::ONE).powf(GAMMA);
+        let strength = (1.0 + light - over_white).element_sum() / 3.0;
+        (light / strength.max(1e-6)).extend(strength).to_array()
+    }
+}
+
+/// A material that is ready to be used.
+pub struct Surface {
+    pub material: Handle<StandardMaterial>,
+    pub cover: Cover,
 }
 
 /// A material whose textures are still numbers.
 pub struct Look {
     material: StandardMaterial,
+    cover: Cover,
     texture: Option<usize>,
     normal: Option<usize>,
 }
@@ -85,10 +129,12 @@ impl Look {
     pub fn new(paint: &Paint, textures: &mut Textures) -> Self {
         let [red, green, blue, alpha] = paint.color;
         let [glow_red, glow_green, glow_blue] = paint.glow;
-        let alpha_mode = match paint.alpha_mode.as_str() {
-            "blend" => AlphaMode::Blend,
-            "mask" => AlphaMode::Mask(0.5),
-            _ => AlphaMode::Opaque,
+        let (alpha_mode, cover) = match paint.alpha_mode.as_str() {
+            "blend" => (AlphaMode::Blend, Cover::Blend),
+            "veil" => (AlphaMode::Blend, Cover::Veil),
+            "add" => (AlphaMode::Add, Cover::Add),
+            "mask" => (AlphaMode::Mask(0.5), Cover::Lit),
+            _ => (AlphaMode::Opaque, Cover::Lit),
         };
         let is_opaque = alpha_mode == AlphaMode::Opaque;
         let mut read = |of: &Option<_>, is_color| {
@@ -98,7 +144,9 @@ impl Look {
         Self {
             texture: read(&paint.texture, true),
             normal: read(&paint.normal, false),
+            cover: if paint.unlit { cover } else { Cover::Lit },
             material: StandardMaterial {
+                unlit: paint.unlit,
                 base_color: Color::srgba(red, green, blue, alpha),
                 flip_normal_map_y: true,
                 perceptual_roughness: (1.0 - paint.gloss).clamp(0.12, 1.0),
@@ -114,6 +162,10 @@ impl Look {
 
     pub fn has_normal_map(&self) -> bool {
         self.normal.is_some()
+    }
+
+    pub fn cover(&self) -> Cover {
+        self.cover
     }
 
     pub fn add(
@@ -160,4 +212,38 @@ pub fn build_mesh(vertices: &[[f32; 8]], corners: Vec<u32>, has_normal_map: bool
 
 pub fn parse<T: DeserializeOwned>(text: &str) -> io::Result<T> {
     serde_json::from_str(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is left of a grey behind a surface, both as they are written.
+    fn over(behind: f32, tint: [f32; 4]) -> f32 {
+        let [light, .., alpha] = tint;
+        (light * alpha + behind.powf(GAMMA) * (1.0 - alpha)).powf(1.0 / GAMMA)
+    }
+
+    #[test]
+    fn colours_mix_as_they_are_written() {
+        for (shade, alpha) in [(1.0, 0.5), (0.3, 0.8), (0.0, 0.4), (0.7, 1.0)] {
+            let color = Vec3::splat(shade).extend(alpha);
+            let kept = [
+                (Cover::Blend, 1.0 - alpha),
+                (Cover::Veil, 1.0 - alpha * alpha),
+            ];
+            for (cover, kept) in kept {
+                for behind in [0.0, 1.0] {
+                    let expected = (shade * alpha + behind * kept).min(1.0);
+                    let found = over(behind, cover.tint(color));
+                    assert!(
+                        (found - expected).abs() < 1e-3,
+                        "{color} over {behind}: {found}"
+                    );
+                }
+            }
+        }
+        assert_eq!(Cover::Lit.tint(Vec4::ZERO), [1.0; 4]);
+        assert_eq!(Cover::Add.tint(Vec4::ONE), [1.0; 4]);
+    }
 }

@@ -1,6 +1,16 @@
-//! Movement visual effects, smoke bursts, and surface-aware audio cues.
+//! Movement visual effects, smoke bursts, surface-aware audio cues, and the particle systems of
+//! online play.
 
 pub mod curve;
 pub mod movement;
+pub mod particles;
 
-pub use movement::{Grass, game_data, install, preview};
+pub use movement::{Grass, game_data, preview};
+
+use bevy::prelude::*;
+use std::io;
+
+pub fn install(app: &mut App) -> io::Result<()> {
+    particles::install(app);
+    movement::install(app)
+}

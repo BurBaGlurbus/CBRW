@@ -1,0 +1,408 @@
+//! Unity's particle systems and trails.
+//!
+//! An effect is an entity with one child for each of its systems. Every system lives in the
+//! axes of its emitter, and its particles share one mesh that is made anew in every frame.
+
+mod cloud;
+pub mod data;
+mod draw;
+mod noise;
+
+pub use cloud::Cloud;
+
+use crate::map::paint::{Cover, Surface};
+use avian3d::prelude::{Gravity, SpatialQuery, SpatialQueryFilter};
+use bevy::{
+    asset::AssetEventSystems,
+    camera::visibility::{NoFrustumCulling, VisibilitySystems},
+    light::{NotShadowCaster, NotShadowReceiver},
+    prelude::*,
+};
+use cloud::{Hit, end_at};
+use data::{Effect, Trail};
+use draw::Eye;
+use fps_controller::{
+    controller::{MAP_BIT, MovementEvents},
+    settings::ManagedGraphicsCamera,
+};
+use std::{collections::VecDeque, sync::Arc};
+
+/// Lumens of a point light with Unity's intensity 1, as for the lights of maps.
+const LUMENS: f32 = 180_000.0;
+
+/// An effect that runs. It goes away when nothing of it is left.
+#[derive(Component, Debug)]
+#[require(Transform, Visibility)]
+pub struct Show {
+    left: Option<f32>,
+}
+
+/// What a mesh below a system shows of it.
+#[derive(Component, Debug, Clone, Copy)]
+enum Picture {
+    Particles(Cover),
+    Tails(Cover),
+}
+
+/// The light of a system.
+#[derive(Component)]
+struct Flash;
+
+/// The line behind something that flies. It is no child of it, because it stays for a moment.
+#[derive(Component, Debug)]
+#[require(Transform, Visibility, NoFrustumCulling, NotShadowCaster)]
+struct Band {
+    trail: Arc<Trail>,
+    cover: Cover,
+    thing: Entity,
+    /// Whether it runs out when the thing is gone, or ends with it.
+    runs_out: bool,
+    age: f32,
+    /// Where the thing was at which age, the newest last.
+    points: VecDeque<(f32, Vec3)>,
+}
+
+/// Brings effects into the world.
+pub struct Stage<'a, 'w, 's> {
+    pub commands: &'a mut Commands<'w, 's>,
+    pub meshes: &'a Assets<Mesh>,
+    /// All materials, in the order in which the effects number them.
+    pub surfaces: &'a [Surface],
+}
+
+impl Stage<'_, '_, '_> {
+    fn surface(&self, number: usize) -> (MeshMaterial3d<StandardMaterial>, Cover) {
+        let surface = &self.surfaces[number];
+        (MeshMaterial3d(surface.material.clone()), surface.cover)
+    }
+
+    /// Starts the particle systems of an effect below an entity.
+    pub fn begin(&mut self, effect: &Effect, root: Entity) {
+        self.commands.entity(root).insert(Show {
+            left: effect.seconds,
+        });
+        for system in &effect.systems {
+            let cloud = Cloud::new(system.clone());
+            let cloud = (cloud, system.standing(), ChildOf(root));
+            let cloud = self.commands.spawn(cloud).id();
+            if let Some(look) = &system.look {
+                let (material, cover) = self.surface(look.material);
+                let mut mesh = self.picture(cloud, material, Picture::Particles(cover));
+                if !look.casts_shadows {
+                    mesh.insert(NotShadowCaster);
+                }
+                if !look.takes_shadows {
+                    mesh.insert(NotShadowReceiver);
+                }
+            }
+            if let Some(tail) = &system.trail {
+                let (material, cover) = self.surface(tail.material);
+                self.picture(cloud, material, Picture::Tails(cover))
+                    .insert((NotShadowCaster, NotShadowReceiver));
+            }
+            if let Some(light) = &system.light {
+                let [red, green, blue] = light.color;
+                let light = PointLight {
+                    color: Color::srgb(red, green, blue),
+                    intensity: light.intensity * LUMENS,
+                    ..default()
+                };
+                self.commands
+                    .spawn((Flash, light, Visibility::Hidden, ChildOf(cloud)));
+            }
+        }
+    }
+
+    fn picture(
+        &mut self,
+        cloud: Entity,
+        material: MeshMaterial3d<StandardMaterial>,
+        shows: Picture,
+    ) -> EntityCommands<'_> {
+        self.commands.spawn((
+            shows,
+            Mesh3d(self.meshes.reserve_handle()),
+            material,
+            Visibility::Hidden,
+            NoFrustumCulling,
+            ChildOf(cloud),
+        ))
+    }
+
+    /// Starts the lines behind a thing that is no child of anything.
+    pub fn trail(&mut self, effect: &Effect, thing: Entity, place: Vec3, runs_out: bool) {
+        for trail in &effect.trails {
+            let (material, cover) = self.surface(trail.material);
+            self.commands.spawn((
+                Band {
+                    trail: trail.clone(),
+                    cover,
+                    thing,
+                    runs_out,
+                    age: 0.0,
+                    points: VecDeque::from([(0.0, place)]),
+                },
+                Transform::from_translation(place),
+                Mesh3d(self.meshes.reserve_handle()),
+                material,
+            ));
+        }
+    }
+}
+
+/// Lines go with their things.
+fn follow(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut bands: Query<(Entity, &mut Band, &mut Transform)>,
+    things: Query<&Transform, Without<Band>>,
+) {
+    for (entity, mut band, mut transform) in &mut bands {
+        band.age += time.delta_secs();
+        let (age, seconds) = (band.age, band.trail.seconds);
+        if let Ok(thing) = things.get(band.thing) {
+            transform.translation = thing.translation;
+            let last = band.points.back();
+            let step = band.trail.step;
+            if last.is_none_or(|(_, last)| last.distance(thing.translation) >= step) {
+                band.points.push_back((age, thing.translation));
+            }
+        } else if !band.runs_out || band.points.back().is_none_or(|(at, _)| age - at > seconds) {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        // One point too old is still needed for the end of the line.
+        while band.points.get(1).is_some_and(|(at, _)| age - at > seconds) {
+            band.points.pop_front();
+        }
+    }
+}
+
+fn run(
+    time: Res<Time>,
+    gravity: Res<Gravity>,
+    space: SpatialQuery,
+    mut clouds: Query<(&mut Cloud, &GlobalTransform)>,
+) {
+    let filter = SpatialQueryFilter::from_mask(MAP_BIT);
+    for (mut cloud, emitter) in &mut clouds {
+        let (scale, turn, _) = emitter.to_scale_rotation_translation();
+        let obstacles = |from: Vec3, way: Vec3, radius: f32| -> Option<Hit> {
+            let from = emitter.transform_point(from);
+            let way = emitter.affine().transform_vector3(way);
+            let (direction, length) = Dir3::new_and_length(way).ok()?;
+            let radius = radius * scale.max_element();
+            let hit = space.cast_ray(from, direction, length + radius, true, &filter)?;
+            // The middle stops where the edge touches the surface.
+            let slope = -direction.dot(hit.normal);
+            let free = hit.distance - radius / slope.max(0.1);
+            (slope > 0.0 && free < length)
+                .then(|| ((free / length).max(0.0), turn.inverse() * hit.normal))
+        };
+        let gravity = turn.inverse() * gravity.0;
+        cloud.run(time.delta_secs(), gravity, &obstacles);
+    }
+}
+
+fn draw(
+    eyes: Query<(&Camera, &GlobalTransform, &Projection), With<ManagedGraphicsCamera>>,
+    clouds: Query<(&Cloud, &GlobalTransform)>,
+    mut pictures: Query<(&Picture, &Mesh3d, &ChildOf, &mut Visibility), Without<Band>>,
+    mut bands: Query<(&Band, &GlobalTransform, &Mesh3d, &mut Visibility)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    let Some((_, place, projection)) = eyes.iter().find(|(camera, ..)| camera.is_active) else {
+        return;
+    };
+    let eye = Eye {
+        place: place.translation(),
+        turn: place.rotation(),
+        reach: match projection {
+            Projection::Perspective(perspective) => (perspective.fov / 2.0).tan(),
+            _ => 1.0,
+        },
+    };
+    let mut show = |handle: &Mesh3d, mesh: Option<Mesh>, visibility: &mut Mut<Visibility>| {
+        let is_seen = mesh.is_some();
+        if let Some(mesh) = mesh {
+            // It can only fail for a handle whose asset is gone.
+            let _ = meshes.insert(&handle.0, mesh);
+        }
+        visibility.set_if_neq(if is_seen {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    };
+    for (picture, handle, of, mut visibility) in &mut pictures {
+        let Ok((cloud, emitter)) = clouds.get(of.parent()) else {
+            continue;
+        };
+        let mesh = match *picture {
+            Picture::Particles(cover) => draw::particles(cloud, emitter, &eye, cover),
+            Picture::Tails(cover) => draw::tails(cloud, emitter, &eye, cover),
+        };
+        show(handle, mesh, &mut visibility);
+    }
+    for (band, place, handle, mut visibility) in &mut bands {
+        let place = place.translation();
+        // It hangs on the thing, or on the place where that was last.
+        let points = band.points.iter().map(|&(at, point)| (at, point - place));
+        let line = end_at(band.age - band.trail.seconds, Vec3::ZERO, points);
+        let mesh = draw::line(
+            &line,
+            eye.place - place,
+            |share| band.trail.width.at(share, 0.0),
+            |share| band.trail.color.at(share),
+            band.cover,
+        );
+        show(handle, mesh, &mut visibility);
+    }
+}
+
+fn shine(
+    clouds: Query<(&Cloud, &GlobalTransform)>,
+    mut lights: Query<(&ChildOf, &mut PointLight, &mut Transform, &mut Visibility), With<Flash>>,
+) {
+    for (of, mut light, mut transform, mut visibility) in &mut lights {
+        let Ok((cloud, emitter)) = clouds.get(of.parent()) else {
+            continue;
+        };
+        let system = &*cloud.system;
+        let mut particles = cloud.particles.iter();
+        let shining = particles.find(|particle| particle.shines(system));
+        visibility.set_if_neq(match shining {
+            Some(_) => Visibility::Inherited,
+            None => Visibility::Hidden,
+        });
+        if let Some((particle, glow)) = shining.zip(system.light) {
+            let size = particle.size_now(system) * emitter.scale();
+            light.range = glow.range * size.max_element();
+            transform.translation = particle.place;
+        }
+    }
+}
+
+fn finish(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut shows: Query<(Entity, &mut Show, &Children)>,
+    clouds: Query<&Cloud>,
+) {
+    for (entity, mut show, children) in &mut shows {
+        if let Some(left) = &mut show.left {
+            *left -= time.delta_secs();
+        }
+        let is_late = show.left.is_some_and(|left| left <= 0.0);
+        let mut clouds = clouds.iter_many(children).flatten();
+        if is_late || clouds.all(|cloud| cloud.is_over()) {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
+pub fn install(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        (
+            follow
+                .after(MovementEvents)
+                .before(TransformSystems::Propagate),
+            (run, draw, shine, finish)
+                .chain()
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::VisibilityPropagate)
+                .before(AssetEventSystems),
+        ),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        data::{Gradient, Value, tests::plain},
+        *,
+    };
+    use std::time::Duration;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .add_systems(Update, (follow, finish));
+        app
+    }
+
+    fn step(app: &mut App, seconds: f32) {
+        let mut time = app.world_mut().resource_mut::<Time>();
+        time.advance_by(Duration::from_secs_f32(seconds));
+        app.update();
+    }
+
+    #[test]
+    fn an_effect_goes_when_its_time_is_over_or_nothing_is_left() {
+        let mut app = app();
+        let mut spawn = |left: Option<f32>, loops: bool| {
+            let mut system = plain();
+            system.loops = loops;
+            let show = app.world_mut().spawn(Show { left }).id();
+            let mut cloud = Cloud::new(Arc::new(system));
+            cloud.run(1.5, Vec3::ZERO, &|_, _, _| None);
+            app.world_mut().spawn((cloud, ChildOf(show)));
+            show
+        };
+        let [timed, endless] = [spawn(Some(1.0), true), spawn(None, true)];
+        let ending = spawn(None, false);
+        step(&mut app, 0.5);
+        let is_there = |app: &App, entity| app.world().get_entity(entity).is_ok();
+        assert!(
+            [timed, endless, ending]
+                .iter()
+                .all(|&show| is_there(&app, show))
+        );
+        let mut clouds = app.world_mut().query::<&mut Cloud>();
+        for mut cloud in clouds.iter_mut(app.world_mut()) {
+            cloud.particles.clear();
+        }
+        step(&mut app, 0.6);
+        assert!(!is_there(&app, timed) && is_there(&app, endless) && !is_there(&app, ending));
+    }
+
+    #[test]
+    fn a_line_runs_out_behind_a_thing_or_ends_with_it() {
+        let mut app = app();
+        let thing = app.world_mut().spawn(Transform::default()).id();
+        let bands = [true, false].map(|runs_out| {
+            let band = Band {
+                trail: Arc::new(Trail {
+                    seconds: 0.2,
+                    step: 0.1,
+                    width: Value::always(1.0),
+                    color: Gradient::plain(Vec4::ONE),
+                    material: 0,
+                }),
+                cover: Cover::Blend,
+                thing,
+                runs_out,
+                age: 0.0,
+                points: VecDeque::new(),
+            };
+            app.world_mut().spawn(band).id()
+        });
+        for number in 0..100 {
+            let mut transform = app.world_mut().get_mut::<Transform>(thing).unwrap();
+            transform.translation.x = number as f32 * 0.11;
+            step(&mut app, 0.01);
+        }
+        let band = app.world().get::<Band>(bands[0]).unwrap();
+        assert!((20..=22).contains(&band.points.len()), "{band:?}");
+        let place = app.world().get::<Transform>(bands[0]).unwrap().translation;
+        assert!((place.x - 10.89).abs() < 1e-3);
+
+        app.world_mut().despawn(thing);
+        step(&mut app, 0.1);
+        let is_there = |app: &App, entity| app.world().get_entity(entity).is_ok();
+        assert!(is_there(&app, bands[0]) && !is_there(&app, bands[1]));
+        step(&mut app, 0.15);
+        assert!(!is_there(&app, bands[0]));
+    }
+}

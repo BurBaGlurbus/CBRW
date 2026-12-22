@@ -3,6 +3,7 @@
 
 use super::art::Picture;
 use crate::{
+    map::paint::Cover,
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
         caption::{self, Caption, Opacity},
@@ -52,19 +53,11 @@ pub const fn rgb(hex: u32) -> Color {
     )
 }
 
-/// A translucent colour. The original mixes colours as they are written
-/// (`m_ActiveColorSpace` is gamma), but Bevy mixes light. This one has the strength and the
-/// tint that give the original's result over black and over white.
+/// A translucent colour that covers what is behind it as in the original.
 pub fn glass(color: Color, alpha: f32) -> Color {
-    const GAMMA: f32 = 2.2;
     let color = color.to_srgba();
-    let mixed = [color.red, color.green, color.blue].map(|part| {
-        let over_black = (alpha * part).powf(GAMMA);
-        let over_white = (1.0 - alpha + alpha * part).powf(GAMMA);
-        (over_black, 1.0 + over_black - over_white)
-    });
-    let strength = mixed.iter().map(|(_, strength)| strength).sum::<f32>() / 3.0;
-    let [red, green, blue] = mixed.map(|(light, _)| light / strength.max(1e-6));
+    let color = Vec4::new(color.red, color.green, color.blue, alpha);
+    let [red, green, blue, strength] = Cover::Blend.tint(color);
     Color::linear_rgba(red, green, blue, strength)
 }
 
