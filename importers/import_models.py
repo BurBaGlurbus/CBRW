@@ -14,7 +14,7 @@ from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, rea
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 7
+FORMAT = 8
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -112,6 +112,8 @@ EFFECTS = {
     "ice_platform_breaks": ("sharedassets52.assets", 2),
     "block_lands": ("sharedassets19.assets", 24),
     "slab_lands": ("level38", 656),
+    "water_splash": ("sharedassets6.assets", 27),
+    "lava_splash": ("sharedassets47.assets", 19),
     "king_zone": ("level50", 100),
     "crab_lands": (CRAB_ASSETS, 47),
     "spikes_start": (CRAB_ASSETS, 40),

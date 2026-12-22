@@ -3,9 +3,9 @@
 use super::{
     sounds::{
         BLOCK_FALLS, BLOCK_GROWS, BLOCK_LANDS, BOULDER, BURN, BUTTON_CLICKS, BUTTON_MOVES,
-        GLASS_BREAKS, Lasting, PLATFORM_CRACKS, SLAB_FALLS, SLAB_LANDS, SLAB_LOWERS, STAGE_BAD,
-        STAGE_GOOD, STAGE_NEXT, STATUE_ALARM, STATUE_GREEN, STATUE_HUMS, STATUE_RED, STATUE_TURNS,
-        STONE_BREAKS, Sound, Speaker, TILE,
+        GLASS_BREAKS, LAVA_SPLASHES, Lasting, PLATFORM_CRACKS, SLAB_FALLS, SLAB_LANDS, SLAB_LOWERS,
+        STAGE_BAD, STAGE_GOOD, STAGE_NEXT, STATUE_ALARM, STATUE_GREEN, STATUE_HUMS, STATUE_RED,
+        STATUE_TURNS, STONE_BREAKS, Sound, Speaker, TILE, WATER_SPLASHES,
     },
     sparks::Sparks,
 };
@@ -167,6 +167,15 @@ fn hear(
             }
             // The original has no sound for it but that of the push.
             MapCue::Bounced { .. } => {}
+            MapCue::Splashed { place, is_lava } => {
+                let (sound, drops) = if is_lava {
+                    (LAVA_SPLASHES, Fx::LavaSplash)
+                } else {
+                    (WATER_SPLASHES, Fx::WaterSplash)
+                };
+                speaker.play_at(sound, place);
+                sparks.play(drops, Spot::At(place));
+            }
         }
     }
 }

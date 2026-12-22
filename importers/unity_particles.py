@@ -240,7 +240,9 @@ def read_system(store, scene, gpid, tree):
         assert module["type"] == 1, "only the colliders of the world"
         if module["collidesWith"]["m_Bits"] & SOLID_LAYERS:
             system["collision"] = dict(
-                dampen=module["m_Dampen"]["scalar"], bounce=module["m_Bounce"]["scalar"]
+                dampen=module["m_Dampen"]["scalar"],
+                bounce=module["m_Bounce"]["scalar"],
+                radius=module["radiusScale"],
             )
     if module := on("LightsModule"):
         light = scene.tree(module["light"]["m_PathID"])

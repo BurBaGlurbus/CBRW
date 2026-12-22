@@ -3,11 +3,12 @@
 
 use super::combat::Crab;
 use super::level::{Away, Bounce, Deadly, Part, Parts, Piece};
-use super::map::{BODY_HALF_HEIGHT, MapFacts, ZoneKind};
+use super::map::{BODY_HALF_HEIGHT, MapFacts, Zone, ZoneKind};
 use super::motion::LevelClock;
+use super::others::OtherPlayer;
 use super::own::Absent;
 use super::{MapCue, Online, OnlineNews};
-use crate::controller::{FpsController, push_player};
+use crate::controller::{FpsCamera, FpsController, push_player};
 use crate::net::packet::ModeState;
 use crate::net::round::Round;
 use crate::net::tables::ModeKind;
@@ -23,6 +24,11 @@ const STAGE_REST: f32 = 0.5;
 /// `LavaDamage`: damage, and seconds until the next.
 const LAVA_DAMAGE: i32 = 12;
 const LAVA_PERIOD: f32 = 0.5;
+/// `WaterSplash`: the slowest fall that splashes, seconds until the same player can splash
+/// again, and how far from the camera anybody does.
+const SPLASH_SPEED: f32 = 2.0;
+const SPLASH_REST: f64 = 0.5;
+const SPLASH_SIGHT: f32 = 50.0;
 
 /// A zone of the map: its number, and the piece that carries it if there is one.
 type PlacedZone = (usize, Option<Entity>);
@@ -43,6 +49,20 @@ type OwnBody<'a> = (
     &'a mut LinearVelocity,
     &'a mut FpsController,
 );
+
+type Pieces<'w, 's> = Query<'w, 's, (Entity, &'static Piece, &'static Transform), Without<Away>>;
+
+/// Where a zone is: in one place, or at each piece of its part that is there.
+fn places_of(zone: &Zone, pieces: &Pieces) -> Vec<(Option<Entity>, Transform)> {
+    let Some(part) = zone.part else {
+        return vec![(None, Transform::IDENTITY)];
+    };
+    pieces
+        .iter()
+        .filter(|(_, piece, _)| piece.0 == part)
+        .map(|(entity, _, pose)| (Some(entity), *pose))
+        .collect()
+}
 
 /// Whether the round has begun, or never will. Alone in a map everything works.
 fn is_on(round: Option<&Round>, in_practice: bool) -> bool {
@@ -138,7 +158,7 @@ pub(super) fn touch_zones(
     time: Res<Time>,
     mut online: Option<ResMut<Online>>,
     facts: Res<MapFacts>,
-    pieces: Query<(Entity, &Piece, &Transform), Without<Away>>,
+    pieces: Pieces,
     mut resting: ResMut<Resting>,
     mut inside: Local<Vec<PlacedZone>>,
     mut players: Query<OwnBody, Without<Absent>>,
@@ -159,15 +179,7 @@ pub(super) fn touch_zones(
                 ZoneKind::Stage { .. } => STAGE_REST,
                 _ => continue,
             };
-            let carriers: Vec<(Option<Entity>, Transform)> = match zone.part {
-                None => vec![(None, Transform::IDENTITY)],
-                Some(part) => pieces
-                    .iter()
-                    .filter(|(_, piece, _)| piece.0 == part)
-                    .map(|(entity, _, pose)| (Some(entity), *pose))
-                    .collect(),
-            };
-            for (carrier, pose) in carriers {
+            for (carrier, pose) in places_of(zone, &pieces) {
                 if !zone.shape.touches_player(&pose, position.0) {
                     continue;
                 }
@@ -243,6 +255,61 @@ pub(super) fn burn(
         }
         news.write_batch(burnt.into_iter().map(OnlineNews));
     }
+}
+
+/// The body of anybody who is alive.
+type AnyBody = (
+    Or<(With<FpsController>, With<OtherPlayer>)>,
+    Without<Absent>,
+    Without<ColliderDisabled>,
+);
+
+/// Who is in which water now, and until when nobody hears the same splash again.
+#[derive(Default)]
+pub(super) struct Bathers {
+    inside: Vec<(usize, Entity)>,
+    rests: HashMap<(usize, Entity), f64>,
+}
+
+/// `WaterSplash.OnTriggerEnter` `0x1296950`. Every computer sees to it by itself.
+pub(super) fn splash(
+    time: Res<Time>,
+    facts: Res<MapFacts>,
+    pieces: Pieces,
+    cameras: Query<&Transform, With<FpsCamera>>,
+    bodies: Query<(Entity, &Position, &LinearVelocity, Option<&FpsController>), AnyBody>,
+    mut bathers: Local<Bathers>,
+    mut cues: MessageWriter<MapCue>,
+) {
+    let now = time.elapsed_secs_f64();
+    let Bathers { inside, rests } = &mut *bathers;
+    rests.retain(|_, until| now < *until);
+    let mut still_inside = Vec::new();
+    for (number, zone) in facts.zones.iter().enumerate() {
+        let ZoneKind::Splash { is_lava } = zone.kind else {
+            continue;
+        };
+        for (_, pose) in places_of(zone, &pieces) {
+            for (body, position, velocity, controller) in &bodies {
+                let is_ghost = controller.is_some_and(|controller| controller.noclip);
+                if is_ghost || !zone.shape.touches_player(&pose, position.0) {
+                    continue;
+                }
+                let bather = (number, body);
+                still_inside.push(bather);
+                let is_new = !inside.contains(&bather) && !rests.contains_key(&bather);
+                let is_fast = velocity.length() >= SPLASH_SPEED;
+                let is_near =
+                    |camera: &Transform| camera.translation.distance(position.0) <= SPLASH_SIGHT;
+                if is_new && is_fast && cameras.iter().any(is_near) {
+                    rests.insert(bather, now + SPLASH_REST);
+                    let place = position.0;
+                    cues.write(MapCue::Splashed { place, is_lava });
+                }
+            }
+        }
+    }
+    *inside = still_inside;
 }
 
 /// Another map, other things.

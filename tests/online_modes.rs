@@ -190,6 +190,56 @@ fn jump_pads_and_trigger_bounces_work() {
     assert_eq!(game.map_cues(), []);
 }
 
+#[test]
+fn whoever_falls_into_the_water_splashes() {
+    let surface = json!({
+        "kind": "splash",
+        "is_lava": false,
+        "part": null,
+        "shape": volume([0.0, -10.0, 0.0], [800.0, 0.4, 800.0]),
+    });
+    let map = with(flat_map(), json!({ "network": { "zones": [surface] } }));
+    let mut game = Game::practice_on(map, &[FRIEND]);
+    game.wait_for_everybody();
+    // The floor ends at x = 200.
+    let sink = |game: &mut Game, metres_per_second: f32| {
+        game.bots[0].go_to(Vec3::new(203.0, 0.0, 0.0));
+        game.run(1.0);
+        game.forget_cues();
+        let (step, mut depth) = (metres_per_second * FRAME as f32, 0.0);
+        while depth < 12.0 {
+            depth += step;
+            game.bots[0].go_to(Vec3::new(203.0, -depth, 0.0));
+            game.frame();
+        }
+        game.map_cues().to_vec()
+    };
+    game.stand_at(100.0, 0.0);
+    assert_eq!(sink(&mut game, 8.0), [], "too far away to see it");
+    game.stand_at(195.0, 0.0);
+    assert_eq!(sink(&mut game, 1.5), [], "too slow");
+    let cues = sink(&mut game, 8.0);
+    let [
+        MapCue::Splashed {
+            place,
+            is_lava: false,
+        },
+    ] = cues[..]
+    else {
+        panic!("one splash: {cues:?}");
+    };
+    // The soles are 1.9 m below the middle.
+    assert!(
+        (place - Vec3::new(203.0, -8.0, 0.0)).length() < 0.3,
+        "{place}"
+    );
+
+    game.forget_cues();
+    put(&mut game, Vec3::new(205.0, -3.0, 0.0));
+    game.run(1.2);
+    assert!(matches!(game.map_cues(), [MapCue::Splashed { .. }]));
+}
+
 fn stone(index: i32, x: f32) -> Value {
     json!({
         "kind": "pane",

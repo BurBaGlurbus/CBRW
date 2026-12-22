@@ -125,6 +125,8 @@ pub enum ZoneKind {
     JumpPad { push: f32 },
     /// `BouncePlayer` without a solid body.
     Bounce(Bounce),
+    /// The surface of water or lava (`WaterSplash`).
+    Splash { is_lava: bool },
 }
 
 /// An exact shape that players can reach into.

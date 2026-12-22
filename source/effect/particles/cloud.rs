@@ -55,8 +55,6 @@ pub struct Particle {
     /// About which it turns if it has only one angle.
     axis: Vec3,
     angles: Vec3,
-    /// It has hit something and stays there.
-    rests: bool,
     /// Where it was at which age, the newest last.
     trail: VecDeque<(f32, Vec3)>,
 }
@@ -218,7 +216,6 @@ impl Cloud {
             aim,
             axis: tumbling_axis(direction, place),
             angles,
-            rests: false,
             trail,
         }
     }
@@ -315,9 +312,7 @@ impl Particle {
                     Vec3::Z * of(0)
                 };
         }
-        if !self.rests {
-            self.fly(system, seconds, world);
-        }
+        self.fly(system, seconds, world);
         if let Some(tail) = &system.trail {
             let far = |(_, last): &(f32, Vec3)| last.distance(self.place) >= tail.step;
             if self.trail.back().is_none_or(far) {
@@ -368,13 +363,13 @@ impl Particle {
             way += swirl * strength / noise.frequency * seconds;
         }
         if let Some(collision) = system.collision {
-            let radius = 0.5 * self.size_now(system).max_element();
+            let radius = 0.5 * self.size_now(system).max_element() * collision.radius;
             if let Some((share, normal)) = (world.obstacles)(self.place, way, radius) {
                 self.place += way * share;
                 let into = normal * self.speed.dot(normal).min(0.0);
                 let bounced = self.speed - into * (1.0 + collision.bounce);
+                // Even without any speed left it falls on as soon as nothing holds it.
                 self.speed = bounced * (1.0 - collision.dampen);
-                self.rests = collision.dampen >= 1.0;
                 return;
             }
         }
@@ -592,7 +587,11 @@ mod tests {
             cloud(System {
                 gravity: Value::always(1.0),
                 push: Value::always(4.0),
-                collision: Some(Collision { dampen, bounce }),
+                collision: Some(Collision {
+                    dampen,
+                    bounce,
+                    radius: 1.0,
+                }),
                 shape: Some(above),
                 ..plain()
             })
@@ -604,6 +603,13 @@ mod tests {
         assert!(
             (place - Vec3::new(0.0, 0.5, -2.83)).length() < 0.1,
             "{place}"
+        );
+        // The thing that it lay on is gone.
+        run(&mut blood, 0.5, NOTHING);
+        let fallen = place - blood.particles[0].place;
+        assert!(
+            (fallen.y - 1.25).abs() < 0.1 && fallen.z.abs() < 1e-3,
+            "{fallen}"
         );
 
         let mut stone = falling(0.0, 0.5);

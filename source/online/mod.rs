@@ -167,6 +167,7 @@ impl Plugin for OnlinePlugin {
                     hazards::touch_zones,
                     online((
                         hazards::burn,
+                        hazards::splash,
                         modes::blocks::crush,
                         (
                             modes::crab_attacks::fall,
@@ -267,6 +268,11 @@ pub enum MapCue {
     ButtonsRise,
     StatueTurns {
         red: bool,
+    },
+    /// Somebody has fallen through the surface of water or lava.
+    Splashed {
+        place: Vec3,
+        is_lava: bool,
     },
 }
 

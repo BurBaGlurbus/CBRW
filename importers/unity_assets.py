@@ -506,6 +506,7 @@ SCRIPTS = {
     148: "ItemGun",
     195: "ScrollingGroundCollider",
     231: "Dorm",
+    232: "WaterSplash",
     237: "JumpPad",
     345: "ReadyDisplay",
     391: "GameModeTimer",

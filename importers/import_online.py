@@ -12,7 +12,7 @@ from import_fx import append_clip
 from unity_assets import BankLoader, Fields
 from unity_fonts import draw_font, read_font
 
-FORMAT = 4
+FORMAT = 5
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -105,6 +105,7 @@ SOUNDS = [
     # Things of the maps
     (COMMON, 593, "GlassBreak"),
     ("sharedassets6.assets", 25, "IceBreak"),
+    ("sharedassets6.assets", 24, "Water Splash"),
     (STATUE, 37, "GreenLight"),
     (STATUE, 38, "StatueSounds"),
     (STATUE, 39, "RedLight"),

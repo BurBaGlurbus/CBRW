@@ -156,6 +156,8 @@ pub struct Noise {
 pub struct Collision {
     pub dampen: f32,
     pub bounce: f32,
+    /// How close it comes, as a share of its own radius (`radiusScale`).
+    pub radius: f32,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy)]

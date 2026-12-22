@@ -126,6 +126,14 @@ const SHOT_CURVE: [Key; 6] = [
     (0.8, 0.0625, -0.078),
     (1.0, 0.0, -0.05),
 ];
+const SPLASH_CURVE: [Key; 6] = [
+    (0.05, 1.0, -20.008),
+    (0.1, 0.5, -5.002),
+    (0.2, 0.25, -1.25),
+    (0.4, 0.125, -0.313),
+    (0.7978, 0.0363, -0.078),
+    (1.0, 0.0, -0.05),
+];
 const STATUE_CURVE: [Key; 3] = [
     (0.0, 0.9901, 0.0),
     (0.0116, 0.5943, -0.208),
@@ -181,6 +189,10 @@ pub const STONE_BREAKS: Sound = BREAKS.pitched(0.85, 1.15);
 pub const PLATFORM_CRACKS: Sound = BREAKS.with(&["Rock_Breaking"]).pitched(0.98, 1.02);
 pub const TILE: Sound = Sound::flat(&["onTile"], 0.5).pitched(1.0, 1.1);
 pub const BURN: Sound = Sound::flat(&["FireDamage"], 0.5);
+pub const WATER_SPLASHES: Sound =
+    Sound::placed(&["Water Splash"], 0.4, curve(100.0, &SPLASH_CURVE)).pitched(0.8, 1.2);
+pub const LAVA_SPLASHES: Sound =
+    Sound::placed(&["Water Splash"], 0.6, falling(5.0, 500.0)).pitched(0.8, 1.2);
 pub const SIREN: Sound = Sound::flat(&["siren"], 0.5).looping();
 pub const BOULDER: Sound = Sound::placed(&["RockSlide"], 1.0, falling(4.0, 20.0))
     .at_pitch(0.5)

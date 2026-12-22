@@ -38,7 +38,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 7;
+const FORMAT: u32 = 8;
 
 /// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
 /// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
@@ -185,6 +185,8 @@ pub enum Fx {
     IcePlatformBreaks,
     BlockLands,
     SlabLands,
+    WaterSplash,
+    LavaSplash,
     KingZone,
     CrabLands,
     SpikesStart,

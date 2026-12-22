@@ -395,7 +395,7 @@ class MapRules:
             self._scrolls[(tracks, 1)] = [0.0, speed * 4.0]
 
     def _collect_zones_of_movement(self):
-        """Water to swim in and ladders. Other things with the tag `Water` only splash."""
+        """Water to swim in and ladders. Below most maps, water and lava only splash."""
         self._movement = {}
         for script, kind in (("DetectUnderWater", "water"), ("Ladder", "ladder")):
             for _, gpid, _ in self._shown_scripts(script):
@@ -427,6 +427,10 @@ class MapRules:
             self._traits[(id(scene), gpid)] = {"deadly": True}
         for gpid, _, owner in found("RedLightSafeZone"):
             self._add_zones(scene, gpid, owner, {"kind": "safe"})
+        for gpid, f, owner in found("WaterSplash"):
+            _, splash = scene.loader.get_obj(scene.key, *f.pointer())
+            zone = {"kind": "splash", "is_lava": splash.peek_name() == "LavaSplash"}
+            self._add_zones(scene, gpid, owner, zone)
 
     @staticmethod
     def _bounce(f, middle):
