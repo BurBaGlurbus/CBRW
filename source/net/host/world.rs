@@ -1,6 +1,7 @@
 //! What the host's rules have to know about the loaded map. Positions keep the axes of the
 //! packets.
 
+use super::super::packet::PlayerId;
 use bevy::math::Vec3;
 use fastrand::Rng;
 
@@ -22,8 +23,9 @@ pub enum MapObject {
     ReadyButton,
     /// `SnowballPile`.
     SnowPile(Vec3),
-    /// `GlassBreak`: a false stepping stone that breaks when somebody steps on it.
-    Stone,
+    /// `GlassBreak`: a stepping stone, which breaks under a player if it is a false one. Its
+    /// place in the list of the stones is not its number as an object.
+    Stone(i32),
     /// Everything that nobody can use.
     Other,
 }
@@ -49,14 +51,15 @@ pub trait World {
         false
     }
 
-    /// Whether nothing hides a player here from the statue of Red Light Green Light.
-    fn statue_sees(&self, _player: Vec3) -> bool {
+    /// Whether nothing and nobody hides this player, who is here, from the statue of Red
+    /// Light Green Light.
+    fn statue_sees(&self, _player: PlayerId, _at: Vec3) -> bool {
         true
     }
 
-    /// The tile of Tile Drive that a player here touches.
-    fn tile(&self, _player: Vec3) -> Option<i32> {
-        None
+    /// The tiles of Tile Drive that a player here touches.
+    fn tiles(&self, _player: Vec3) -> Vec<i32> {
+        Vec::new()
     }
 
     /// The ground straight below.

@@ -27,6 +27,7 @@ impl Host {
         self.stage = Stage::Loading;
         self.load_limit = None;
         self.load_time_over = false;
+        self.early.clear();
         for member in self.members.all_mut() {
             (member.loading, member.loaded) = (false, false);
             member.in_scene = false;

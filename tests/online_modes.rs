@@ -4,13 +4,16 @@
 mod common;
 
 use avian3d::prelude::*;
+use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use common::*;
 use fps_controller::net::convert::vector;
+use fps_controller::net::host::World as _;
 use fps_controller::net::packet::{HostPacket, ModeState, PlayerId};
 use fps_controller::net::round::Effect;
 use fps_controller::net::tables::ModeKind;
 use fps_controller::online::level::{Away, Parts, Piece};
+use fps_controller::online::map::MapWorld;
 use fps_controller::online::modes::tiles::Tile;
 use fps_controller::online::view::View;
 use fps_controller::online::{MapCue, OnlineNews};
@@ -540,6 +543,34 @@ fn lava_burns_quietly() {
         game.bots[0].round().player(ME).map(|me| me.alive),
         Some(true)
     );
+}
+
+#[test]
+fn whoever_stands_behind_a_player_is_hidden_from_the_statue() {
+    let head = json!({ "network": { "statue": [0.0, 2.5, -40.0] } });
+    let map = with(flat_map(), head);
+    let mut game = Game::play_on(map, ModeKind::Tag, &[FRIEND, STRANGER]);
+    game.bots[0].go_to(vector(Vec3::new(0.0, STANDING, 10.0)));
+    game.bots[1].go_to(vector(Vec3::new(8.0, STANDING, 5.0)));
+    game.run(2.0);
+    let mut seen = |game: &mut Game, x: f32| {
+        game.stand_at(x, 0.0);
+        let own = vector(game.position());
+        let bots = game.bots.iter().filter_map(|bot| Some((bot.id, bot.body?)));
+        let mut players: Vec<(PlayerId, Vec3)> =
+            bots.map(|(id, body)| (id, body.position)).collect();
+        players.push((ME, own));
+        let look = move |world: MapWorld| {
+            players
+                .iter()
+                .map(|(player, at)| world.statue_sees(*player, *at))
+                .collect::<Vec<bool>>()
+        };
+        let world = game.app.world_mut();
+        world.run_system_once(look).expect("the statue can look")
+    };
+    assert_eq!(seen(&mut game, 0.0), [false, true, true]);
+    assert_eq!(seen(&mut game, -8.0), [true, true, true]);
 }
 
 #[test]

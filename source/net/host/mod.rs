@@ -17,6 +17,7 @@ mod rounds;
 mod spawns;
 mod world;
 
+pub use members::BanList;
 pub use world::{MapObject, SpawnArea, World};
 
 use super::clock::Repeat;
@@ -35,6 +36,7 @@ use fastrand::Rng;
 use items::Objects;
 use members::Members;
 use modes::Rules;
+use std::collections::BTreeSet;
 
 /// `LobbyManager.LobbyLoop` `0xD11A90`.
 const LOBBY_LOOP: f64 = 7.0;
@@ -50,6 +52,8 @@ const GOAL_CHECK: f64 = 0.5;
 const BOULDERS: f64 = 1.0;
 /// `Client..ctor` `0xD38580`: the host ignores what comes sooner.
 const CHAT_PERIOD: f64 = 0.5;
+/// So many complaints are kept until somebody takes them.
+const MOST_COMPLAINTS: usize = 100;
 /// Physics steps in which the other players' bodies glide, and the most of them in a frame.
 const STEP: f32 = 0.02;
 const MOST_STEPS: usize = 10;
@@ -132,11 +136,14 @@ pub struct Host {
     lobby_rules: LobbyRules,
     random: Rng,
     now: f64,
-    /// Steam's list of the lobby at the last look.
-    present: Vec<PlayerId>,
+    /// Steam's list of the lobby at the last look, and how often each of them had left
+    /// before. Whoever leaves and comes back between two looks is somebody new.
+    present: Vec<(PlayerId, u32)>,
     members: Members,
-    banned: Vec<PlayerId>,
+    banned: BanList,
     outbox: Vec<Outgoing>,
+    /// What players have asked for whose game shows the map before this host's own does.
+    early: Vec<(PlayerId, ClientPacket)>,
     /// Lobby settings that have changed.
     changed_data: Vec<(&'static str, String)>,
     complaints: Vec<Complaint>,
@@ -205,10 +212,11 @@ impl Host {
             },
             random: Rng::new(),
             now,
-            present: vec![link.me()],
+            present: vec![(link.me(), 0)],
             members: Members::default(),
-            banned: Vec::new(),
+            banned: BanList::default(),
             outbox: Vec::new(),
+            early: Vec::new(),
             changed_data: Vec::new(),
             complaints: Vec::new(),
             choice: Choice::new(settings.maps, &settings.modes),
@@ -229,6 +237,12 @@ impl Host {
             lobby_loop: Repeat::after(now, LOBBY_LOOP),
             over_check: Repeat::after(now, OVER_CHECK),
         }
+    }
+
+    /// Nobody on this list gets in, and whoever is banned joins it.
+    pub fn with_bans(mut self, banned: BanList) -> Self {
+        self.banned = banned;
+        self
     }
 
     /// Makes every draw repeatable, for tests.
@@ -253,6 +267,11 @@ impl Host {
             round.place_own_body(own);
         }
         self.follow_members(link);
+        if self.round.is_some() {
+            for (from, packet) in std::mem::take(&mut self.early) {
+                self.hear(from, packet, world);
+            }
+        }
         for message in incoming {
             if message.channel != CHANNEL_TO_HOST {
                 continue;
@@ -288,7 +307,8 @@ impl Host {
         })
     }
 
-    /// Takes the packets that an original host would have stumbled over.
+    /// Takes the packets that an original host would have stumbled over, the last
+    /// [`MOST_COMPLAINTS`] of them.
     pub fn take_complaints(&mut self) -> Vec<Complaint> {
         std::mem::take(&mut self.complaints)
     }
@@ -304,11 +324,11 @@ impl Host {
         self.remove(player, LeaveReason::Kicked);
     }
 
-    /// Removes a player who cannot come back while this program runs (`BanPlayer`
-    /// `0xD11320`).
+    /// Removes a player who cannot come back into any lobby with the same [`BanList`]
+    /// (`BanPlayer` `0xD11320`).
     pub fn ban(&mut self, player: PlayerId) {
         if player != self.me {
-            self.banned.push(player);
+            self.banned.add(player);
             self.remove(player, LeaveReason::Banned);
         }
     }
@@ -332,14 +352,21 @@ impl Host {
 
     /// Notices who came and who left (`SteamManager.PlayerJoinOrLeave` `0x1156F20`).
     fn follow_members(&mut self, link: &dyn Link) {
-        let present = link.members();
+        let departures = |player| match player {
+            // This host is here without a break.
+            me if me == self.me => 0,
+            other => link.departures(other),
+        };
+        let members = link.members().into_iter();
+        let present: Vec<(PlayerId, u32)> =
+            members.map(|player| (player, departures(player))).collect();
         let before = std::mem::replace(&mut self.present, present.clone());
-        for &player in before.iter().filter(|player| !present.contains(player)) {
-            self.unregister(player);
+        for (player, _) in before.iter().filter(|visit| !present.contains(visit)) {
+            self.unregister(*player);
         }
-        for &player in present.iter().filter(|player| !before.contains(player)) {
-            if !self.banned.contains(&player) {
-                self.register(player);
+        for (player, _) in present.iter().filter(|visit| !before.contains(visit)) {
+            if !self.banned.contains(*player) {
+                self.register(*player);
             }
         }
     }
@@ -366,11 +393,12 @@ impl Host {
         if !self.members.remove(player) {
             return;
         }
+        self.early.retain(|(from, _)| *from != player);
         if let Some(round) = &mut self.round {
             let had_body = round.player(player).is_some();
             round.left(player);
             if had_body {
-                self.player_gone(player);
+                self.player_gone();
                 self.check_game_over();
             }
         }
@@ -408,8 +436,10 @@ impl Host {
         }
         // The other packets of a round that ended while they were on their way.
         if self.round.is_none() && needs_round(&packet) {
-            if self.stage == Stage::InRound {
-                self.complain(from, name, "needs a round");
+            match self.stage {
+                Stage::InRound => self.complain(from, name, "needs a round"),
+                Stage::Loading => self.keep_for_the_round(from, packet),
+                Stage::WinScreen(_) => {}
             }
             return;
         }
@@ -482,11 +512,17 @@ impl Host {
             ClientPacket::ReceivedDrop {
                 item_definition,
                 attributes,
-            } => self.tell_all(&HostPacket::PlayerReceivedDrop {
-                player: from,
-                item_definition,
-                attributes,
-            }),
+            } => {
+                let names: BTreeSet<&str> = attributes.iter().map(|(key, _)| &**key).collect();
+                if names.len() < attributes.len() {
+                    return self.complain(from, name, "names something twice");
+                }
+                self.tell_all(&HostPacket::PlayerReceivedDrop {
+                    player: from,
+                    item_definition,
+                    attributes,
+                });
+            }
             ClientPacket::PlayerDied { killer, direction } => {
                 if self.can_interact(from, name) {
                     self.kill(from, killer, direction);
@@ -510,10 +546,31 @@ impl Host {
         }
     }
 
-    /// A player's game has built the world of the round.
+    /// After the time limit everybody gets in at once, and this host's own game may be the
+    /// last. An original player asks for the time and the pieces of a map only once, so
+    /// these questions wait until there is an answer.
+    fn keep_for_the_round(&mut self, from: PlayerId, packet: ClientPacket) {
+        let waits = matches!(
+            packet,
+            ClientPacket::RequestAllPlayers
+                | ClientPacket::RequestToSpawn { .. }
+                | ClientPacket::RequestFreezeTime
+                | ClientPacket::GameModeLoaded
+        );
+        // Otherwise it still belongs to the round before.
+        let has_this_map = self.members.get(from).is_some_and(|member| member.loading);
+        let mut kept = self.early.iter();
+        let is_new = !kept.any(|(who, old)| *who == from && old.id() == packet.id());
+        if waits && has_this_map && is_new {
+            self.early.push((from, packet));
+        }
+    }
+
+    /// A player's game has built the world of the round. Whoever got in through the time
+    /// limit has never said that the map is loaded.
     fn shows_the_map(&mut self, player: PlayerId) {
         if let Some(member) = self.members.get_mut(player) {
-            member.in_scene = true;
+            (member.in_scene, member.loaded) = (true, true);
         }
     }
 
@@ -639,8 +696,8 @@ impl Host {
         let Some(round) = &self.round else {
             return;
         };
-        let pings = round
-            .players()
+        let living = round.players().filter(|(_, player)| player.alive);
+        let pings = living
             .filter_map(|(id, _)| Some((id, self.members.get(id)?.ping)))
             .collect();
         self.tell_all(&HostPacket::PlayerPings { pings });
@@ -688,6 +745,9 @@ impl Host {
     }
 
     fn complain(&mut self, from: PlayerId, packet: &'static str, reason: &'static str) {
+        if self.complaints.len() == MOST_COMPLAINTS {
+            self.complaints.remove(0);
+        }
         self.complaints.push(Complaint {
             from,
             packet,

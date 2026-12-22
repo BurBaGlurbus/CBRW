@@ -152,7 +152,7 @@ impl Host {
         let early: Vec<(PlayerId, f64)> = self
             .present
             .iter()
-            .map(|&player| (player, self.head_start(player)))
+            .map(|&(player, _)| (player, self.head_start(player)))
             .collect();
         let Rules::Blocks(blocks) = &mut self.rules else {
             return;

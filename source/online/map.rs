@@ -1,10 +1,12 @@
 //! What the rules of an online game know about the map that is in the world.
 
-use super::level::{Bounce, Fence, OfStatue, Parts};
+use super::level::{Bounce, Fence, OfStatue, PartKind, Parts};
 use super::modes::platforms;
+use super::others::OtherPlayer;
 use crate::controller::{FpsController, Ladder, PlayerLayer, Water};
 use crate::net::convert::vector;
 use crate::net::host::{MapObject, SpawnArea, World};
+use crate::net::packet::PlayerId;
 use avian3d::collision::collider::contact_query::intersection_test;
 use avian3d::prelude::*;
 use bevy::ecs::system::SystemParam;
@@ -313,7 +315,7 @@ pub struct MapWorld<'w, 's> {
     parts: Res<'w, Parts>,
     spatial: SpatialQuery<'w, 's>,
     not_ground: Query<'w, 's, (), NotGround>,
-    players: Query<'w, 's, (), AnyPlayer>,
+    players: Query<'w, 's, Option<&'static OtherPlayer>, AnyPlayer>,
     statue: Query<'w, 's, (), With<OfStatue>>,
 }
 
@@ -485,10 +487,17 @@ impl World for MapWorld<'_, '_> {
     }
 
     fn objects(&self) -> Vec<(i32, MapObject)> {
+        let stone = |thing: &Thing| {
+            let mut parts = self.parts.iter();
+            parts.find_map(|(_, part)| match part.kind {
+                PartKind::Pane { id, index } if id == Some(thing.id) => index,
+                _ => None,
+            })
+        };
         let object = |thing: &Thing| match thing.kind {
             ThingKind::ReadyButton => MapObject::ReadyButton,
             ThingKind::SnowPile => MapObject::SnowPile(vector(thing.position)),
-            ThingKind::Stone => MapObject::Stone,
+            ThingKind::Stone => stone(thing).map_or(MapObject::Other, MapObject::Stone),
             ThingKind::Other => MapObject::Other,
         };
         self.facts
@@ -508,11 +517,11 @@ impl World for MapWorld<'_, '_> {
             .any(|(zone, pose)| zone.kind == ZoneKind::Safe && zone.shape.touches_player(&pose, at))
     }
 
-    fn statue_sees(&self, player: Vec3) -> bool {
+    fn statue_sees(&self, player: PlayerId, at: Vec3) -> bool {
         let Some(head) = self.facts.statue else {
             return true;
         };
-        let way = vector(player) - head;
+        let way = vector(at) - head;
         let Ok((direction, length)) = Dir3::new_and_length(way) else {
             return true;
         };
@@ -523,13 +532,18 @@ impl World for MapWorld<'_, '_> {
             thickness: STATUE_SIGHT,
             is_body: false,
         };
-        let in_the_way =
-            |entity| !self.not_ground.contains(entity) && !self.statue.contains(entity);
+        // The body that is no `OtherPlayer` is the one of this computer's own player.
+        let is_own = !self.players.iter().flatten().any(|other| other.0 == player);
+        let in_the_way = |entity| match self.players.get(entity) {
+            Ok(Some(other)) => other.0 != player,
+            Ok(None) => !is_own,
+            Err(_) => !self.not_ground.contains(entity) && !self.statue.contains(entity),
+        };
         self.first(sight, &in_the_way).is_none()
     }
 
-    fn tile(&self, player: Vec3) -> Option<i32> {
-        self.tiles_at(vector(player)).next()
+    fn tiles(&self, player: Vec3) -> Vec<i32> {
+        self.tiles_at(vector(player)).collect()
     }
 
     fn below(&self, position: Vec3) -> Vec3 {

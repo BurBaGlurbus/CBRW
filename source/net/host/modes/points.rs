@@ -7,7 +7,7 @@ use super::super::super::tables::ModeKind;
 use super::super::{Host, World};
 use super::Rules;
 use bevy::math::Vec3;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `GameModeKing.SendScoreUpdate` `0x13B7EB0`.
 const SCORES: f64 = 5.0;
@@ -28,6 +28,10 @@ impl Points {
 }
 
 pub(in super::super) struct Tiles {
+    /// Teams at the start. One whose players have all left can still be the one that loses.
+    teams: i32,
+    /// Who touches which tile.
+    touched: BTreeSet<(PlayerId, i32)>,
     /// Tiles that have changed their colour since the last packet.
     changed: BTreeMap<i32, i32>,
     send: Repeat,
@@ -36,6 +40,8 @@ pub(in super::super) struct Tiles {
 impl Tiles {
     pub fn new(now: f64) -> Self {
         Self {
+            teams: 0,
+            touched: BTreeSet::new(),
             changed: BTreeMap::new(),
             send: Repeat::after(now, TILES),
         }
@@ -111,14 +117,30 @@ impl Host {
             _ => 3,
         };
         let teams = living.into_iter().zip((0..count).cycle()).collect();
+        if let Rules::Tiles(tiles) = &mut self.rules {
+            tiles.teams = count;
+        }
         self.tell_all(&HostPacket::TileTeams { teams });
     }
 
-    /// Whoever steps on a tile paints it in the colour of the team.
+    /// Whoever steps on a tile paints it in the colour of the team. It counts when a body
+    /// enters the tile, so two teams on the same one do not take it from each other all the
+    /// time, and whoever stands on one at the start has to leave it first (`0x1446B80`).
     pub(super) fn run_tiles(&mut self, world: &dyn World) {
-        if self.phase() == ModeState::Playing {
-            for player in self.living() {
-                self.paint_tile(player, world);
+        let mut touched = BTreeSet::new();
+        for player in self.living() {
+            let at = self.position(player);
+            let tiles = at.map(|at| world.tiles(at)).unwrap_or_default();
+            touched.extend(tiles.into_iter().map(|tile| (player, tile)));
+        }
+        let playing = self.phase() == ModeState::Playing;
+        let Rules::Tiles(tiles) = &mut self.rules else {
+            return;
+        };
+        let before = std::mem::replace(&mut tiles.touched, touched.clone());
+        if playing {
+            for &(player, tile) in touched.difference(&before) {
+                self.paint_tile(player, tile);
             }
         }
         let now = self.now;
@@ -131,12 +153,10 @@ impl Host {
         }
     }
 
-    fn paint_tile(&mut self, player: PlayerId, world: &dyn World) {
-        let tile = self.position(player).and_then(|at| world.tile(at));
-        let (Some(tile), Some(round)) = (tile, &self.round) else {
+    fn paint_tile(&mut self, player: PlayerId, tile: i32) {
+        let Some(facts) = self.round.as_ref().map(|round| round.facts()) else {
             return;
         };
-        let facts = round.facts();
         let Some(&team) = facts.teams.get(&player) else {
             return;
         };
@@ -150,13 +170,15 @@ impl Host {
         self.follow(&HostPacket::TileUpdates { tiles });
     }
 
-    /// `GameModeTileDrive.OnRoundOver` `0x11F7B60`.
+    /// `GameModeTileDrive.OnRoundOver` `0x11F7B60`. The first of equal teams loses.
     pub(super) fn eliminate_smallest_team(&mut self) {
+        let Rules::Tiles(Tiles { teams: count, .. }) = self.rules else {
+            return;
+        };
         let Some(facts) = self.round.as_ref().map(|round| round.facts()) else {
             return;
         };
         let teams = facts.teams.clone();
-        let count = teams.values().max().map_or(0, |last| last + 1);
         let painted = |team: &i32| facts.tiles.values().filter(|owner| *owner == team).count();
         let Some(loser) = (0..count).min_by_key(painted) else {
             return;

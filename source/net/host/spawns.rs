@@ -56,7 +56,7 @@ impl Host {
             let ready = players.map(|(id, player)| (id, player.ready)).collect();
             self.send(player, &HostPacket::AllReadyPlayers { ready });
         }
-        for member in self.present.clone() {
+        for (member, _) in self.present.clone() {
             self.send(member, &packet);
         }
     }

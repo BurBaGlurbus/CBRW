@@ -122,15 +122,13 @@ impl Host {
         self.take_away(from, BOMB);
     }
 
+    /// Neither the fuse nor the next choice cares about the end of the round (`ModeUpdate`
+    /// `0x134B640`). When the bomber has left, only nobody dies.
     pub(super) fn run_bombs(&mut self) {
         let now = self.now;
-        let playing = self.phase() == ModeState::Playing;
         let Rules::BombTag(bombs) = &mut self.rules else {
             return;
         };
-        if !playing {
-            return;
-        }
         if bombs.explodes_at.is_some_and(|due| now >= due) {
             bombs.explodes_at = None;
             bombs.next_at = Some(now + f64::from(BombPlan::PAUSE));
@@ -147,21 +145,20 @@ impl Host {
         }
     }
 
-    /// `0x134C0E0` and `0x134BB10`.
-    pub(super) fn bomber_gone(&mut self, player: PlayerId) {
+    /// Any death counts, also while the last bomb still burns (`PlayerDied` `0x134C0E0`). The
+    /// fuse of a dead bomber goes on burning until there is a new one.
+    pub(super) fn shorten_bomb_tag(&mut self, dead: PlayerId) {
         let now = self.now;
-        if self.phase() != ModeState::Playing {
-            return;
-        }
         let Rules::BombTag(bombs) = &mut self.rules else {
             return;
         };
-        if bombs.explodes_at.is_some() && bombs.bomber == player {
-            bombs.explodes_at = None;
+        if bombs.bomber == NOBODY {
+            return;
+        }
+        if bombs.bomber == dead {
             bombs.next_at = Some(now + f64::from(BombPlan::PAUSE));
         }
-        let over = bombs.left == 0 && bombs.explodes_at.is_none();
-        if over && self.seconds_left() > LAST_SECONDS {
+        if bombs.left == 0 && self.seconds_left() > LAST_SECONDS {
             self.set_time_left(LAST_SECONDS);
         }
     }

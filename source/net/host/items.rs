@@ -92,8 +92,15 @@ impl Objects {
     pub fn stones(&self) -> usize {
         self.all
             .values()
-            .filter(|object| **object == Object::Map(MapObject::Stone))
+            .filter(|object| matches!(object, Object::Map(MapObject::Stone(_))))
             .count()
+    }
+
+    /// Stones that hold are no longer objects (`GlassBreak.MakeSolid` `0x1083EE0`).
+    pub fn harden(&mut self, stones: &[i32]) {
+        self.all.retain(|_, object| {
+            !matches!(object, Object::Map(MapObject::Stone(place)) if stones.contains(place))
+        });
     }
 }
 
@@ -165,23 +172,14 @@ impl Host {
         });
     }
 
-    /// `Client.DropInventory` `0xD35A20`.
+    /// `Client.DropInventory` `0xD35A20`. The original would drop money as well, but no map
+    /// has any.
     pub(super) fn drop_everything(&mut self, player: PlayerId) {
         let Some(member) = self.members.get_mut(player) else {
             return;
         };
-        let money = std::mem::take(&mut member.money);
         for held in member.inventory.take_everything() {
             self.drop_item(player, held);
-        }
-        if money > 0 {
-            let object = self.objects.new_number();
-            self.objects.put(object, Object::Map(MapObject::Other));
-            self.tell_all(&HostPacket::DropMoney {
-                player,
-                amount: money,
-                object,
-            });
         }
     }
 
@@ -201,6 +199,11 @@ impl Host {
                 self.objects.take(object);
                 self.put_into_inventory(player, held);
             }
+            // Lights Out is played in the same place, without the button. Original games
+            // fail on the answer outside of the waiting room.
+            Some(Object::Map(MapObject::ReadyButton)) if self.kind() != ModeKind::Waiting => {
+                return self.complain(player, NAME, "names a button of another mode");
+            }
             Some(Object::Map(MapObject::ReadyButton)) => self.toggle_ready(player),
             Some(Object::Map(MapObject::SnowPile(pile))) => {
                 let near = self
@@ -214,10 +217,12 @@ impl Host {
                     self.give(player, SNOWBALL);
                 }
             }
-            Some(Object::Map(MapObject::Stone)) => {
+            Some(Object::Map(MapObject::Stone(_))) => {
                 self.objects.take(object);
             }
-            Some(Object::Map(MapObject::Other)) => {}
+            Some(Object::Map(MapObject::Other)) => {
+                return self.complain(player, NAME, "names something that nobody can carry");
+            }
         }
         self.tell_all(&HostPacket::Interact { player, object });
     }
@@ -322,6 +327,10 @@ impl Host {
             if !self.may_use(attacker, NAME, number) {
                 return;
             }
+            // Original games fail on a hit with a thing that is no weapon.
+            if item(number).is_none_or(|item| item.reach() == 0.0) {
+                return self.complain(attacker, NAME, "names something harmless");
+            }
         } else if target != attacker || number < HURT_BY_WORLD {
             self.complain(attacker, NAME, "claims a hit without a weapon");
             return self.ban(attacker);
@@ -365,7 +374,9 @@ impl Host {
         }
         match self.dodgeball_hit(attacker, target) {
             // Whoever is out keeps their snowball.
-            Some(true) => self.announce_death(target, NO_KILLER, direction),
+            Some(true) => {
+                self.announce_death(target, NO_KILLER, direction.normalize_or_zero());
+            }
             Some(false) => {}
             None => self.tell_all(&HostPacket::DamagePlayer {
                 attacker,
@@ -426,8 +437,10 @@ mod tests {
 
     #[test]
     fn objects_get_numbers_that_nobody_has() {
-        let mut objects = Objects::new(vec![(4, MapObject::ReadyButton), (0, MapObject::Stone)]);
-        assert_eq!((objects.new_number(), objects.stones()), (5, 1));
+        let stones = [(0, MapObject::Stone(1)), (3, MapObject::Stone(0))];
+        let button = [(4, MapObject::ReadyButton)];
+        let mut objects = Objects::new([&button[..], &stones].concat());
+        assert_eq!((objects.new_number(), objects.stones()), (5, 2));
         objects.put(6, Object::Snowball { until: 5.0 });
         assert_eq!(objects.new_number(), 7);
         objects.remove_old(4.0);
@@ -435,5 +448,7 @@ mod tests {
         objects.remove_old(5.0);
         assert_eq!(objects.new_number(), 8, "old numbers do not come back");
         assert_eq!(objects.get(6), None);
+        objects.harden(&[1]);
+        assert_eq!((objects.get(0), objects.stones()), (None, 1));
     }
 }

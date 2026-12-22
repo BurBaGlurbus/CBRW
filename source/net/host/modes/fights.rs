@@ -9,8 +9,10 @@ use super::super::{Host, World};
 use super::{Rules, take_due};
 use bevy::math::Vec3;
 
-/// `GameModeLights` `0xD69020`: the lights go out this long after the start.
+/// `GameModeLights` `0xD69020`: the lights go out this long after the start, and once they
+/// flash between these times after the start.
 const DARKNESS: f64 = 10.0;
+const STROBE: [f32; 2] = [20.0, 40.0];
 const DARK_WEAPONS: [i32; 6] = [BAT, KNIFE, PIPE, KATANA, STICK, PISTOL];
 
 /// `GameModeDodgeball`: the winners' dead come back after this.
@@ -24,6 +26,10 @@ const HEALTH_PERIOD: f64 = 1.0;
 const ATTACKS: [f64; 5] = [5.0, 3.0167, 6.0, 7.0167, 7.2];
 const RAIN: usize = 2;
 const SPIKES: usize = 3;
+/// In rain and spikes something appears that shoots by itself (`0xDFECB0` and `0xDFEF20`):
+/// when it does, the pause before each shot and the number of shots.
+const BALLS: (f64, f64, u32) = (0.667, 0.5, 11);
+const THORNS: (f64, f64, u32) = (0.833, 0.8, 6);
 const DEATH_ANIMATION: i32 = 5;
 
 #[derive(Default)]
@@ -66,16 +72,20 @@ pub(in super::super) struct Crab {
     arrives_at: Option<f64>,
     attacks_at: Option<f64>,
     attack_ends_at: Option<f64>,
-    /// Balls (`0`) and spikes (`1`) of the current attack.
+    /// Balls (`0`) and spikes (`1`) that are still to come. The last ball comes after the end
+    /// of its attack.
     shots: Vec<(f64, i32)>,
+    /// When the thing appears that shoots them. The crab cannot take them back any more.
+    shooter_at: f64,
     dead: bool,
 }
 
 impl Host {
     pub(super) fn plan_darkness(&mut self) {
+        let strobe = self.between(STROBE[0], STROBE[1]);
         self.rules = Rules::LightsOut(LightsOut {
             dark_at: Some(self.now + DARKNESS),
-            strobe_at: None,
+            strobe_at: Some(self.now + f64::from(strobe)),
         });
     }
 
@@ -84,22 +94,19 @@ impl Host {
         if self.phase() != ModeState::Playing {
             return;
         }
-        let strobe = now + f64::from(self.between(20.0, 40.0));
         let Rules::LightsOut(lights) = &mut self.rules else {
             return;
         };
-        if lights.dark_at.is_some_and(|due| now >= due) {
-            *lights = LightsOut {
-                dark_at: None,
-                strobe_at: Some(strobe),
-            };
+        let is_due = |time: &mut Option<f64>| time.take_if(|due| now >= *due).is_some();
+        let (dark, strobe) = (is_due(&mut lights.dark_at), is_due(&mut lights.strobe_at));
+        if dark {
             self.tell_all(&HostPacket::ToggleLights { on: false });
             for player in self.living() {
                 let weapon = DARK_WEAPONS[self.random.usize(..DARK_WEAPONS.len())];
                 self.give(player, weapon);
             }
-        } else if lights.strobe_at.is_some_and(|due| now >= due) {
-            lights.strobe_at = None;
+        }
+        if strobe {
             self.tell_all(&HostPacket::StrobeLights);
         }
     }
@@ -126,7 +133,8 @@ impl Host {
         }
     }
 
-    /// Whether a snowball hits an opponent; `None` when snowballs only do damage.
+    /// Whether a snowball hits an opponent; `None` when snowballs only do damage. It also
+    /// counts when its thrower has been hit in the meantime (`0x126BA90`).
     pub(in super::super) fn dodgeball_hit(
         &self,
         attacker: PlayerId,
@@ -134,9 +142,8 @@ impl Host {
     ) -> Option<bool> {
         match &self.rules {
             Rules::DodgeBall(teams) if self.phase() == ModeState::Playing => {
-                let living = self.living();
-                let both_live = [attacker, target].iter().all(|id| living.contains(id));
-                Some(both_live && teams.side_of(attacker) != teams.side_of(target))
+                let lives = self.living().contains(&target);
+                Some(lives && teams.side_of(attacker) != teams.side_of(target))
             }
             _ => None,
         }
@@ -286,21 +293,21 @@ impl Host {
     fn crab_attack(&mut self) {
         let now = self.now;
         let attack = self.random.usize(..ATTACKS.len());
-        let shots = |kind: i32, first: f64, period: f64, count: u32| {
-            (0..count)
-                .map(|shot| (now + first + f64::from(shot) * period, kind))
-                .collect()
-        };
         let Rules::Crab(crab) = &mut self.rules else {
             return;
         };
         crab.attacks_at = None;
         crab.attack_ends_at = Some(now + ATTACKS[attack]);
-        crab.shots = match attack {
-            RAIN => shots(0, 0.667, 0.5, 11),
-            SPIKES => shots(1, 0.833, 0.8, 6),
-            _ => Vec::new(),
+        let shooter = match attack {
+            RAIN => Some((0, BALLS)),
+            SPIKES => Some((1, THORNS)),
+            _ => None,
         };
+        if let Some((kind, (appears, pause, count))) = shooter {
+            crab.shooter_at = now + appears;
+            let shot = |number| (crab.shooter_at + f64::from(number) * pause, kind);
+            crab.shots.extend((1..=count).map(shot));
+        }
         let animation = i32::try_from(attack).unwrap_or(0);
         self.tell_all(&HostPacket::CrabAnimation { animation });
     }
@@ -366,10 +373,13 @@ impl Host {
             crab.dead = true;
             crab.health_packets = None;
             (crab.attacks_at, crab.attack_ends_at) = (None, None);
-            crab.shots.clear();
+            let shooter_at = crab.shooter_at;
+            if self.now < shooter_at {
+                crab.shots.retain(|(due, _)| *due < shooter_at);
+            }
             let animation = DEATH_ANIMATION;
-            self.tell_all(&HostPacket::CrabAnimation { animation });
-            return self.tell_all(&HostPacket::CrabHealth { health: 0.0 });
+            self.tell_all(&HostPacket::CrabHealth { health: 0.0 });
+            return self.tell_all(&HostPacket::CrabAnimation { animation });
         }
         // The crab gets angrier with every quarter that it has lost.
         let anger = ((100.0 - crab.health) / 25.0) as i32;
@@ -383,7 +393,74 @@ impl Host {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::super::round::Round;
+    use super::super::super::super::tables::MODES;
+    use super::super::super::super::transport::MemoryLobby;
+    use super::super::super::HostSettings;
     use super::*;
+
+    /// A host in the middle of a Crab Fight whose crab begins this attack at second 0.
+    fn crab_fight(attack: usize, shots: Vec<(f64, i32)>) -> Host {
+        let link = MemoryLobby::new().join(1, "Host");
+        let mode = MODES
+            .iter()
+            .position(|mode| mode.kind == ModeKind::CrabFight);
+        let mode = i32::try_from(mode.expect("it is in the list")).expect("a small number");
+        for seed in 0..100 {
+            let mut host = Host::new(0.0, &link, &HostSettings::default()).with_seed(seed);
+            let mut round = Round::new(1, mode, 1, host.lobby_rules);
+            round.hear(HostPacket::GameModeState {
+                state: ModeState::Playing.into(),
+            });
+            (host.mode, host.round) = (mode, Some(round));
+            host.rules = Rules::Crab(Crab {
+                health: 1.0,
+                health_packets: Some(Repeat::after(0.0, HEALTH_PERIOD)),
+                shots: shots.clone(),
+                ..Crab::default()
+            });
+            host.crab_attack();
+            let animation = HostPacket::CrabAnimation {
+                animation: i32::try_from(attack).expect("a small number"),
+            };
+            if host.outbox.last().expect("it is announced").message == animation.encode() {
+                return host;
+            }
+        }
+        panic!("attack {attack} never comes");
+    }
+
+    fn shots(host: &Host) -> &[(f64, i32)] {
+        match &host.rules {
+            Rules::Crab(crab) => &crab.shots,
+            _ => panic!("there is no crab"),
+        }
+    }
+
+    #[test]
+    fn the_crab_shoots_a_pause_after_its_shooter_has_appeared() {
+        for (attack, count, first, last) in [(RAIN, 11, 1.167, 6.167), (SPIKES, 6, 1.633, 5.633)] {
+            let host = crab_fight(attack, Vec::new());
+            let times: Vec<f64> = shots(&host).iter().map(|(time, _)| *time).collect();
+            assert_eq!(times.len(), count);
+            assert!((times[0] - first).abs() < 1e-6, "{times:?}");
+            assert!((times[count - 1] - last).abs() < 1e-6, "{times:?}");
+        }
+        assert!(shots(&crab_fight(0, Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn a_dead_crab_leaves_what_already_shoots() {
+        let old_ball = (0.1, 0);
+        let mut host = crab_fight(RAIN, vec![old_ball]);
+        host.now = 0.5;
+        host.hurt_crab();
+        assert_eq!(shots(&host), [old_ball]);
+        let mut host = crab_fight(RAIN, vec![old_ball]);
+        host.now = 0.7;
+        host.hurt_crab();
+        assert_eq!(shots(&host).len(), 12);
+    }
 
     #[test]
     fn dodgeball_players_fill_both_sides() {

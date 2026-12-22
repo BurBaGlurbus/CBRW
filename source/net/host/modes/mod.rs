@@ -11,7 +11,6 @@ mod goals;
 mod points;
 mod roles;
 
-use super::super::facts::race_places;
 use super::super::items::{BAT, BOMB, STICK};
 use super::super::packet::{HostPacket, ModeState, PlayerId};
 use super::super::tables::ModeKind;
@@ -41,8 +40,6 @@ pub(super) enum Rules {
     LightsOut(LightsOut),
     Platforms(Platforms),
     Tiles(Tiles),
-    /// How many reach the goal.
-    Race(usize),
     Buttons(Buttons),
     /// Death From Above and Block Drop.
     Blocks(Blocks),
@@ -64,14 +61,15 @@ impl Rules {
             ModeKind::LightsOut => Self::LightsOut(LightsOut::default()),
             ModeKind::FallingPlatforms => Self::Platforms(Platforms::new(players)),
             ModeKind::TileDrive => Self::Tiles(Tiles::new(now)),
-            ModeKind::Race => Self::Race(race_places(players)),
             ModeKind::BustlingButtons => Self::Buttons(Buttons::default()),
             ModeKind::DeathFromAbove | ModeKind::BlockDrop => Self::Blocks(Blocks::default()),
             ModeKind::SnowBrawl => Self::SnowBrawl(0),
             ModeKind::DodgeBall => Self::DodgeBall(Teams::default()),
             ModeKind::CrabFight => Self::Crab(Crab::default()),
             ModeKind::Practice => Self::Practice(Vec::new()),
-            ModeKind::Waiting | ModeKind::SteppingStones | ModeKind::Tag => Self::Simple,
+            ModeKind::Waiting | ModeKind::SteppingStones | ModeKind::Tag | ModeKind::Race => {
+                Self::Simple
+            }
         }
     }
 }
@@ -104,12 +102,11 @@ impl Host {
             ModeKind::FallingPlatforms => self.plan_falling(),
             ModeKind::TileDrive => self.form_tile_teams(),
             ModeKind::HatKing => self.hand_out_hats(),
-            ModeKind::Race => self.limit_race(),
             ModeKind::BustlingButtons => self.open_buttons(),
             ModeKind::DeathFromAbove | ModeKind::BlockDrop => self.plan_blocks(),
             ModeKind::SnowBrawl => self.plan_brawl(),
             ModeKind::CrabFight => self.plan_crab(),
-            ModeKind::Waiting | ModeKind::Practice | ModeKind::DodgeBall => {}
+            ModeKind::Waiting | ModeKind::Practice | ModeKind::DodgeBall | ModeKind::Race => {}
         }
     }
 
@@ -171,7 +168,10 @@ impl Host {
             (_, Rules::HideAndSeek(hiders)) => {
                 !living.iter().any(marked) || !living.iter().any(|id| hiders.contains(id))
             }
-            (_, Rules::Race(places)) => safe >= *places,
+            (ModeKind::Race, _) => {
+                let round = self.round.as_ref();
+                round.is_some_and(|round| safe >= round.places())
+            }
             _ => false,
         }
     }
@@ -213,6 +213,7 @@ impl Host {
     pub(in super::super) fn player_died(&mut self, player: PlayerId, killer: PlayerId) {
         match self.kind() {
             ModeKind::HideAndSeek => self.reward_seeker(player, killer),
+            ModeKind::BombTag => self.shorten_bomb_tag(player),
             ModeKind::HatKing => self.pass_hat_on(player),
             ModeKind::Practice => {
                 let due = self.now + PRACTICE_RESPAWN;
@@ -222,14 +223,12 @@ impl Host {
             }
             _ => {}
         }
-        self.player_gone(player);
+        self.player_gone();
     }
 
     /// Somebody has died or left.
-    pub(in super::super) fn player_gone(&mut self, player: PlayerId) {
+    pub(in super::super) fn player_gone(&mut self) {
         match self.kind() {
-            ModeKind::BombTag => self.bomber_gone(player),
-            ModeKind::Race => self.limit_race(),
             ModeKind::DeathFromAbove | ModeKind::BlockDrop => self.check_blocks(),
             ModeKind::SnowBrawl => self.check_brawl(),
             ModeKind::DodgeBall => self.check_sides(),

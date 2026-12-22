@@ -5,12 +5,12 @@ use bevy::math::Vec3;
 use fastrand::Rng;
 use fps_controller::net::client::{Client, News, OwnBody};
 use fps_controller::net::facts::BUTTONS;
-use fps_controller::net::host::{Host, HostSettings, MapObject, SpawnArea, World};
+use fps_controller::net::host::{BanList, Host, HostSettings, MapObject, SpawnArea, World};
 use fps_controller::net::items::{HeldItem, Item, SNOWBALL, Slot};
 use fps_controller::net::lobby::key;
 use fps_controller::net::movement::OwnMovement;
 use fps_controller::net::packet::{
-    CHANNEL_TO_HOST, ClientPacket, Delivery, LeaveReason, ModeState, PlayerId,
+    CHANNEL_TO_HOST, ClientPacket, Delivery, HostPacket, LeaveReason, ModeState, PlayerId,
 };
 use fps_controller::net::round::{Effect, Round};
 use fps_controller::net::session::{Leaving, Stage};
@@ -23,6 +23,8 @@ const STEP: f32 = 0.02;
 const STANDING: f32 = 1.9;
 const READY_BUTTON: i32 = 4;
 const SNOW_PILE: i32 = 0;
+/// A thing that nobody can carry.
+const PIZZA: i32 = 1;
 /// Beyond this players are in the safe zone, on the hill or at the finish.
 const GOAL: f32 = 30.0;
 const ABYSS: Vec3 = Vec3::new(0.0, -50.0, 0.0);
@@ -49,8 +51,9 @@ impl World for Flat {
         let mut objects = vec![
             (READY_BUTTON, MapObject::ReadyButton),
             (SNOW_PILE, MapObject::SnowPile(Vec3::ZERO)),
+            (PIZZA, MapObject::Other),
         ];
-        objects.extend((100..110).map(|number| (number, MapObject::Stone)));
+        objects.extend((0..10).map(|place| (100 + place, MapObject::Stone(place))));
         objects
     }
 
@@ -62,9 +65,9 @@ impl World for Flat {
         player.x > GOAL
     }
 
-    fn tile(&self, player: Vec3) -> Option<i32> {
+    fn tiles(&self, player: Vec3) -> Vec<i32> {
         let place = |at: f32| (at / 5.0).floor() as i32 + 10;
-        Some(place(player.x) * 20 + place(player.z))
+        vec![place(player.x) * 20 + place(player.z)]
     }
 }
 
@@ -73,14 +76,19 @@ struct Seat {
     id: PlayerId,
     link: MemoryLink,
     client: Client,
-    /// Seconds that this computer needs for a map.
+    /// Seconds that this computer needs to load a map, and then to build its world.
     load_time: f64,
+    build_time: f64,
     loaded_at: Option<f64>,
     built_at: Option<f64>,
     body: Option<Vec3>,
     velocity: Vec3,
+    /// Degrees to the right and down.
+    view: (f32, f32),
     /// Everything that happened since the test last looked.
     news: Vec<News>,
+    /// What the host has said about the mode, and when.
+    heard: Vec<(f64, HostPacket)>,
 }
 
 impl Seat {
@@ -92,11 +100,14 @@ impl Seat {
             link,
             client,
             load_time: 1.0,
+            build_time: 0.5,
             loaded_at: None,
             built_at: None,
             body: None,
             velocity: Vec3::ZERO,
+            view: (0.0, 0.0),
             news: Vec::new(),
+            heard: Vec::new(),
         }
     }
 
@@ -106,10 +117,11 @@ impl Seat {
 
     fn own(&self) -> Option<OwnBody> {
         let position = self.body?;
+        let (yaw, pitch) = self.view;
         let movement = OwnMovement {
             position,
-            yaw: 0.0,
-            pitch: 0.0,
+            yaw,
+            pitch,
             velocity: self.velocity,
         };
         Some(OwnBody {
@@ -126,7 +138,8 @@ impl Seat {
                     self.loaded_at = Some(now + self.load_time);
                     self.built_at = None;
                 }
-                News::EnterMap => self.built_at = Some(now + 0.5),
+                News::EnterMap => self.built_at = Some(now + self.build_time),
+                News::Round(Effect::Mode(ref packet)) => self.heard.push((now, packet.clone())),
                 News::Round(Effect::Spawned { position }) => {
                     self.body = Some(position);
                     self.velocity = Vec3::ZERO;
@@ -166,6 +179,13 @@ impl Seat {
         {
             *body += step;
         }
+    }
+
+    /// What only a modified game would send.
+    fn force(&mut self, packet: &ClientPacket) {
+        let bytes = packet.encode();
+        self.link
+            .send(1, CHANNEL_TO_HOST, Delivery::Reliable, &bytes);
     }
 
     fn took_place(&self, wanted: impl Fn(&News) -> bool) -> bool {
@@ -600,15 +620,344 @@ fn a_big_gun_gets_its_user_banned() {
     assert!(!seat.client.session().send(&mut seat.link, &shot));
     game.run(0.2);
     game.assert_no_complaints();
-    // A modified game sends it anyway.
-    let seat = game.seat(3);
-    let bytes = shot.encode();
-    seat.link
-        .send(1, CHANNEL_TO_HOST, Delivery::Reliable, &bytes);
+    game.seat(3).force(&shot);
     game.run(0.2);
     let banned = News::Left(Leaving::Told(LeaveReason::Banned));
     assert!(game.seat(3).took_place(|news| *news == banned));
     assert_eq!(game.host.take_complaints().len(), 1);
+}
+
+#[test]
+fn a_ban_holds_in_the_next_lobby_as_well() {
+    let banned = BanList::default();
+    for lobby in 1..=2 {
+        let settings = HostSettings::default();
+        let mut game =
+            Game::with_host(|link| Host::new(0.0, link, &settings).with_bans(banned.clone()));
+        game.join(2);
+        game.join(3);
+        if lobby == 1 {
+            game.enter_lobby();
+            game.host.ban(3);
+            game.seats.retain(|seat| seat.id != 3);
+            game.lobby.leave(3);
+        }
+        game.run(15.0);
+        assert_eq!(game.seat(1).round().players().count(), 2, "lobby {lobby}");
+    }
+    assert!(banned.contains(3) && !banned.contains(2));
+}
+
+#[test]
+fn whoever_returns_at_once_is_let_in_again() {
+    let mut game = Game::new(3, &HostSettings::default());
+    game.enter_lobby();
+    // Both happens between two frames of the host.
+    game.seats.retain(|seat| seat.id != 3);
+    game.lobby.leave(3);
+    game.join(3);
+    game.run(4.0);
+    assert!(game.everybody_sees_everybody(WAITING_ROOM));
+    game.assert_no_complaints();
+}
+
+#[test]
+fn requests_that_no_game_can_handle_are_not_passed_on() {
+    let mut game = Game::with_mode(3, ModeKind::KingOfTheHill);
+    game.start();
+    game.play();
+    game.run(0.5);
+    for seat in &mut game.seats {
+        seat.news.clear();
+    }
+    let hit = |item: i32| ClientPacket::DamagePlayer {
+        target: 3,
+        damage: 1,
+        direction: Vec3::X,
+        item,
+        object: 0,
+    };
+    let twice = vec![("dye".to_owned(), "1".to_owned()); 2];
+    let nonsense = [
+        ClientPacket::TryInteract { object: PIZZA },
+        // The button of the waiting room, which Lights Out has as well.
+        ClientPacket::TryInteract {
+            object: READY_BUTTON,
+        },
+        // Milk, pizza and the grenade are no weapons.
+        hit(11),
+        hit(12),
+        hit(13),
+        ClientPacket::ReceivedDrop {
+            item_definition: 1,
+            attributes: twice,
+        },
+    ];
+    game.lobby.take_sent();
+    for packet in &nonsense {
+        game.seat(3).force(packet);
+    }
+    game.run(0.2);
+    assert_eq!(game.host.take_complaints().len(), nonsense.len());
+    let said = |seat: &Seat| {
+        seat.effects().any(|effect| {
+            matches!(
+                effect,
+                Effect::Interacted { .. } | Effect::Ready(_) | Effect::Hurt { .. }
+            )
+        })
+    };
+    assert!(!game.seats.iter().any(said));
+}
+
+/// Original games enter the round as soon as the host's time limit lets them in. Then they
+/// ask for the time and the pieces of the map, and never again.
+#[test]
+fn questions_from_a_round_that_the_host_does_not_see_yet_are_answered_later() {
+    let mut game = Game::with_mode(4, ModeKind::FallingPlatforms);
+    game.enter_lobby();
+    game.seat(4).load_time = 60.0;
+    game.seat(1).build_time = 3.0;
+    game.press_ready();
+    game.run_until(30.0, "the time limit is over", |game| {
+        game.seats[0].built_at.is_some()
+    });
+    for question in [
+        ClientPacket::RequestFreezeTime,
+        ClientPacket::GameModeLoaded,
+        ClientPacket::RequestToSpawn {
+            streamer_mode: false,
+        },
+        ClientPacket::RequestAllPlayers,
+    ] {
+        game.seat(2).force(&question);
+    }
+    let answers = |game: &Game| -> Vec<HostPacket> {
+        let sent = game.lobby.take_sent().into_iter();
+        let told = sent.filter(|message| (message.from, message.to) == (1, 2));
+        let packets = told.map(|message| HostPacket::decode(&message.bytes));
+        packets.filter_map(Result::ok).collect()
+    };
+    game.lobby.take_sent();
+    game.run(2.0);
+    let is_answer = |packet: &HostPacket| {
+        matches!(
+            packet,
+            HostPacket::GameModeTimer { .. }
+                | HostPacket::Pieces { .. }
+                | HostPacket::SpawnPlayer { player: 2, .. }
+        )
+    };
+    assert!(!answers(&game).iter().any(is_answer));
+    game.run_until(5.0, "the host sees the map", |game| {
+        game.seats[0].built_at.is_none()
+    });
+    game.run(0.1);
+    let answers: Vec<HostPacket> = answers(&game).into_iter().filter(is_answer).collect();
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    game.assert_no_complaints();
+}
+
+/// Red Light Green Light at the moment when the light has turned red.
+fn red_light(players: u64) -> Game {
+    let mut game = Game::with_mode(players, ModeKind::RedLightGreenLight);
+    game.start();
+    game.play();
+    game.run_until(10.0, "the light turns red", |game| {
+        game.seats[0].round().facts().red_light
+    });
+    game
+}
+
+#[test]
+fn the_statue_remembers_everybody_as_soon_as_it_has_turned() {
+    let mut game = red_light(6);
+    // The first turn takes a second. Then all of them move in the same moment.
+    game.run(1.1);
+    for id in 2..=5 {
+        game.seat(id).walk(Vec3::X * 2.0);
+    }
+    // Looking up as steeply as possible, a turn moves the view only a little.
+    let dizzy = game.seat(6);
+    dizzy.view = (0.0, -85.0);
+    game.run(2.0);
+    let living = |game: &Game| game.seats[0].round().alive();
+    assert_eq!(living(&game), 1, "only the host has stood still");
+    game.assert_agreement();
+}
+
+#[test]
+fn turning_while_looking_up_does_not_deceive_the_statue() {
+    let mut game = Game::with_mode(3, ModeKind::RedLightGreenLight);
+    game.start();
+    game.play();
+    for id in 2..=3 {
+        game.seat(id).view = (0.0, -85.0);
+    }
+    game.run_until(10.0, "the light turns red", |game| {
+        game.seats[0].round().facts().red_light
+    });
+    game.run(1.1);
+    game.seat(3).view = (60.0, -85.0);
+    game.run(1.0);
+    assert!(game.seat(2).round().is_alive());
+    assert!(!game.seat(3).round().is_alive());
+}
+
+#[test]
+fn a_red_light_lasts_from_four_to_six_seconds() {
+    let mut game = red_light(2);
+    for _ in 0..5 {
+        let begin = game.now;
+        game.run_until(10.0, "the light turns green", |game| {
+            !game.seats[0].round().facts().red_light
+        });
+        let seconds = game.now - begin;
+        assert!((3.9..6.1).contains(&seconds), "{seconds} seconds");
+        game.run_until(10.0, "the light turns red", |game| {
+            game.seats[0].round().facts().red_light
+        });
+    }
+}
+
+#[test]
+fn two_players_who_hit_each_other_are_both_out() {
+    let mut game = Game::with_mode(4, ModeKind::DodgeBall);
+    game.start();
+    game.play();
+    let side = |seat: &Seat| seat.body.expect("everybody is there").z > 0.0;
+    let first = game.seats[1].id;
+    let own_side = side(&game.seats[1]);
+    let other = game.seats[2..].iter().find(|seat| side(seat) != own_side);
+    let other = other.expect("two of four are on the other side").id;
+    let pair = [(first, other), (other, first)];
+    for (id, _) in pair {
+        game.seat(id).body = Some(Vec3::new(id as f32, STANDING, 0.0));
+    }
+    game.run(1.0);
+    for (id, _) in pair {
+        let seat = game.seat(id);
+        seat.client.interact(&mut seat.link, SNOW_PILE);
+    }
+    game.run(0.8);
+    for (id, _) in pair {
+        let seat = game.seat(id);
+        let thrown = seat.client.use_item(&mut seat.link, Vec3::X);
+        assert!(thrown.is_some(), "player {id} has a snowball");
+    }
+    game.run(0.2);
+    for (id, target) in pair {
+        let seat = game.seat(id);
+        let object = seat.effects().find_map(|effect| match effect {
+            Effect::ItemUsed { player, object, .. } if *player == id => Some(*object),
+            _ => None,
+        });
+        let ball = HeldItem {
+            item: SNOWBALL,
+            object: object.expect("the snowball flies"),
+            ammo: 1,
+        };
+        assert!(
+            seat.client
+                .hit(&mut seat.link, target, ball, Vec3::NEG_X, 0)
+        );
+    }
+    game.run(0.2);
+    for (id, _) in pair {
+        assert!(!game.seat(id).round().is_alive(), "player {id}");
+    }
+    assert_eq!(game.seat(1).round().phase(), ModeState::Playing);
+    game.assert_no_complaints();
+}
+
+#[test]
+fn a_death_shortens_the_round_while_the_last_bomb_burns() {
+    let mut game = Game::with_mode(5, ModeKind::BombTag);
+    game.start();
+    game.play();
+    // Two bombs of 35 seconds with 3 seconds between them.
+    game.run(40.0);
+    let round = game.seats[0].round();
+    assert_eq!(round.alive(), 4);
+    let bomber = round.facts().marked.clone();
+    assert_eq!(bomber.len(), 1);
+    let left = round.seconds_left().expect("the round has an end");
+    assert!((30.0..40.0).contains(&left), "{left} seconds left");
+    let bystander = (2..=5).find(|id| {
+        let is_alive = round.player(*id).is_some_and(|player| player.alive);
+        is_alive && !bomber.contains(id)
+    });
+    let bystander = bystander.expect("two others are left");
+    game.seat(bystander).body = Some(ABYSS);
+    game.run(1.0);
+    for seat in &game.seats {
+        assert_eq!(seat.round().alive(), 3);
+        let left = seat.round().seconds_left().expect("so it still has");
+        assert!((3.5..5.0).contains(&left), "{left} seconds left");
+    }
+}
+
+#[test]
+fn only_players_who_take_part_count_for_the_places_of_a_race() {
+    let mut game = Game::with_mode(5, ModeKind::Race);
+    game.start();
+    // Three of five would have to arrive, but two of four.
+    game.seats.retain(|seat| seat.id != 5);
+    game.lobby.leave(5);
+    game.play();
+    for id in 2..=3 {
+        assert_eq!(game.seat(1).round().phase(), ModeState::Playing);
+        game.seat(id).body = Some(Vec3::new(GOAL + 5.0, STANDING, 0.0));
+        game.run(1.5);
+    }
+    assert_eq!(game.seat(1).round().phase(), ModeState::Ended);
+    assert!(!game.seat(4).round().is_alive());
+}
+
+#[test]
+fn a_tile_belongs_to_whoever_entered_it_last() {
+    let mut game = Game::with_mode(3, ModeKind::TileDrive);
+    game.start();
+    // One tile for everybody.
+    let place = |id: PlayerId| Vec3::new(5.0 * id as f32 + 1.0, STANDING, 1.0);
+    for id in 1..=3 {
+        game.seat(id).body = Some(place(id));
+    }
+    game.play();
+    game.run(3.5);
+    let tiles = |game: &Game| game.seats[1].round().facts().tiles.clone();
+    assert!(tiles(&game).is_empty(), "nobody has entered anything yet");
+    for (id, goal) in [(2, 1), (1, 2), (3, 1)] {
+        game.seat(id).body = Some(place(goal));
+        game.run(3.5);
+        let team = game.seat(1).round().facts().teams[&id];
+        let owners: Vec<i32> = tiles(&game).into_values().collect();
+        assert!(owners.contains(&team), "{owners:?} without {team}");
+    }
+    let owned = tiles(&game);
+    assert_eq!(owned.len(), 2);
+    game.run(3.5);
+    assert_eq!(tiles(&game), owned, "standing there changes nothing");
+}
+
+#[test]
+fn the_lights_flash_once_between_twenty_and_forty_seconds() {
+    let mut game = Game::with_mode(3, ModeKind::LightsOut);
+    game.start();
+    game.play();
+    let begin = game.now;
+    game.run(45.0);
+    let when = |game: &mut Game, wanted: HostPacket| -> Vec<f64> {
+        let heard = &game.seat(2).heard;
+        let times = heard.iter().filter(|(_, packet)| *packet == wanted);
+        times.map(|(time, _)| time - begin).collect()
+    };
+    let dark = when(&mut game, HostPacket::ToggleLights { on: false });
+    assert_eq!(dark.len(), 1);
+    assert!((9.8..10.2).contains(&dark[0]), "dark after {dark:?}");
+    let flash = when(&mut game, HostPacket::StrobeLights);
+    assert_eq!(flash.len(), 1);
+    assert!((19.8..40.2).contains(&flash[0]), "flash after {flash:?}");
 }
 
 #[test]

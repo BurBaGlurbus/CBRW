@@ -21,7 +21,7 @@ pub mod view;
 use crate::controller::{FpsController, FpsLook, MovementEvents, Stance};
 use crate::net::client::{Client, News, OwnBody};
 use crate::net::convert::{look_to_packet, vector};
-use crate::net::host::{Host, HostSettings};
+use crate::net::host::{BanList, Host, HostSettings};
 use crate::net::movement::OwnMovement;
 use crate::net::packet::PlayerId;
 use crate::net::round::Round;
@@ -312,6 +312,12 @@ impl Online {
         }
     }
 
+    /// Nobody on this list can come into a lobby that this player has created.
+    pub fn with_bans(mut self, banned: BanList) -> Self {
+        self.host = self.host.map(|host| host.with_bans(banned));
+        self
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -419,6 +425,9 @@ fn exchange(
     if let Some(host) = &mut online.host {
         let own = own.map(|own| own.movement);
         host.update(now, link, &incoming, own, &mut world);
+        for complaint in host.take_complaints() {
+            debug!("{complaint:?}");
+        }
     }
     if online.scene == Scene::Started {
         let safe = safe_players(online.client.round(), &world);

@@ -1,11 +1,10 @@
 //! Red Light Green Light, Stepping Stones and Race: players have to reach a place in time.
 
 use super::super::super::clock::Repeat;
-use super::super::super::facts::race_places;
 use super::super::super::packet::{HostPacket, ModeState, PlayerId};
 use super::super::{Host, World};
 use super::{Rules, take_due};
-use bevy::math::Vec3;
+use bevy::math::{Quat, Vec3};
 use std::collections::BTreeMap;
 
 /// `GameModeRedLight`: seconds in which the statue turns, less with every green light.
@@ -26,11 +25,15 @@ pub(in super::super) struct RedLight {
     reaction: f32,
     /// Who hears about the next red light, and when.
     warnings: Vec<(f64, PlayerId)>,
-    /// While the statue looks: from when, until when.
-    look: Option<(f64, f64)>,
+    /// When the statue has turned round and remembers everybody it sees.
+    turned_at: Option<f64>,
+    /// It has done that and looks for whoever moves.
+    looks: bool,
+    /// When the light gets green again.
+    green_at: Option<f64>,
     scan: Repeat,
     /// Position and view of everybody the statue has seen since it turned.
-    seen: BTreeMap<PlayerId, (Vec3, Vec3)>,
+    seen: BTreeMap<PlayerId, (Vec3, Quat)>,
 }
 
 impl RedLight {
@@ -38,7 +41,9 @@ impl RedLight {
         Self {
             reaction: REACTION,
             warnings: Vec::new(),
-            look: None,
+            turned_at: None,
+            looks: false,
+            green_at: None,
             scan: Repeat::after(now, SCAN),
             seen: BTreeMap::new(),
         }
@@ -57,67 +62,87 @@ impl Host {
             .collect();
         if let Rules::RedLight(light) = &mut self.rules {
             light.warnings = warnings;
-            light.look = None;
         }
     }
 
     pub(super) fn run_red_light(&mut self, world: &dyn World) {
-        if self.phase() != ModeState::Playing {
-            return;
-        }
-        let now = self.now;
+        let (now, playing) = (self.now, self.phase() == ModeState::Playing);
         let Rules::RedLight(light) = &mut self.rules else {
             return;
         };
+        let scan = light.scan.is_due(now);
+        if !playing {
+            return;
+        }
         let packet = HostPacket::RedLight {
             red: true,
             seconds: light.reaction,
         };
-        let begins = now + f64::from(light.reaction);
+        let turned_at = now + f64::from(light.reaction);
         for player in take_due(&mut light.warnings, now) {
             if player == self.me {
                 self.follow(&packet);
-                self.watch_from(begins);
+                self.wait_for_green();
+                if let Rules::RedLight(light) = &mut self.rules {
+                    light.turned_at = Some(turned_at);
+                }
             }
             self.send(player, &packet);
         }
         let Rules::RedLight(light) = &mut self.rules else {
             return;
         };
-        match light.look {
-            Some((_, until)) if now >= until => {
-                light.reaction = (light.reaction - REACTION_LOSS).max(SHORTEST_REACTION);
-                self.turn_statue_away();
-                self.plan_red_light();
-            }
-            Some((from, _)) if now >= from && light.scan.is_due(now) => self.look_around(world),
-            _ => {}
+        if light.green_at.is_some_and(|due| now >= due) {
+            light.reaction = (light.reaction - REACTION_LOSS).max(SHORTEST_REACTION);
+            self.turn_statue_away();
+            self.plan_red_light();
+        } else if light.turned_at.is_some_and(|due| now >= due) {
+            (light.turned_at, light.looks) = (None, true);
+            self.remember_everybody(world);
+        } else if light.looks && scan {
+            self.look_around(world);
         }
     }
 
-    /// The statue looks for a few seconds, longer whenever it has seen somebody move.
-    fn watch_from(&mut self, from: f64) {
-        let until = from + f64::from(self.between(4.0, 6.0));
+    /// The light stays red for some seconds from now, longer whenever the statue has seen
+    /// somebody move (`0x118A750` and `0x1184EA0`).
+    fn wait_for_green(&mut self) {
+        let green_at = self.now + f64::from(self.between(4.0, 6.0));
         if let Rules::RedLight(light) = &mut self.rules {
-            light.look = Some((from, until));
+            light.green_at = Some(green_at);
         }
     }
 
-    /// `CheckMovement` `0x117FA50`. Each look remembers or catches at most one player who
-    /// moves, but everybody who turns.
+    /// Where a living player is and looks, if the statue sees them. The view is the last one
+    /// that has arrived, not the one that the body still turns to.
+    fn seen_by_statue(&self, player: PlayerId, world: &dyn World) -> Option<(Vec3, Quat)> {
+        let body = &self.round.as_ref()?.player(player)?.body;
+        world
+            .statue_sees(player, body.position)
+            .then(|| (body.position, body.sent_view()))
+    }
+
+    /// The first look, at everybody at once, in the safe zone or not (`0x11832F0`).
+    fn remember_everybody(&mut self, world: &dyn World) {
+        let living = self.living().into_iter();
+        let seen = living
+            .filter_map(|player| Some((player, self.seen_by_statue(player, world)?)))
+            .collect();
+        if let Rules::RedLight(light) = &mut self.rules {
+            light.seen = seen;
+        }
+    }
+
+    /// `CheckMovement` `0x117FA50`. Each look catches at most one player who moves, but
+    /// everybody who turns, and it ends with the first player who was hidden until now.
     fn look_around(&mut self, world: &dyn World) {
         for player in self.living() {
-            let body = self
-                .round
-                .as_ref()
-                .and_then(|round| round.player(player))
-                .map(|player| (player.body.position, player.body.view()));
-            let Some((at, view)) = body else {
-                continue;
-            };
-            if self.is_safe(player) || !world.statue_sees(at) {
+            if self.is_safe(player) {
                 continue;
             }
+            let Some((at, view)) = self.seen_by_statue(player, world) else {
+                continue;
+            };
             let Rules::RedLight(light) = &mut self.rules else {
                 return;
             };
@@ -127,7 +152,7 @@ impl Host {
             };
             let moved = at.distance(stood) > MOVEMENT;
             if moved || view.angle_between(looked) > TURN {
-                self.watch_from(self.now);
+                self.wait_for_green();
                 self.eliminate(player, Vec3::ZERO);
             }
             if moved {
@@ -138,7 +163,7 @@ impl Host {
 
     pub(super) fn turn_statue_away(&mut self) {
         if let Rules::RedLight(light) = &mut self.rules {
-            light.look = None;
+            (light.turned_at, light.looks, light.green_at) = (None, false, None);
             light.warnings.clear();
             light.seen.clear();
         }
@@ -151,24 +176,12 @@ impl Host {
     /// One stone of every pair holds (`GameModeGlass.OnFreezeOver` `0xCCDE00`).
     pub(super) fn show_stones(&mut self) {
         let stones = i32::try_from(self.objects.stones()).unwrap_or(0);
-        let pieces = (0..stones)
+        let pieces: Vec<i32> = (0..stones)
             .step_by(2)
             .map(|first| first + self.random.i32(0..2))
             .collect();
+        self.objects.harden(&pieces);
         self.tell_all(&HostPacket::GlassPieces { pieces });
-    }
-
-    /// Nobody waits for players who are gone (`0x18630F0` and `0x18633C0`).
-    pub(super) fn limit_race(&mut self) {
-        let living = self.living().len();
-        let playing = self.phase() == ModeState::Playing;
-        if let Rules::Race(places) = &mut self.rules {
-            *places = if playing {
-                (*places).min(living)
-            } else {
-                race_places(living)
-            };
-        }
     }
 
     pub(super) fn run_boulders(&mut self) {

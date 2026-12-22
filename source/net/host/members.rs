@@ -3,9 +3,28 @@
 use super::super::items::Inventory;
 use super::super::packet::PlayerId;
 use super::super::wire::Blob;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Places in the original's list; it is larger than any Steam lobby of the game.
 const PLACES: usize = 256;
+
+/// Players who cannot come back while the program runs (`LobbyManager.bannedPlayers`,
+/// which is static). Every lobby that the program opens gets a copy of the same list.
+#[derive(Debug, Clone, Default)]
+pub struct BanList(Arc<Mutex<BTreeSet<PlayerId>>>);
+
+impl BanList {
+    pub(super) fn add(&self, player: PlayerId) {
+        let mut players = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        players.insert(player);
+    }
+
+    pub fn contains(&self, player: PlayerId) -> bool {
+        let players = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        players.contains(&player)
+    }
+}
 
 /// `Client`: what the host remembers about a player over all maps.
 pub(super) struct Member {
@@ -24,7 +43,6 @@ pub(super) struct Member {
     /// The player's cosmetics as Steam signed them, unread.
     pub cosmetics: Option<Blob>,
     pub inventory: Inventory,
-    pub money: i32,
     pub may_punch_at: f64,
     pub may_chat_at: f64,
 }
@@ -41,7 +59,6 @@ impl Member {
             streamer_mode: false,
             cosmetics: None,
             inventory: Inventory::default(),
-            money: 0,
             may_punch_at: f64::NEG_INFINITY,
             may_chat_at: f64::NEG_INFINITY,
         }
