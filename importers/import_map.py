@@ -216,14 +216,17 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         return mat, active
 
     @cache
-    def export_texture(bank_key, path_id, is_normal=False, bump_scale=1.0):
+    def export_texture(bank_key, path_id, kind="albedo", strength=1.0):
         obj = loader._objs[bank_key].get(path_id)
         if obj is None or obj.type.name != "Texture2D":
             return None
         bank_tag = Path(bank_key).stem.replace(" ", "_")
-        if is_normal:
-            btag = int(round(max(0.0, min(4.0, bump_scale)) * 100))
+        if kind == "normal":
+            btag = int(round(max(0.0, min(4.0, strength)) * 100))
             tex_id = f"{bank_tag}_{path_id}_nm_{btag}"
+        elif kind == "occlusion":
+            stag = int(round(max(0.0, min(1.0, strength)) * 100))
+            tex_id = f"{bank_tag}_{path_id}_ao_{stag}"
         else:
             tex_id = f"{bank_tag}_{path_id}"
         tex_file = tex_root / f"{tex_id}.rgba"
@@ -242,22 +245,35 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 (max(1, int(pixels.width * scale)), max(1, int(pixels.height * scale))),
                 Image.Resampling.BILINEAR,
             )
-        if is_normal:
+        if kind == "normal":
             # All 36 Crab Game _BumpMap textures are Unity DXT5nm (R=255, G=ny, A=nx).
             # Unpack tangent-space XYZ and apply exact material _BumpScale.
             arr = np.asarray(pixels, dtype=np.float32)
             r_chan = arr[:, :, 0]
             if r_chan.mean() > 250.0 and r_chan.std() < 2.0:
-                nx = (arr[:, :, 3] * (2.0 / 255.0) - 1.0) * bump_scale
-                ny = (arr[:, :, 1] * (2.0 / 255.0) - 1.0) * bump_scale
+                nx = (arr[:, :, 3] * (2.0 / 255.0) - 1.0) * strength
+                ny = (arr[:, :, 1] * (2.0 / 255.0) - 1.0) * strength
             else:
-                nx = (arr[:, :, 0] * (2.0 / 255.0) - 1.0) * bump_scale
-                ny = (arr[:, :, 1] * (2.0 / 255.0) - 1.0) * bump_scale
+                nx = (arr[:, :, 0] * (2.0 / 255.0) - 1.0) * strength
+                ny = (arr[:, :, 1] * (2.0 / 255.0) - 1.0) * strength
             nz = np.sqrt(np.clip(1.0 - nx * nx - ny * ny, 0.0, 1.0))
             out = np.empty_like(arr, dtype=np.uint8)
             out[:, :, 0] = np.clip((nx * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
             out[:, :, 1] = np.clip((ny * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
             out[:, :, 2] = np.clip((nz * 0.5 + 0.5) * 255.0, 0.0, 255.0).astype(np.uint8)
+            out[:, :, 3] = 255
+            raw_bytes = out.tobytes()
+            w, h = out.shape[1], out.shape[0]
+        elif kind == "occlusion":
+            # Unity Standard _OcclusionMap blended by _OcclusionStrength (stored in R for Bevy glTF/PBR AO)
+            arr = np.asarray(pixels, dtype=np.float32)
+            ao = arr[:, :, 0] * (1.0 / 255.0)
+            s = max(0.0, min(1.0, strength))
+            blended = np.clip(((1.0 - s) + s * ao) * 255.0, 0.0, 255.0).astype(np.uint8)
+            out = np.empty_like(arr, dtype=np.uint8)
+            out[:, :, 0] = blended
+            out[:, :, 1] = blended
+            out[:, :, 2] = blended
             out[:, :, 3] = 255
             raw_bytes = out.tobytes()
             w, h = out.shape[1], out.shape[0]
@@ -291,6 +307,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
                 alpha_mode="opaque",
                 texture=None,
                 normal=None,
+                occlusion=None,
             ), [1.0, 1.0], [0.0, 0.0]
         tt = obj.read_typetree()
         keywords = set(tt.get("m_ShaderKeywords", "").split())
@@ -397,17 +414,21 @@ def import_level(source: Path, level_id: int, maps_root: Path):
 
         tex = None
         norm = None
+        occ = None
         bump_scale = float(floats.get("_BumpScale", 1.0))
+        occ_strength = float(floats.get("_OcclusionStrength", 1.0))
         specular = float(floats.get("_SpecularHighlights", 1.0)) > 0.5 and "_SPECULARHIGHLIGHTS_OFF" not in keywords
-        for slot, target in [("_MainTex", "tex"), ("_BumpMap", "norm")]:
+        for slot, target in [("_MainTex", "tex"), ("_BumpMap", "norm"), ("_OcclusionMap", "occ")]:
             ptr = tex_envs.get(slot, {}).get("m_Texture", {})
             if ptr.get("m_PathID"):
                 tkey, tobj = loader.get_obj(mkey, ptr["m_FileID"], ptr["m_PathID"])
                 if tobj is not None:
                     if target == "tex":
-                        tex = export_texture(tkey, tobj.path_id, False, 1.0)
+                        tex = export_texture(tkey, tobj.path_id, "albedo", 1.0)
+                    elif target == "norm":
+                        norm = export_texture(tkey, tobj.path_id, "normal", bump_scale)
                     else:
-                        norm = export_texture(tkey, tobj.path_id, True, bump_scale)
+                        occ = export_texture(tkey, tobj.path_id, "occlusion", occ_strength)
 
         return dict(
             name=obj.peek_name() or f"Mat_{path_id}",
@@ -426,6 +447,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
             alpha_mode=alpha_mode,
             texture=tex,
             normal=norm,
+            occlusion=occ,
         ), uv_scale, uv_offset
 
     @cache

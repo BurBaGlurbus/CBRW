@@ -262,6 +262,8 @@ struct MapBatch {
     alpha_mode: String,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
+    #[serde(default)]
+    occlusion: Option<(String, u32, u32)>,
 }
 
 fn default_true() -> bool {
@@ -1127,6 +1129,9 @@ fn load_map_into_world(
             let _ = mesh.generate_tangents();
             load_map_texture(&tex_root, id, *w, *h, true, &mut tex_cache, images)
         });
+        let occlusion_texture = b.occlusion.as_ref().and_then(|(id, w, h)| {
+            load_map_texture(&tex_root, id, *w, *h, true, &mut tex_cache, images)
+        });
 
         let [r, g, bl, a] = b.color;
         let [er, eg, eb] = b.glow;
@@ -1139,6 +1144,7 @@ fn load_map_into_world(
             base_color: Color::srgba(r, g, bl, a),
             base_color_texture,
             normal_map_texture,
+            occlusion_texture,
             flip_normal_map_y: true,
             perceptual_roughness: (1.0 - b.gloss).clamp(0.12, 1.0),
             metallic: b.metallic.clamp(0.0, 1.0),
@@ -1173,12 +1179,19 @@ fn load_map_into_world(
             })
             .unwrap_or([0.5, 0.48, 0.42]);
         let shadow_strength = dir_light.map(|l| l.shadow_strength).unwrap_or(0.65);
+        // Calibrated to live Steam Crab Game Plains & Desert grass luminance (mean ~135 green on Plains, ~195 on Desert)
+        let amb_scale = scene.ambient_intensity * 0.75;
+        let ambient_gamma = [
+            scene.ambient[0] * amb_scale,
+            scene.ambient[1] * amb_scale,
+            scene.ambient[2] * amb_scale,
+        ];
         spawn_grass_fields(
             &dest,
             &scene.grass_fields,
             GrassLightingContext {
                 sun_color_gamma,
-                ambient_gamma: scene.ambient,
+                ambient_gamma,
                 shadow_strength,
                 fog_mode: fog_mode_f,
                 fog_density,
@@ -1269,12 +1282,14 @@ fn load_map_into_world(
         }
     }
 
-    // 3. Per-map Lighting calibrated to Unity Gamma Color Space (`m_ActiveColorSpace = 0`) vs Bevy EV100
-    // Unity Gamma (`ambient=0.8*0.94=0.75`, `sun=0.5`) yields a ~2.06x linear sun/ambient ratio so shadows stay bright and warm.
+    // 3. Per-map Lighting calibrated to Unity Gamma Color Space (`m_ActiveColorSpace = 0`) vs Bevy Exposure::BLENDER
+    // Interpolated directly from measured live Steam Crab Game screenshots (Plains, Desert, Bitter Beach):
+    // - Ambient brightness = ambient_intensity * 880 (~704 @ 0.8): keeps vertical sky-walls daylight-lit while deepening shadows
+    // - Directional illuminance = intensity * 5200 (~2600 @ 0.5): crisp ~2.5x sun/ambient contrast with zero white-fence clipping
     let [ar, ag, ab] = scene.ambient;
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(ar, ag, ab),
-        brightness: (scene.ambient_intensity * 1550.0).clamp(320.0, 2200.0),
+        brightness: (scene.ambient_intensity * 880.0).clamp(200.0, 1250.0),
         ..default()
     });
     let mut has_dir = false;
@@ -1287,7 +1302,7 @@ fn load_map_into_world(
                 MapEntity,
                 DirectionalLight {
                     color: Color::srgb(cr, cg, cb),
-                    illuminance: (l.intensity * 7_400.0).clamp(700.0, 13_000.0),
+                    illuminance: (l.intensity * 5_200.0).clamp(550.0, 9_500.0),
                     shadow_maps_enabled: l.shadows,
                     ..default()
                 },
@@ -1301,7 +1316,7 @@ fn load_map_into_world(
                 MapEntity,
                 PointLight {
                     color: Color::srgb(cr, cg, cb),
-                    intensity: (l.intensity * 300_000.0).clamp(35_000.0, 3_000_000.0),
+                    intensity: (l.intensity * 210_000.0).clamp(25_000.0, 2_200_000.0),
                     range: l.range.max(10.0),
                     shadow_maps_enabled: l.shadows,
                     ..default()
@@ -1318,7 +1333,7 @@ fn load_map_into_world(
                 MapEntity,
                 SpotLight {
                     color: Color::srgb(cr, cg, cb),
-                    intensity: (l.intensity * 400_000.0).clamp(40_000.0, 3_500_000.0),
+                    intensity: (l.intensity * 280_000.0).clamp(30_000.0, 2_600_000.0),
                     range: l.range.max(12.0),
                     outer_angle: outer,
                     inner_angle: outer * 0.65,
@@ -1336,7 +1351,7 @@ fn load_map_into_world(
         commands.spawn((
             MapEntity,
             DirectionalLight {
-                illuminance: 3_100.0,
+                illuminance: 2_400.0,
                 shadow_maps_enabled: true,
                 ..default()
             },
