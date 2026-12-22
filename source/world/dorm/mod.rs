@@ -788,6 +788,7 @@ fn fly(
     player: Single<Entity, With<FpsController>>,
     sensors: Query<(), With<Sensor>>,
     mut balls: Query<(Entity, &mut Transform, &mut Snowball)>,
+    mut spawn_vfx: Option<MessageWriter<crate::effect::vfx::SpawnVfx>>,
 ) {
     let dt = time.delta_secs();
     let filter = SpatialQueryFilter::from_excluded_entities([*player]);
@@ -802,7 +803,13 @@ fn fly(
             &filter,
             &|e| !sensors.contains(e),
         );
-        if hit.is_some() || tr.translation.length() > 120. {
+        if let Some(hit_data) = hit {
+            if let Some(ref mut vfx) = spawn_vfx {
+                let hit_pos = tr.translation + ball.0.normalize_or_zero() * hit_data.distance;
+                vfx.write(crate::effect::vfx::SpawnVfx::at("SnowballHitFx", hit_pos));
+            }
+            commands.entity(id).despawn();
+        } else if tr.translation.length() > 120. {
             commands.entity(id).despawn();
         } else {
             tr.translation += delta;

@@ -30,8 +30,12 @@ use fps_controller::{
 pub enum AppMode {
     #[default]
     Menu,
+    Loading,
     Dorm,
     Map,
+    WinScreen,
+    ModelShowcase,
+    VfxShowcase,
     TestLevel,
 }
 
@@ -39,6 +43,14 @@ fn main() -> std::io::Result<()> {
     let mut app = App::new();
     let initial_mode = if test_level() {
         AppMode::TestLevel
+    } else if ui::win_screen::is_win_arg() {
+        AppMode::WinScreen
+    } else if ui::loading::is_loading_preview() {
+        AppMode::Loading
+    } else if world::models::is_models_preview() {
+        AppMode::ModelShowcase
+    } else if effect::vfx::is_vfx_preview() {
+        AppMode::VfxShowcase
     } else if map::has_cli_map_arg() {
         AppMode::Map
     } else if start_in_dorm() {
@@ -99,11 +111,16 @@ fn main() -> std::io::Result<()> {
     } else {
         ui::fade::install(&mut app);
         ui::hover::install(&mut app);
+        world::models::install(&mut app)?;
+        effect::vfx::install(&mut app)?;
         ui::menu::install(&mut app)?;
+        ui::loading::install(&mut app)?;
+        ui::win_screen::install(&mut app)?;
         world::dorm::install(&mut app)?;
         settings::ui::install(&mut app);
         map::install(&mut app)?;
-        app.add_systems(OnEnter(AppMode::Dorm), spawn_player);
+        app.add_systems(OnEnter(AppMode::Dorm), spawn_player)
+            .add_systems(Update, global_showcase_hotkeys);
     }
     if std::env::args_os().any(|s| s == "--fx-preview") {
         app.add_systems(Update, effect::preview);
@@ -119,6 +136,28 @@ fn test_level() -> bool {
 
 fn start_in_dorm() -> bool {
     std::env::args_os().any(|s| s == "--dorm" || s == "--dorm-preview")
+}
+
+/// Global quick-access hotkeys for inspecting the 4 new subsystems from Menu/Dorm/Map:
+/// - `F2`: 3D Models, 86 Cosmetics, 106 Weapons, CrabBoss & All 39 Animations Showcase
+/// - `F3`: All 38 Crab Game VFX Particle Systems Showcase
+/// - `F4` (or `V` in Dorm/Map): 1:1 Victory Screen (`level55`)
+fn global_showcase_hotkeys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mode: Res<State<AppMode>>,
+    mut fade: ResMut<ui::fade::FadeState>,
+) {
+    let cur = *mode.get();
+    if keys.just_pressed(KeyCode::F2) && cur != AppMode::ModelShowcase {
+        fade.start_transition(ui::fade::TransitionTarget::Mode(AppMode::ModelShowcase));
+    } else if keys.just_pressed(KeyCode::F3) && cur != AppMode::VfxShowcase {
+        fade.start_transition(ui::fade::TransitionTarget::Mode(AppMode::VfxShowcase));
+    } else if (keys.just_pressed(KeyCode::F4)
+        || (keys.just_pressed(KeyCode::KeyV) && matches!(cur, AppMode::Dorm | AppMode::Map)))
+        && cur != AppMode::WinScreen
+    {
+        fade.start_transition(ui::fade::TransitionTarget::Mode(AppMode::WinScreen));
+    }
 }
 
 fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {

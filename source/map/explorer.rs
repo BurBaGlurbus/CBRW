@@ -900,6 +900,7 @@ fn handle_picker_clicks(
     mut state: ResMut<MapPickerState>,
     mut pause: ResMut<PauseMenuState>,
     mut fade: ResMut<FadeState>,
+    mut loading_req: ResMut<crate::ui::loading::LoadingRequest>,
     actions: Query<&PickerAction>,
     parents: Query<&ChildOf>,
 ) {
@@ -935,7 +936,14 @@ fn handle_picker_clicks(
                 close_map_picker(&mut state);
                 pause.open = false;
                 pause.dirty = true;
-                fade.start_transition(TransitionTarget::Mode(AppMode::Dorm));
+                *loading_req = crate::ui::loading::LoadingRequest {
+                    map_name: "Waiting room".into(),
+                    mode_name: "Waiting Room".into(),
+                    destination: crate::ui::loading::LoadingDestination::Dorm,
+                    duration_secs: 1.25,
+                    preview_frozen_pct: None,
+                };
+                fade.start_transition(TransitionTarget::Mode(AppMode::Loading));
             }
             PickerAction::SelectMap(id) => {
                 let (name, category) = catalog
@@ -947,7 +955,14 @@ fn handle_picker_clicks(
                 close_map_picker(&mut state);
                 pause.open = false;
                 pause.dirty = true;
-                fade.start_transition(TransitionTarget::LoadMap { id, name, category });
+                *loading_req = crate::ui::loading::LoadingRequest {
+                    map_name: name.clone(),
+                    mode_name: String::new(),
+                    destination: crate::ui::loading::LoadingDestination::Map { id, name, category },
+                    duration_secs: 1.25,
+                    preview_frozen_pct: None,
+                };
+                fade.start_transition(TransitionTarget::Mode(AppMode::Loading));
             }
         }
     }

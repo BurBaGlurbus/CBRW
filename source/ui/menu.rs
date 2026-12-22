@@ -1797,11 +1797,12 @@ fn handle_button_clicks(
     (handles, mut cooldown): (Res<MenuAudioHandles>, ResMut<UiSfxCooldown>),
     fonts: Res<MenuFonts>,
     settings: Res<GameSettings>,
-    (mut settings_ui, mut picker, mut overlay, mut fade): (
+    (mut settings_ui, mut picker, mut overlay, mut fade, mut loading_req): (
         ResMut<SettingsUiState>,
         ResMut<MapPickerState>,
         ResMut<ActiveOverlay>,
         ResMut<FadeState>,
+        ResMut<crate::ui::loading::LoadingRequest>,
     ),
     mut images: ResMut<Assets<Image>>,
     mut exit: MessageWriter<AppExit>,
@@ -1840,7 +1841,14 @@ fn handle_button_clicks(
         play_btn_sfx(&mut commands, &handles, settings.master_volume());
         match action {
             MenuAction::StartGame => {
-                fade.start_transition(TransitionTarget::Mode(AppMode::Dorm));
+                *loading_req = crate::ui::loading::LoadingRequest {
+                    map_name: "Waiting room".into(),
+                    mode_name: "Waiting Room".into(),
+                    destination: crate::ui::loading::LoadingDestination::Dorm,
+                    duration_secs: 1.25,
+                    preview_frozen_pct: None,
+                };
+                fade.start_transition(TransitionTarget::Mode(AppMode::Loading));
             }
             MenuAction::FindGame => {
                 cooldown.suppress_briefly(time.elapsed_secs_f64());

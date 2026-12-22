@@ -142,6 +142,10 @@ fn is_preview_run() -> bool {
             || s == "--settings-preview"
             || s == "--fx-preview"
             || s == "--map-preview"
+            || s == "--win-preview"
+            || s == "--loading-preview"
+            || s == "--models-preview"
+            || s == "--vfx-preview"
     })
 }
 
