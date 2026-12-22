@@ -526,6 +526,7 @@ SCRIPTS = {
     868: "Ladder",
     884: "ItemMelee",
     966: "CameraMove",
+    1012: "DestroyObject",
     1025: "PiecesManager",
     1038: "ItemThrowable",
     1067: "BlockDropBlockManager",

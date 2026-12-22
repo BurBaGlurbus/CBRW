@@ -1,8 +1,10 @@
 """Convert the figures of online play into local data under target/models: the other players
-and their motions, the crab of Crab Fight, and the items that players hold, throw and find."""
+and their motions, the crab of Crab Fight, the items that players hold, throw and find, and
+all effects."""
 import json
 import struct
 import sys
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -10,8 +12,9 @@ import numpy as np
 from import_online import ITEM_DATA, ITEMS
 from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, read_avatar
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
+from unity_particles import mirrored, read_effect
 
-FORMAT = 3
+FORMAT = 4
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -72,8 +75,62 @@ CRAB_CLIPS = [
 # The motion of the item in the own hand during a swing. It moves one object.
 SWING = (92, "Melee0")
 
-# Prefabs of `resources.assets` that are no items.
-THROWN_SNOWBALL = 284
+# Things that fly, lie or grow in the world: file, object, and whether its size belongs to it.
+# The rules of Crab Fight say how wide the marks and the shock waves are.
+THINGS = {
+    "snowball": (ITEMS, 284, True),
+    "fire_ball": (CRAB_ASSETS, 45, True),
+    "mark": (CRAB_ASSETS, 55, False),
+    "ring": (CRAB_ASSETS, 50, False),
+}
+
+# Effects, by the names of `Fx` in `source/lobby/figures/models.rs`.
+EFFECTS = {
+    "snowball": (ITEMS, 284),
+    "snowball_burst": (ITEMS, 234),
+    "muzzle": (ITEMS, 259),
+    "bullet": (ITEMS, 268),
+    "paint_bullet": (ITEMS, 269),
+    "player_hit": (ITEMS, 236),
+    "melee_hit": (ITEMS, 260),
+    "bullet_hit": (ITEMS, 261),
+    "fuse": (ITEMS, 283),
+    "tag": (COMMON, 686),
+    "player_explosion": (GAME, 315),
+    "glass_breaks": ("sharedassets5.assets", 12),
+    "ice_breaks": ("sharedassets6.assets", 26),
+    "rock_breaks": ("sharedassets15.assets", 6),
+    "sand_platform_cracks": ("sharedassets10.assets", 6),
+    "sand_platform_breaks": ("sharedassets10.assets", 7),
+    "rock_platform_cracks": ("sharedassets27.assets", 7),
+    "rock_platform_breaks": ("sharedassets27.assets", 6),
+    "ice_platform_cracks": ("sharedassets52.assets", 4),
+    "ice_platform_breaks": ("sharedassets52.assets", 2),
+    "block_lands": ("sharedassets19.assets", 24),
+    "slab_lands": ("level38", 656),
+    "king_zone": ("level50", 100),
+    "crab_lands": (CRAB_ASSETS, 47),
+    "spikes_start": (CRAB_ASSETS, 40),
+    "spikes": (CRAB_ASSETS, 43),
+    "fire_ball": (CRAB_ASSETS, 45),
+    "ball_bursts": (CRAB_ASSETS, 37),
+    "ring": (CRAB_ASSETS, 50),
+}
+
+# Materials of the marks that weapons leave on walls.
+DECALS = {"bullet": 21, "paint": 23, "cut": 24}
+
+# The prefab "ExplodedPlayer", whose children are body parts.
+EXPLODED_PLAYER = 345
+
+# Shaders that light does not reach, how they cover what is behind them, and whether they know
+# the colour of the material. A `veil` lets through what the square of its opacity leaves.
+UNLIT = {
+    "TextMeshPro/Sprite": ("blend", True),
+    "Sprites/Default": ("blend", True),
+    "Legacy Shaders/Particles/Alpha Blended Premultiply": ("veil", False),
+    "Mobile/Particles/Additive": ("add", False),
+}
 
 # The clothes of the teams of a mode: a map of it, the script and the bytes before its lists.
 CLOTHES = {
@@ -95,10 +152,26 @@ class Store:
 
     def material(self, scene, pointer):
         """The number of a material, and how often its texture repeats."""
-        material, scale = self.assets.material(scene.key, pointer["m_FileID"], pointer["m_PathID"])
+        place = scene.key, pointer["m_FileID"], pointer["m_PathID"]
+        material, scale = self.assets.material(*place)
+        if unlit := UNLIT.get(self.shader(*place)):
+            mode, has_color = unlit
+            material = material | dict(unlit=True, alpha_mode=mode)
+            if not has_color:
+                material["color"] = [1.0] * 4
         if material not in self.materials:
             self.materials.append(material)
         return self.materials.index(material), scale
+
+    @cache
+    def shader(self, bank, file_id, path_id):
+        """The name of the shader of a material."""
+        bank, material = self.assets.loader.get_obj(bank, file_id, path_id)
+        if material is None:
+            return None
+        shader = material.read_typetree()["m_Shader"]
+        _, shader = self.assets.loader.get_obj(bank, shader["m_FileID"], shader["m_PathID"])
+        return shader and shader.read_typetree()["m_ParsedForm"]["m_Name"]
 
     def parts(self, scene, renderer, geometry, matrix, binding=None):
         """One mesh for every material of a renderer. The world is mirrored in z."""
@@ -134,6 +207,11 @@ class Store:
             into += table.tobytes()
             self.corners += corners.astype("<u4").tobytes()
         return parts
+
+    @cache
+    def scene(self, name):
+        loader = self.assets.loader
+        return Scene(loader, loader.load_file(loader.source / name))
 
     def values(self, table):
         """The first float of a table among the clips."""
@@ -215,8 +293,7 @@ def shown_parts(store, scene, gpid, matrix):
 
 
 def read_player(store):
-    loader = store.assets.loader
-    scene = Scene(loader, loader.load_file(loader.source / GAME))
+    scene = store.scene(GAME)
     extra = [
         gpid for gpid in scene.family(PLAYER_MODEL) if scene.tree(gpid)["m_Name"] in PLAYER_NODES
     ]
@@ -224,7 +301,7 @@ def read_player(store):
     nodes, numbers, paths = read_nodes(scene, PLAYER_MODEL, bones_of(scene, skins) + extra)
     checksums = {path_number(paths[gpid]): number for gpid, number in numbers.items()}
 
-    common = Scene(loader, loader.load_file(loader.source / COMMON))
+    common = store.scene(COMMON)
     clips = []
     for bank, path_id, name in PLAYER_CLIPS:
         clip = Clip((common if bank == COMMON else scene).tree(path_id))
@@ -256,7 +333,7 @@ def read_clothes(store, player):
     usual = {skin["name"]: skin["parts"][0]["material"] for skin in player["skins"]}
     loader, clothes = store.assets.loader, {}
     for mode, (level, script) in CLOTHES.items():
-        scene = Scene(loader, loader.load_file(loader.source / level))
+        scene = store.scene(level)
         [(_, _, fields)] = Scripts(scene).of(script)
         fields.pointers()  # tiles or spawn zones
         if script == "TileManager":
@@ -294,8 +371,7 @@ def read_node_clip(store, scene, path_id, name, nodes):
 
 
 def read_crab(store):
-    loader = store.assets.loader
-    scene = Scene(loader, loader.load_file(loader.source / CRAB_LEVEL))
+    scene = store.scene(CRAB_LEVEL)
     named = lambda root, name: next(
         gpid for gpid in scene.family(root) if scene.tree(gpid)["m_Name"] == name
     )
@@ -312,7 +388,7 @@ def read_crab(store):
         path_number(path): numbers[gpid] for gpid, path in below.items() if gpid in numbers
     }
 
-    assets = Scene(loader, loader.load_file(loader.source / CRAB_ASSETS))
+    assets = store.scene(CRAB_ASSETS)
     return dict(
         nodes=nodes,
         skins=[read_skin(store, scene, skin, "crab", numbers)],
@@ -323,10 +399,12 @@ def read_crab(store):
     )
 
 
-def read_prefab(store, scene, root):
+def read_prefab(store, scene, root, has_size=True):
     """A thing of one or more meshes, in the axes of its root but with the root's size."""
-    size = np.diag([*xyz(scene.tree(scene.place_of(root))["m_LocalScale"]), 1.0])
-    from_world = size @ np.linalg.inv(scene.world(root)[0])
+    from_world = np.linalg.inv(scene.world(root)[0])
+    if has_size:
+        size = xyz(scene.tree(scene.place_of(root))["m_LocalScale"])
+        from_world = np.diag([*size, 1.0]) @ from_world
     parts = []
     for gpid in scene.family(root):
         if scene.world(gpid)[1]:
@@ -342,8 +420,7 @@ def place_in(scene, from_world, transform):
 
 def read_items(store):
     """The prefabs of all items and how they lie in the hands (`ItemData`, `ItemPrefab`)."""
-    loader = store.assets.loader
-    scene = Scene(loader, loader.load_file(loader.source / ITEMS))
+    scene = store.scene(ITEMS)
     items = []
     for path_id in ITEM_DATA:
         fields = Fields(scene.objs[path_id].get_raw_data())
@@ -391,6 +468,47 @@ def read_grips(scene, prefab, from_world):
     return [None, None], None
 
 
+def read_effects(store):
+    effects = {}
+    for name, (bank, root) in EFFECTS.items():
+        scene = store.scene(bank)
+        # The size of a shock wave grows.
+        effect = read_effect(store, scene, root, has_size=name != "ring")
+        assert effect["systems"] or effect["trails"], name
+        effect["seconds"] = next(
+            (fields.float() for _, owner, fields in Scripts(scene).of("DestroyObject") if owner == root),
+            None,
+        )
+        effects[name] = effect
+    return effects
+
+
+def read_pieces(store):
+    """The body parts of a player who explodes: where they are, and the boxes that collide."""
+    scene = store.scene(GAME)
+    whole = np.linalg.inv(scene.world(EXPLODED_PLAYER)[0])
+    size = xyz(scene.tree(scene.place_of(EXPLODED_PLAYER))["m_LocalScale"])[0]
+    pieces = []
+    for gpid in scene.family(EXPLODED_PLAYER):
+        boxes = [scene.tree(pid) for kind, pid in scene.parts_of(gpid) if kind == "BoxCollider"]
+        if not boxes:
+            continue
+        # Arms and legs of one side are mirrored.
+        stretch = xyz(scene.tree(scene.place_of(gpid))["m_LocalScale"]) * size
+        x, y, z = (whole @ scene.world(gpid)[0])[:3, 3] * size
+        middle = xyz(boxes[0]["m_Center"]) * stretch * [1, 1, -1]
+        pieces.append(
+            dict(
+                parts=shown_parts(store, scene, gpid, np.diag([*stretch, 1.0])),
+                place=[x, y, -z],
+                turn=mirrored(scene.rotation(EXPLODED_PLAYER).T @ scene.rotation(gpid)),
+                middle=middle.tolist(),
+                size=np.abs(xyz(boxes[0]["m_Size"]) * stretch).tolist(),
+            )
+        )
+    return pieces
+
+
 def main(source: Path, dest: Path):
     textures = dest / "textures"
     textures.mkdir(exist_ok=True, parents=True)
@@ -401,10 +519,18 @@ def main(source: Path, dest: Path):
     scene["figures"] = dict(player=player, crab=read_crab(store))
     scene["clothes"] = read_clothes(store, player)
     scene["items"] = read_items(store)
-    things = Scene(loader, loader.load_file(source / ITEMS))
-    scene["snowball"] = read_prefab(store, things, THROWN_SNOWBALL)[0]
-    game = Scene(loader, loader.load_file(source / GAME))
-    scene["swing"] = read_node_clip(store, game, *SWING, {path_number(""): 0})
+    scene["things"] = {
+        name: read_prefab(store, store.scene(bank), root, has_size)[0]
+        for name, (bank, root, has_size) in THINGS.items()
+    }
+    scene["effects"] = read_effects(store)
+    scene["pieces"] = read_pieces(store)
+    items = store.scene(ITEMS)
+    scene["decals"] = {
+        name: store.material(items, dict(m_FileID=0, m_PathID=path_id))[0]
+        for name, path_id in DECALS.items()
+    }
+    scene["swing"] = read_node_clip(store, store.scene(GAME), *SWING, {path_number(""): 0})
     scene["materials"] = store.materials
     for name in ("vertices", "skinned", "corners", "clips"):
         (dest / f"{name}.bin").write_bytes(getattr(store, name))
@@ -416,6 +542,7 @@ def main(source: Path, dest: Path):
         len(scene["figures"]), "figures,",
         sum(len(f["human_clips"]) + len(f["node_clips"]) for f in scene["figures"].values()), "motions,",
         len(scene["items"]), "items,",
+        len(scene["effects"]), "effects,",
         len(store.materials), "materials",
     )
 
