@@ -10,6 +10,7 @@ mod clock;
 pub mod convert;
 pub mod facts;
 pub mod hands;
+pub mod host;
 pub mod items;
 pub mod lobby;
 pub mod movement;
