@@ -10,9 +10,9 @@
 //! Positions, directions and angles keep Unity's values here; `net::convert` turns them
 //! into Bevy's axes at the edge of the game world.
 //!
-//! [`ClientPacket`] only has what an unmodified game sends. Numbers 1, 3, 5, 7, 12, 15, 17,
-//! 18, 23 and 26 exist in the game's code but either nothing sends them or the host ignores
-//! them, and hosts that check for modified clients flag them, so there is no way to build one.
+//! [`ClientPacket`] only has what an unmodified game sends. Numbers 1, 3, 7, 12, 15, 17, 18
+//! and 23 exist in the game's code, but nothing sends them and hosts that check for modified
+//! clients flag them, so there is no way to build one.
 
 use super::wire::{Blob, DecodeError, Field, Reader, Writer};
 use bevy::math::{Quat, Vec3};
@@ -115,6 +115,8 @@ packets! {
         2 Reliable ChatMessage { text: String },
         /// The host returns the text unchanged; the game puts the local time in it.
         4 Unreliable Ping { stamp: String },
+        /// This player's round trip time, which the host shows to everybody.
+        5 Reliable ClientPing { milliseconds: i32 },
         /// Asks for the current map, repeated while the player still sees the main menu.
         6 Reliable RequestLoadMap,
         8 Reliable StartedLoading,
@@ -138,6 +140,7 @@ packets! {
         },
         /// The player's own death.
         25 Reliable PlayerDied { killer: PlayerId, direction: Vec3 },
+        26 Reliable PlayerReload { seconds: f32 },
         27 Reliable PunchPlayer { target: PlayerId, direction: Vec3 },
         28 Reliable RequestFreezeTime,
         29 Reliable VoiceEnabled { enabled: bool },

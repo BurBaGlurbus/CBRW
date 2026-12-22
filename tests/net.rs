@@ -176,7 +176,7 @@ fn packet_numbers_are_unique_and_complete() {
         .map(|(id, _)| *id)
         .collect();
     to_host.sort_unstable();
-    let never_sent = [1, 3, 5, 7, 12, 15, 17, 18, 23, 26];
+    let never_sent = [1, 3, 7, 12, 15, 17, 18, 23];
     let expected: Vec<i32> = (0..=36).filter(|id| !never_sent.contains(id)).collect();
     assert_eq!(to_host, expected);
 }
