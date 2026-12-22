@@ -10,6 +10,8 @@ use super::movement::{Movement, MovementSender, OwnMovement, Whereabouts};
 use super::packet::{ClientPacket, HostPacket, LoadingState, PlayerId};
 use super::round::{Effect, LobbyRules, Round};
 use super::session::{Event, Leaving, Session, Stage};
+use super::tables::ModeKind;
+use super::text::replace_word;
 use super::transport::{Incoming, Link};
 use bevy::math::Vec3;
 
@@ -21,6 +23,8 @@ const CHAT_PERIOD: f64 = 0.6;
 /// `Chatbox..ctor` `0xEFE490`: `maxMsgLength` and `maxConsecutiveChars`.
 pub const LONGEST_MESSAGE: usize = 80;
 const LONGEST_REPETITION: usize = 4;
+/// What the original writes in place of the words on its list.
+const REPLACEMENT: &str = "muck";
 /// `item` in [`ClientPacket::DamagePlayer`] for falls and deadly places.
 const HURT_BY_WORLD: i32 = -2;
 /// The same for things in the map that hit players: hammers, boulders and the crab.
@@ -73,6 +77,8 @@ pub struct Client {
     thrown_at: Option<f64>,
     next_punch: f64,
     next_message: f64,
+    /// Words that this player's lines must not contain, in small letters.
+    unwanted: Vec<String>,
     now: f64,
 }
 
@@ -90,6 +96,7 @@ impl Client {
             thrown_at: None,
             next_punch: now,
             next_message: now,
+            unwanted: Vec::new(),
             now,
         }
     }
@@ -184,11 +191,18 @@ impl Client {
 
     /// Whether this player can do something in the round now.
     pub fn can_act(&self) -> bool {
-        self.session.stage() == Stage::InRound
+        self.session.world_runs()
             && self
                 .round
                 .as_ref()
                 .is_some_and(|round| round.is_alive() && !round.frozen())
+    }
+
+    /// The round, as long as it counts what happens in it: not any more once the host has
+    /// announced the next map, although the world is still there for a moment.
+    fn counting(&mut self) -> Option<&mut Round> {
+        let counts = self.session.stage() == Stage::InRound;
+        self.round.as_mut().filter(|_| counts)
     }
 
     /// This player punches. `target` is the player who was hit, if any; `forward` is the view
@@ -208,8 +222,8 @@ impl Client {
             .send(link, &ClientPacket::PunchPlayer { target, direction })
     }
 
-    /// This player wants to use an object of the map; the host answers with
-    /// [`Effect::Interacted`].
+    /// This player wants to use an object; the host answers with [`Effect::Interacted`]. The
+    /// object must still exist: an unmodified host cannot bear the numbers of others.
     pub fn interact(&mut self, link: &mut dyn Link, object: i32) -> bool {
         self.can_act()
             && self
@@ -219,7 +233,7 @@ impl Client {
 
     /// Takes the item of a slot in the hand. This works before a round starts, too.
     pub fn choose_slot(&mut self, link: &mut dyn Link, slot: usize) {
-        if self.round.as_ref().is_some_and(Round::is_alive) {
+        if self.counting().is_some_and(|round| round.is_alive()) {
             let packet = self.hands.choose(slot, self.now);
             self.tell(link, packet);
         }
@@ -281,7 +295,7 @@ impl Client {
         direction: Vec3,
         damage: i32,
     ) -> bool {
-        self.round.is_some()
+        self.counting().is_some()
             && self.session.send(
                 link,
                 &ClientPacket::DamagePlayer {
@@ -297,15 +311,18 @@ impl Client {
     /// This player's snowball has hit the crab.
     pub fn hit_crab(&mut self, link: &mut dyn Link, object: i32) -> bool {
         let item = SNOWBALL;
-        self.round.is_some()
+        self.counting().is_some()
             && self
                 .session
                 .send(link, &ClientPacket::DamageCrab { item, object })
     }
 
-    /// Presses a button in Bustling Buttons.
+    /// Presses a button in Bustling Buttons. No other mode has buttons, and an unmodified
+    /// host cannot bear the packet there.
     pub fn press_button(&mut self, link: &mut dyn Link, button: i32) -> bool {
+        let has_buttons = |round: &Round| round.mode.kind == ModeKind::BustlingButtons;
         self.can_act()
+            && self.round.as_ref().is_some_and(has_buttons)
             && self
                 .session
                 .send(link, &ClientPacket::PressButton { button })
@@ -323,7 +340,7 @@ impl Client {
     }
 
     fn hurt_self(&mut self, link: &mut dyn Link, damage: i32, direction: Vec3, item: i32) -> bool {
-        let Some(round) = self.round.as_ref().filter(|round| round.is_alive()) else {
+        let Some(round) = self.counting().filter(|round| round.is_alive()) else {
             return false;
         };
         let packet = ClientPacket::DamagePlayer {
@@ -333,25 +350,37 @@ impl Client {
             item,
             object: NO_OBJECT,
         };
-        self.session.stage() == Stage::InRound && self.session.send(link, &packet)
+        self.session.send(link, &packet)
     }
 
     /// Lava takes health away at once, and the host only hears about the death
     /// (`RisingLava` `0x1475DC0`).
     pub fn burn(&mut self, link: &mut dyn Link, damage: i32) -> Vec<News> {
         let mut news = Vec::new();
-        if let Some(round) = &mut self.round {
+        if let Some(round) = self.counting() {
             let effects = round.hurt(damage, Vec3::ZERO, round.me(), HURT_ALONE);
             self.tell_news(effects, link, &mut news);
         }
         news
     }
 
+    /// The original has a list of words that it replaces in what its player writes.
+    pub fn replace_words(&mut self, words: impl IntoIterator<Item = String>) {
+        let words = words.into_iter().map(|word| word.to_lowercase());
+        self.unwanted = words.filter(|word| !word.is_empty()).collect();
+    }
+
+    /// Whether the host would pass a line on now. People also talk on the win screen.
+    pub fn can_say(&self) -> bool {
+        matches!(self.session.stage(), Stage::InRound | Stage::WinScreen)
+            && self.now >= self.next_message
+    }
+
     /// Writes into the chat. Returns the line as the others see it, or `None` when the game
     /// would not send or show it.
     pub fn say(&mut self, link: &mut dyn Link, text: &str) -> Option<String> {
-        let text = chat_text(text)?;
-        if self.round.is_none() || self.now < self.next_message {
+        let text = own_line(text, &self.unwanted)?;
+        if !self.can_say() {
             return None;
         }
         self.next_message = self.now + CHAT_PERIOD;
@@ -363,9 +392,10 @@ impl Client {
     /// there, so the host is told (`ClientSend.SendSpectating` `0x1263DC0`).
     pub fn watch(&mut self, link: &mut dyn Link, player: PlayerId) {
         if self.watched != Some(player) && self.rules.proximity_chat {
-            self.watched = Some(player);
             let packet = ClientPacket::SpectatingWho { target: player };
-            self.session.send(link, &packet);
+            if self.session.send(link, &packet) {
+                self.watched = Some(player);
+            }
         }
     }
 
@@ -432,7 +462,10 @@ impl Client {
             self.follow_items(&effect, link);
             match effect {
                 Effect::Tell(packet) => {
-                    self.session.send(link, &packet);
+                    let is_death = matches!(packet, ClientPacket::PlayerDied { .. });
+                    if self.session.send(link, &packet) && is_death {
+                        self.empty_hands(link);
+                    }
                 }
                 Effect::Spawned { .. } => {
                     self.sender = Some(MovementSender::new(self.now));
@@ -461,14 +494,18 @@ impl Client {
                 self.thrown_at = None;
                 self.hands.lose(|held| held.item == item)
             }
-            // The host drops what the dead carried.
-            Effect::Died { player, .. } if player == me => {
-                self.hands = Hands::default();
-                self.thrown_at = None;
-                None
-            }
+            Effect::Died { player, .. } if player == me => return self.empty_hands(link),
             _ => None,
         };
+        self.tell(link, packet);
+    }
+
+    /// The dead carry nothing. That happens as soon as this player notices the own death
+    /// (`PlayerStatus` `0x103C8C0`), and again when the host has decided it. The others have
+    /// to hear it, or they see the last item in the hand of a player who comes back.
+    fn empty_hands(&mut self, link: &mut dyn Link) {
+        self.thrown_at = None;
+        let packet = self.hands.clear(self.now);
         self.tell(link, packet);
     }
 
@@ -479,9 +516,21 @@ impl Client {
     }
 
     fn hear(&mut self, packet: HostPacket) -> Vec<Effect> {
-        match &mut self.round {
-            Some(round) => round.hear(packet),
-            None => Vec::new(),
+        match (packet, &mut self.round) {
+            // The win screen has no round, but a winner and a chat.
+            (HostPacket::ShowWinner { winner, prize }, _) => {
+                vec![Effect::Winner { winner, prize }]
+            }
+            (HostPacket::ChatMessage { sender, name, text }, _) => shown_line(&text)
+                .map(|text| Effect::Said {
+                    player: sender,
+                    name,
+                    text,
+                })
+                .into_iter()
+                .collect(),
+            (packet, Some(round)) => round.hear(packet),
+            (_, None) => Vec::new(),
         }
     }
 
@@ -510,37 +559,174 @@ impl Client {
     }
 }
 
-/// The text as it goes to the host (`Chatbox.TrimMessage` `0xEF75B0`): one line, at most
-/// [`LONGEST_MESSAGE`] characters, no double spaces. `None` for what nobody would see: an
-/// empty line, or one that every game hides because it repeats a character too often
-/// (`Chatbox.HasConsecutiveChars` `0xEF5220`).
-fn chat_text(text: &str) -> Option<String> {
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.extend(word.chars().filter(|c| !c.is_control()));
+/// This player's line as it is shown and sent (`Chatbox.SendMessage` `0xEF54A0`). `None` for
+/// what nobody would see.
+fn own_line(text: &str, unwanted: &[String]) -> Option<String> {
+    let mut line = trimmed(text);
+    for word in unwanted {
+        line = replace_word(&line, word, REPLACEMENT);
     }
-    let line: String = line.chars().take(LONGEST_MESSAGE).collect();
+    (!line.is_empty() && !is_hidden(&line)).then_some(line)
+}
+
+/// Somebody else's line as it is shown (`Chatbox.AppendMessage` `0xEF49B0`). The host passes
+/// on whatever it gets.
+fn shown_line(text: &str) -> Option<String> {
+    (!is_hidden(text)).then(|| trimmed(text))
+}
+
+/// Every game hides lines that repeat a character too often (`Chatbox.HasConsecutiveChars`
+/// `0xEF5220`).
+fn is_hidden(line: &str) -> bool {
     let characters: Vec<char> = line.chars().collect();
-    let hidden = characters
+    characters
         .chunk_by(|a, b| a == b)
-        .any(|run| run.len() > LONGEST_REPETITION);
-    (!hidden && !line.trim().is_empty()).then_some(line)
+        .any(|run| run.len() > LONGEST_REPETITION)
+}
+
+/// One line without double spaces (`Chatbox.TrimMessage` `0xEFB440`). Only the first
+/// [`LONGEST_MESSAGE`] characters count, and .NET counts two for one outside of Unicode's
+/// basic plane.
+fn trimmed(text: &str) -> String {
+    let mut left = LONGEST_MESSAGE;
+    let short: String = text
+        .chars()
+        .take_while(|character| {
+            let fits = character.len_utf16() <= left;
+            left = left.saturating_sub(character.len_utf16());
+            fits
+        })
+        .collect();
+    let words = short.split_whitespace();
+    let line = words.collect::<Vec<_>>().join(" ");
+    line.replace(char::is_control, "")
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::items::BAT;
+    use super::super::packet::{CHANNEL_FROM_HOST, ModeState};
+    use super::super::transport::{MemoryLink, MemoryLobby};
+    use super::super::wire::Blob;
     use super::*;
+
+    const HOST: PlayerId = 1;
+    const ME: PlayerId = 2;
+
+    fn line(text: &str) -> Option<String> {
+        own_line(text, &[])
+    }
+
+    /// The others would see the last item in the hand of somebody who comes back to life.
+    #[test]
+    fn whoever_dies_tells_that_the_hands_are_empty() {
+        let lobby = MemoryLobby::recorded();
+        let mut host = lobby.join(HOST, "Host");
+        let mut link = lobby.join(ME, "Me");
+        let mut client = Client::new(0.0, &link, false);
+        let mut now = 0.0;
+        let mut hear = |client: &mut Client, link: &mut MemoryLink, packets: &[HostPacket]| {
+            for packet in packets {
+                host.send(ME, CHANNEL_FROM_HOST, packet.delivery(), &packet.encode());
+            }
+            // Longer than anything here has to wait.
+            now += 1.5;
+            let incoming = link.receive();
+            client.update(now, link, &incoming, None)
+        };
+        hear(
+            &mut client,
+            &mut link,
+            &[HostPacket::LoadMap { map: 14, mode: 4 }],
+        );
+        client.map_loaded();
+        hear(&mut client, &mut link, &[]);
+        hear(&mut client, &mut link, &[HostPacket::EnterGame]);
+        assert!(client.scene_started(&mut link));
+        let spawn = HostPacket::SpawnPlayer {
+            player: ME,
+            position: Vec3::ZERO,
+            number: 1,
+            streamer_mode: false,
+            inventory: Blob(Vec::new()),
+        };
+        let bat = HostPacket::ForceGiveItem {
+            item: BAT,
+            object: 7,
+        };
+        let playing = HostPacket::GameModeTimer {
+            seconds: 60.0,
+            state: ModeState::Playing.into(),
+        };
+        hear(&mut client, &mut link, &[spawn, bat, playing]);
+        assert_eq!(client.hands().held().map(|held| held.object), Some(7));
+        lobby.take_sent();
+        let blow = HostPacket::DamagePlayer {
+            attacker: ME,
+            target: ME,
+            damage: 1000,
+            direction: Vec3::X,
+            item: -2,
+        };
+        hear(&mut client, &mut link, &[blow]);
+        assert_eq!(client.hands().held(), None);
+        let sent = lobby.take_sent().into_iter().filter(|sent| sent.from == ME);
+        let sent = sent.filter_map(|sent| ClientPacket::decode(&sent.bytes).ok());
+        let about_death: Vec<ClientPacket> = sent
+            .filter(|packet| {
+                matches!(
+                    packet,
+                    ClientPacket::PlayerDied { .. } | ClientPacket::ActiveItem { .. }
+                )
+            })
+            .collect();
+        assert!(
+            matches!(
+                about_death[..],
+                [
+                    ClientPacket::PlayerDied { .. },
+                    ClientPacket::ActiveItem { item: -1 }
+                ]
+            ),
+            "{about_death:?}"
+        );
+    }
 
     #[test]
     fn chat_lines_are_cleaned_like_the_original() {
-        assert_eq!(chat_text("  hi   there\n"), Some("hi there".into()));
-        assert_eq!(chat_text(" \t "), None);
-        assert_eq!(chat_text("aaaa"), Some("aaaa".into()));
-        assert_eq!(chat_text("nooooo"), None);
+        assert_eq!(line("  hi   there\n"), Some("hi there".into()));
+        assert_eq!(line(" \t "), None);
+        assert_eq!(line("aaaa"), Some("aaaa".into()));
+        assert_eq!(line("nooooo"), None);
         let long = "ab".repeat(100);
-        assert_eq!(chat_text(&long).map(|line| line.len()), Some(80));
+        assert_eq!(line(&long).map(|line| line.len()), Some(80));
+        // The spaces count before they are taken out.
+        let spaced = "a  ".repeat(100);
+        assert_eq!(line(&spaced).map(|line| line.len()), Some(2 * 27 - 1));
+        // Every crab is two characters for .NET, and two bytes on the wire.
+        let crabs = "\u{1f980}!".repeat(40);
+        let sent = line(&crabs).expect("a normal line");
+        assert_eq!(sent.encode_utf16().count(), 80);
+    }
+
+    #[test]
+    fn unwanted_words_are_replaced_wherever_they_are() {
+        let unwanted = ["pest".to_owned(), "a.b".to_owned()];
+        let line = |text| own_line(text, &unwanted);
+        assert_eq!(
+            line("tempestuous a.b axb"),
+            Some("temmuckuous muck axb".into())
+        );
+        // The words go before anybody looks for repetitions.
+        let hidden = own_line("oooooh", &["oooo".to_owned()]);
+        assert_eq!(hidden, Some("muckoh".into()));
+    }
+
+    #[test]
+    fn lines_of_others_are_cleaned_but_keep_their_words() {
+        assert_eq!(shown_line("a  b\nc"), Some("a b c".into()));
+        assert_eq!(shown_line("noooooo"), None);
+        let flood = shown_line(&"xy".repeat(5000)).expect("it is cut");
+        assert_eq!(flood.len(), LONGEST_MESSAGE);
     }
 }

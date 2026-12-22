@@ -26,6 +26,7 @@ use crate::net::movement::OwnMovement;
 use crate::net::packet::PlayerId;
 use crate::net::round::Round;
 use crate::net::transport::Link;
+use avian3d::prelude::LinearVelocity;
 use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
 use bevy::input::InputSystems;
@@ -63,6 +64,7 @@ impl Plugin for OnlinePlugin {
             .init_resource::<modes::statue::Gaze>()
             .init_resource::<modes::tiles::Standing>()
             .init_resource::<view::View>()
+            .init_resource::<view::Paused>()
             .init_resource::<controls::Pointer>()
             .init_resource::<combat::Swing>()
             .init_resource::<things::Reach>()
@@ -130,7 +132,15 @@ impl Plugin for OnlinePlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    online((others::move_bodies, combat::fly, things::drop_items).chain()),
+                    online(
+                        (
+                            others::move_bodies,
+                            others::find_footing,
+                            combat::fly,
+                            things::drop_items,
+                        )
+                            .chain(),
+                    ),
                     motion::tick,
                     (
                         motion::move_parts,
@@ -369,22 +379,26 @@ fn exchange(
     time: Res<Time<Real>>,
     mut online: ResMut<Online>,
     mut world: MapWorld,
-    players: Query<(&Transform, &FpsLook, &FpsController), Without<Absent>>,
+    players: Query<(&Transform, &LinearVelocity, &FpsLook, &FpsController), Without<Absent>>,
     mut view: ResMut<View>,
     mut news: MessageWriter<OnlineNews>,
 ) {
     let now = time.elapsed_secs_f64();
-    let own = players.iter().next().map(|(body, look, controller)| {
-        let (yaw, pitch) = look_to_packet(look.yaw, look.pitch);
-        OwnBody {
-            movement: OwnMovement {
-                position: vector(body.translation),
-                yaw,
-                pitch,
-            },
-            crouching: controller.stance != Stance::Standing,
-        }
-    });
+    let own = players
+        .iter()
+        .next()
+        .map(|(body, velocity, look, controller)| {
+            let (yaw, pitch) = look_to_packet(look.yaw, look.pitch);
+            OwnBody {
+                movement: OwnMovement {
+                    position: vector(body.translation),
+                    yaw,
+                    pitch,
+                    velocity: vector(velocity.0),
+                },
+                crouching: controller.stance != Stance::Standing,
+            }
+        });
     let online = &mut *online;
     let incoming = online.link.receive();
     let link = &mut *online.link;

@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 
 /// `GameModeButtons`: five buttons, one of which is deadly.
 pub const BUTTONS: i32 = 5;
+/// More platforms than any real host lays out in The Floor Is Lava (four for each of 40
+/// players would be 160). A larger number from a modified host is cut.
+pub const MOST_PLATFORMS: i32 = 1000;
 
 /// What the dealer of Bustling Buttons is doing ([`HostPacket::ButtonState`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,9 @@ pub struct ModeFacts {
     pub marked: Vec<PlayerId>,
     /// Points in King of The Hill and Hat King.
     pub scores: BTreeMap<PlayerId, i32>,
+    /// How many others each player has eliminated while the round was running. Hide and Seek
+    /// counts them (`GameModeHnS.PlayerDied` `0xBB4990`).
+    pub kills: BTreeMap<PlayerId, u32>,
     /// Teams in Tile Drive.
     pub teams: BTreeMap<PlayerId, i32>,
     /// The team of every coloured tile.
@@ -79,6 +85,7 @@ impl Default for ModeFacts {
         Self {
             marked: Vec::new(),
             scores: BTreeMap::new(),
+            kills: BTreeMap::new(),
             teams: BTreeMap::new(),
             tiles: BTreeMap::new(),
             solid_stones: Vec::new(),
@@ -112,7 +119,10 @@ impl ModeFacts {
                 }
             }
             HostPacket::ToggleLights { on } => self.dark = !on,
-            HostPacket::Pieces { count } => self.platforms = (0..=*count).collect(),
+            // The one in the middle belongs to the map and is always there.
+            HostPacket::Pieces { count } => {
+                self.platforms = (0..=(*count).clamp(0, MOST_PLATFORMS)).collect();
+            }
             // The number is a place among the pieces that are left (`0x1736840`).
             HostPacket::PieceFall { piece } => {
                 if let Some(index) = usize::try_from(*piece).ok()
@@ -163,9 +173,29 @@ impl ModeFacts {
 
     /// Each of these players gets a point.
     pub(super) fn score(&mut self, players: &[PlayerId]) {
-        for &player in players {
-            *self.scores.entry(player).or_default() += 1;
+        for player in players {
+            let score = self.scores.entry(*player).or_default();
+            *score = score.saturating_add(1);
         }
+    }
+
+    /// Who of the living players would be out if a round of King of The Hill or Hat King
+    /// ended now: those with the fewest points, but nobody of a group with the same points
+    /// that is too large (`GameModeKing.PlayersToEliminate` `0x13AE6C0`).
+    pub fn losers(&self, living: &[PlayerId]) -> Vec<PlayerId> {
+        let score = |player: &PlayerId| self.scores.get(player).copied().unwrap_or(0);
+        let mut ranking = living.to_vec();
+        ranking.sort_by_key(score);
+        let mut left = most_losers(living.len());
+        let mut out = Vec::new();
+        for group in ranking.chunk_by(|a, b| score(a) == score(b)) {
+            if group.len() > left {
+                break;
+            }
+            left -= group.len();
+            out.extend_from_slice(group);
+        }
+        out
     }
 
     /// A player who left takes their mark and their points along.
@@ -181,6 +211,27 @@ impl ModeFacts {
             self.marked.remove(place);
         }
         self.marked.push(to);
+    }
+}
+
+/// How many players a race lets through (`GameModeRace.FindQualifiers` `0x1864B10`).
+pub(super) fn race_places(players: usize) -> usize {
+    match players {
+        0..4 => 1,
+        4 => 2,
+        5 => 3,
+        _ => share(players, 0.7),
+    }
+}
+
+/// `GameModeKing.FindPlayersToKill` `0x13ADFD0`.
+fn most_losers(players: usize) -> usize {
+    match players {
+        0 | 1 => 0,
+        2 => 1,
+        3 => 2,
+        4 | 5 => 3,
+        _ => share(players, 0.3),
     }
 }
 
@@ -280,6 +331,36 @@ mod tests {
             facts.hear(&HostPacket::PieceFall { piece });
         }
         assert_eq!(facts.platforms, [0, 3, 4]);
+    }
+
+    #[test]
+    fn absurd_numbers_from_a_host_do_no_harm() {
+        let mut facts = ModeFacts::default();
+        facts.hear(&HostPacket::Pieces { count: i32::MAX });
+        assert_eq!(facts.platforms.len(), MOST_PLATFORMS as usize + 1);
+        facts.hear(&HostPacket::Pieces { count: -5 });
+        assert_eq!(facts.platforms, [0]);
+        facts.hear(&HostPacket::HatScores {
+            scores: vec![(5, i32::MAX)],
+        });
+        facts.score(&[5]);
+        assert_eq!(facts.scores[&5], i32::MAX);
+    }
+
+    #[test]
+    fn players_with_the_same_points_lose_together_or_not_at_all() {
+        let losers = |scores: &[i32]| {
+            let players: Vec<PlayerId> = (1..).take(scores.len()).collect();
+            let mut facts = ModeFacts::default();
+            facts.scores = players.iter().copied().zip(scores.to_vec()).collect();
+            facts.losers(&players)
+        };
+        assert!(losers(&[7]).is_empty());
+        assert_eq!(losers(&[7, 3]), [2]);
+        assert!(losers(&[3, 3]).is_empty());
+        assert_eq!(losers(&[5, 0, 2, 9]), [2, 3, 1]);
+        assert_eq!(losers(&[5, 0, 5, 0, 5]), [2, 4]);
+        assert_eq!(losers(&[1, 2, 3, 4, 5, 6, 7]), [1, 2]);
     }
 
     #[test]

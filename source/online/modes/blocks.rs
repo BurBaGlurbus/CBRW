@@ -125,10 +125,8 @@ type Cells = [[bool; CELLS]; CELLS];
 fn cells_with_holes(holes: i32, seed: i32) -> Cells {
     let mut random = SharedRandom::new(seed);
     let mut rest: Vec<usize> = (0..CELLS * CELLS).collect();
-    for _ in 0..holes.max(0) {
-        if !rest.is_empty() {
-            rest.remove(random.below(rest.len()));
-        }
+    for _ in 0..holes.clamp(0, (CELLS * CELLS) as i32) {
+        rest.remove(random.below(rest.len()));
     }
     let mut cells = Cells::default();
     for cell in rest {
@@ -249,19 +247,17 @@ pub(in super::super) fn follow(
     mut stacks: ResMut<Stacks>,
     mut cues: MessageWriter<MapCue>,
 ) {
+    // The map has only one slab, and every wave makes it anew.
+    let mut wave = None;
     for packet in mode_packets(&mut news) {
         match *packet {
             HostPacket::FallingBlocks { holes, speed, seed } if speed > 0.0 => {
-                for old in &slabs {
-                    commands.entity(old).try_despawn();
-                }
-                spawn_slab(&mut commands, &parts, cells_with_holes(holes, seed), speed);
-                cues.write(MapCue::SlabLowers);
+                wave = Some((holes, speed, seed));
             }
             HostPacket::BlockCrush { speed, seed } if speed > 0.0 => {
                 let place = SharedRandom::new(seed).below(PLACES * PLACES);
                 let height = f32::from(stacks.0[place]);
-                stacks.0[place] += 1;
+                stacks.0[place] = stacks.0[place].saturating_add(1);
                 let block = Block {
                     speed,
                     place: block_place(place),
@@ -273,6 +269,13 @@ pub(in super::super) fn follow(
             }
             _ => {}
         }
+    }
+    if let Some((holes, speed, seed)) = wave {
+        for old in &slabs {
+            commands.entity(old).try_despawn();
+        }
+        spawn_slab(&mut commands, &parts, cells_with_holes(holes, seed), speed);
+        cues.write(MapCue::SlabLowers);
     }
 }
 
@@ -519,6 +522,7 @@ mod tests {
         );
         assert_eq!(cell_middle(9, 2), Vec3::new(28.0, 0.0, 28.0));
         assert_eq!(holes(1000, 7).len(), CELLS * CELLS);
+        assert_eq!(holes(i32::MAX, 7).len(), CELLS * CELLS);
     }
 
     #[test]

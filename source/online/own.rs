@@ -8,6 +8,7 @@ use crate::controller::{
 };
 use crate::net::client::News;
 use crate::net::convert::vector;
+use crate::net::movement::WORLD_EDGE;
 use crate::net::round::Effect;
 use crate::net::tables::ModeKind;
 use avian3d::prelude::*;
@@ -92,6 +93,20 @@ impl OwnPlayerItem<'_, '_> {
     }
 }
 
+/// Where the host wants this player to be, in Bevy's axes.
+fn place_of(position: Vec3) -> Vec3 {
+    vector(position).clamp_length_max(WORLD_EDGE)
+}
+
+/// Everybody begins with a level look towards the middle of the map (`PlayerInput.Awake`
+/// `0x105DD40`).
+fn first_look(place: Vec3) -> FpsLook {
+    FpsLook {
+        yaw: place.x.atan2(place.z).to_degrees(),
+        pitch: 0.0,
+    }
+}
+
 /// Does to this player what the lobby says.
 pub(super) fn follow(
     mut commands: Commands,
@@ -109,15 +124,16 @@ pub(super) fn follow(
         };
         match *effect {
             Effect::Spawned { position } => {
-                *own.look = FpsLook::default();
-                own.appear(&mut commands, vector(position) + Vec3::Y * SPAWN_LIFT);
+                let place = place_of(position);
+                *own.look = first_look(place);
+                own.appear(&mut commands, place + Vec3::Y * SPAWN_LIFT);
                 view.spawned();
             }
             Effect::Respawned { player, position } if player == me => {
                 if let Some(absent) = own.absent {
                     (own.look.yaw, own.look.pitch) = (absent.yaw, absent.pitch);
                 }
-                own.appear(&mut commands, vector(position));
+                own.appear(&mut commands, place_of(position));
                 *view = View::Eyes;
             }
             Effect::Died { player, .. } if player == me => {
@@ -148,5 +164,28 @@ pub(super) fn report_falls(mut falls: MessageReader<Landed>, mut online: ResMut<
         if let Some(damage) = fall.damage.filter(|_| !cushioned) {
             online.act(|client, link| client.hurt_by_world(link, damage));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_player_looks_towards_the_middle_of_the_map() {
+        for place in [
+            Vec3::new(-25.0, -17.8, 14.57),
+            Vec3::new(3.0, 5.0, -40.0),
+            Vec3::new(0.0, 5.0, 12.0),
+        ] {
+            let look = first_look(place);
+            let ahead = Quat::from_rotation_y(look.yaw.to_radians()) * Vec3::NEG_Z;
+            let middle = -place.with_y(0.0).normalize();
+            assert!(ahead.distance(middle) < 1e-5, "{place}: {ahead}");
+        }
+        // The recorded start in the dorm.
+        let dorm = first_look(Vec3::new(-25.0, -17.8, 14.57));
+        assert!((dorm.yaw + 59.6).abs() < 0.3, "{}", dorm.yaw);
+        assert_eq!(first_look(Vec3::Y).yaw, 0.0);
     }
 }

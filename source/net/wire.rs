@@ -32,8 +32,6 @@ pub const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 pub enum DecodeError {
     /// The message ends before the field that was being read.
     TooShort { needed: usize, left: usize },
-    /// The length in the header does not match the received bytes.
-    Length { declared: i32, received: usize },
     /// No packet with this number travels in this direction.
     UnknownPacket(i32),
     /// A list, string or byte array claims an impossible size.
@@ -47,9 +45,6 @@ impl fmt::Display for DecodeError {
         match self {
             Self::TooShort { needed, left } => {
                 write!(f, "message ended early: needed {needed} bytes, {left} left")
-            }
-            Self::Length { declared, received } => {
-                write!(f, "header says {declared} bytes but {received} arrived")
             }
             Self::UnknownPacket(id) => write!(f, "unknown packet number {id}"),
             Self::BadCount(count) => write!(f, "impossible element count {count}"),
@@ -96,16 +91,12 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// Checks the header and returns the packet number with a reader for its fields.
+    /// Returns the packet number with a reader for its fields. The length in the header is
+    /// not compared with the real one: the original only writes into its log when they
+    /// differ (`SteamPacketManager.HandlePacket` `0x9BE290`).
     pub fn open(message: &'a [u8]) -> Result<(i32, Self), DecodeError> {
         let mut reader = Self { left: message };
-        let declared = i32::read(&mut reader)?;
-        if usize::try_from(declared) != Ok(reader.left.len()) {
-            return Err(DecodeError::Length {
-                declared,
-                received: reader.left.len(),
-            });
-        }
+        i32::read(&mut reader)?;
         let id = i32::read(&mut reader)?;
         Ok((id, reader))
     }
@@ -263,8 +254,10 @@ impl Field for Blob {
         (self.0.len() as i32).write(out);
         out.put(&self.0);
     }
+    /// A negative length counts as none. Modified games send it, and the original shows
+    /// their players all the same (`GameSpawnPlayer` `0xD3DE20`).
     fn read(input: &mut Reader) -> Result<Self, DecodeError> {
-        let length = input.count(1)?;
+        let length = usize::try_from(i32::read(input)?).unwrap_or(0);
         Ok(Self(input.take(length)?.to_vec()))
     }
 }

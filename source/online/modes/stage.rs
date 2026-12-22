@@ -8,6 +8,7 @@ use crate::net::client::News;
 use crate::net::facts::ButtonState;
 use crate::net::packet::{HostPacket, ModeState};
 use crate::net::round::Effect;
+use crate::net::tables::ModeKind;
 use bevy::prelude::*;
 
 /// `BustlingButtonInteract`: how far a button comes out, and how many seconds it takes.
@@ -59,6 +60,14 @@ pub(in super::super) fn number_buttons(
     }
 }
 
+fn raise(buttons: &mut Query<(&mut StageButton, &Transform)>, cues: &mut MessageWriter<MapCue>) {
+    for (mut button, _) in buttons {
+        button.send(true);
+    }
+    cues.write(MapCue::ButtonsRise);
+}
+
+/// Other modes on this map leave the stage alone.
 pub(in super::super) fn follow(
     mut commands: Commands,
     online: Res<Online>,
@@ -68,18 +77,18 @@ pub(in super::super) fn follow(
     mut open: ResMut<StageOpen>,
     mut cues: MessageWriter<MapCue>,
 ) {
-    if buttons.is_empty() {
+    let mode = online.round().map(|round| round.mode.kind);
+    if buttons.is_empty() || mode != Some(ModeKind::BustlingButtons) {
         return;
     }
-    let mut raise = false;
     for OnlineNews(item) in news.read() {
         match item {
             // `GameModeButtons.OnFreezeOver` `0x11C7AB0`.
-            News::Round(Effect::Phase(ModeState::Playing)) => raise = true,
+            News::Round(Effect::Phase(ModeState::Playing)) => raise(&mut buttons, &mut cues),
             News::Round(Effect::Mode(HostPacket::ButtonState { state }))
                 if *state == i32::from(ButtonState::Reset) =>
             {
-                raise = true;
+                raise(&mut buttons, &mut cues);
             }
             News::Round(Effect::Mode(HostPacket::ButtonPressed { button, .. })) => {
                 for (mut pressed, place) in &mut buttons {
@@ -105,12 +114,6 @@ pub(in super::super) fn follow(
             }
             _ => {}
         }
-    }
-    if raise {
-        for (mut button, _) in &mut buttons {
-            button.send(true);
-        }
-        cues.write(MapCue::ButtonsRise);
     }
 }
 

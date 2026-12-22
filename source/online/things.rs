@@ -3,14 +3,16 @@
 
 use super::aim::Eyes;
 use super::controls::Controls;
-use super::map::{MapFacts, MapWorld, Thing, ThingKind};
+use super::map::{MapFacts, MapWorld, Thing, ThingKind, Volume, ZoneKind};
 use super::modes::stage::StageButton;
 use super::{Online, SceneThing};
 use crate::net::convert::vector;
 use crate::net::items::{Slot, item};
+use crate::net::round::Round;
+use crate::net::tables::ModeKind;
 use avian3d::prelude::TransformInterpolation;
 use bevy::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// `DetectItems` `0xBE4710`: seconds between two looks, and where it looks.
 const LOOK_PERIOD: f32 = 0.2;
@@ -23,11 +25,16 @@ const SEARCH_LENGTH: f32 = 3.0;
 /// `LobbyReadyInteract.TryInteract` `0x15EA4B0`).
 const PILE_REST: f64 = 0.5;
 const BUTTON_REST: f64 = 1.0;
+/// Not from the original: an original host stumbles over the number of an item that is gone,
+/// so each one is asked for only once until the answer can be there.
+const ITEM_PATIENCE: f64 = 1.0;
 /// Sizes of the objects as balls: the pile's own collider, the button's box and an item.
 const PILE_CENTER: Vec3 = Vec3::new(-0.045, 0.5985, 0.0899);
 const PILE_RADIUS: f32 = 1.2157;
 const BUTTON_RADIUS: f32 = 0.35;
 const ITEM_RADIUS: f32 = 0.5;
+/// The part of a stage button that is used, seen from the pedestal.
+const PLATE: Vec3 = Vec3::new(-0.5, 0.5, 1.5);
 /// Metres per second squared (the project's gravity), and what lies under an item's middle.
 const GRAVITY: f32 = 9.81;
 const ITEM_REST: f32 = 0.3;
@@ -46,6 +53,8 @@ pub struct DroppedItem {
     pub object: i32,
     /// Its kind, a number of `net::items`.
     pub item: i32,
+    /// Where it was dropped.
+    start: Vec3,
     speed: f32,
 }
 
@@ -68,15 +77,17 @@ pub struct Reach {
 }
 
 /// One object that can be used, as a ball.
-struct Candidate {
+struct Candidate<'a> {
     target: Target,
     /// The object's own position, which is what counts between two of them.
     position: Vec3,
     center: Vec3,
     radius: f32,
+    /// What a ray meets, if a ball is not exact enough.
+    shape: Option<(&'a Volume, Transform)>,
 }
 
-impl Candidate {
+impl<'a> Candidate<'a> {
     fn of_the_map(thing: &Thing) -> Option<Self> {
         let (offset, radius) = match thing.kind {
             ThingKind::ReadyButton => (Vec3::ZERO, BUTTON_RADIUS),
@@ -88,6 +99,7 @@ impl Candidate {
             position: thing.position,
             center: thing.position + offset,
             radius,
+            shape: None,
         })
     }
 
@@ -97,23 +109,32 @@ impl Candidate {
             position: place,
             center: place,
             radius: ITEM_RADIUS,
+            shape: None,
         }
     }
 
-    /// `BustlingButtonInteract` is a box in front of the button.
-    fn stage_button(button: &StageButton, place: Vec3) -> Self {
-        Self {
-            target: Target::StageButton(button.index),
-            position: place,
-            center: place,
+    /// `BustlingButtonInteract` is a box in front of the button. It stays there when the
+    /// button is down.
+    fn stage_button(button: &StageButton, pose: &Transform, facts: &'a MapFacts) -> Option<Self> {
+        let index = button.index;
+        let mut zones = facts.zones.iter();
+        let plate = zones.find(|zone| zone.kind == ZoneKind::StageButton { index })?;
+        Some(Self {
+            target: Target::StageButton(index),
+            position: pose.transform_point(PLATE),
+            center: plate.shape.middle(pose),
             radius: BUTTON_RADIUS,
-        }
+            shape: Some((&plate.shape, *pose)),
+        })
     }
 
-    /// How far a ray comes before it enters the ball.
-    fn way(&self, from: Vec3, direction: Vec3) -> Option<f32> {
+    /// How far a ray comes before it meets the object.
+    fn way(&self, from: Vec3, direction: Dir3) -> Option<f32> {
+        if let Some((shape, pose)) = &self.shape {
+            return shape.meets_ray(pose, from, direction, AIM_REACH);
+        }
         let to_center = self.center - from;
-        let along = to_center.dot(direction);
+        let along = to_center.dot(*direction);
         let gap = to_center.length_squared() - along * along;
         let half = (self.radius * self.radius - gap).max(0.0).sqrt();
         let way = along - half;
@@ -132,7 +153,7 @@ impl Candidate {
 
 /// The object next to where the eyes look.
 fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<Target> {
-    let (from, direction) = (eyes.translation, *eyes.forward());
+    let (from, direction) = (eyes.translation, eyes.forward());
     let way = candidates
         .iter()
         .filter_map(|candidate| candidate.way(from, direction))
@@ -141,7 +162,7 @@ fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<Target> {
     let aim = from + direction * way;
     candidates
         .iter()
-        .filter(|candidate| candidate.near(from, direction))
+        .filter(|candidate| candidate.near(from, *direction))
         .min_by(|a, b| {
             a.position
                 .distance_squared(aim)
@@ -150,9 +171,17 @@ fn choose(candidates: &[Candidate], eyes: &Transform) -> Option<Target> {
         .map(|candidate| candidate.target)
 }
 
+/// The ready button only exists in the waiting room. An original host throws an error when
+/// somebody uses it in another mode.
+fn is_offered(thing: &Thing, round: Option<&Round>) -> bool {
+    thing.kind != ThingKind::ReadyButton
+        || round.is_some_and(|round| round.mode.kind == ModeKind::Waiting)
+}
+
 /// Looks for something to use five times a second.
 pub(super) fn look_around(
     time: Res<Time>,
+    online: Res<Online>,
     eyes: Eyes,
     facts: Res<MapFacts>,
     dropped: Query<(&DroppedItem, &Transform)>,
@@ -173,6 +202,7 @@ pub(super) fn look_around(
     let mut candidates: Vec<Candidate> = facts
         .objects
         .iter()
+        .filter(|thing| is_offered(thing, online.round()))
         .filter_map(Candidate::of_the_map)
         .collect();
     candidates.extend(
@@ -184,8 +214,7 @@ pub(super) fn look_around(
     candidates.extend(
         buttons
             .iter()
-            .filter(|(button, _)| button.ready)
-            .map(|(button, place)| Candidate::stage_button(button, place.translation)),
+            .filter_map(|(button, pose)| Candidate::stage_button(button, pose, &facts)),
     );
     let target = choose(&candidates, &eyes);
     if reach.target != target {
@@ -198,6 +227,7 @@ pub(super) fn use_things(
     controls: Controls,
     time: Res<Time<Real>>,
     facts: Res<MapFacts>,
+    buttons: Query<&StageButton>,
     mut online: ResMut<Online>,
     mut reach: ResMut<Reach>,
 ) {
@@ -215,24 +245,34 @@ pub(super) fn use_things(
         .filter(|_| controls.hit(controls.keys().interact));
     let object = match target {
         Some(Target::Object(object)) => object,
-        Some(Target::StageButton(button)) => {
-            online.act(|client, link| client.press_button(link, button));
+        Some(Target::StageButton(index)) => {
+            // One that is down can be looked at, but does nothing.
+            let mut buttons = buttons.iter();
+            if buttons.any(|button| button.index == index && button.ready) {
+                online.act(|client, link| client.press_button(link, index));
+            }
             return;
         }
         None => return,
     };
+    let thing = facts.objects.iter().find(|thing| thing.id == object);
+    let round = online.round();
+    let exists = match thing {
+        Some(thing) => is_offered(thing, round),
+        None => round.is_some_and(|round| round.ground().contains_key(&object)),
+    };
+    if !exists {
+        return;
+    }
     let now = time.elapsed_secs_f64();
     if reach.rests.get(&object).is_some_and(|&until| now < until) {
         return;
     }
-    let rest = facts
-        .objects
-        .iter()
-        .find(|thing| thing.id == object)
-        .map_or(0.0, |thing| match thing.kind {
-            ThingKind::ReadyButton => BUTTON_REST,
-            _ => PILE_REST,
-        });
+    let rest = match thing.map(|thing| thing.kind) {
+        Some(ThingKind::ReadyButton) => BUTTON_REST,
+        Some(_) => PILE_REST,
+        None => ITEM_PATIENCE,
+    };
     if online.act(|client, link| client.interact(link, object)) {
         reach.rests.insert(object, now + rest);
     }
@@ -246,21 +286,33 @@ pub(super) fn forget_things(online: Option<Res<Online>>, mut reach: ResMut<Reach
     }
 }
 
-/// Lets dropped items appear and disappear as the round says.
+/// Lets dropped items appear and disappear as the round says. An item can also have been
+/// picked up and dropped somewhere else since the last frame.
 pub(super) fn sync_items(
     mut commands: Commands,
     online: Res<Online>,
     items: Query<(Entity, &DroppedItem)>,
+    mut reach: ResMut<Reach>,
 ) {
     let round = online.round();
     let ground = round.map(|round| round.ground());
+    let mut present = BTreeSet::new();
     for (entity, thing) in &items {
-        if ground.is_none_or(|ground| !ground.contains_key(&thing.object)) {
-            commands.entity(entity).despawn();
+        let entry = ground.and_then(|ground| ground.get(&thing.object));
+        let is_same = entry.map(|new| (new.held.item, vector(new.position)))
+            == Some((thing.item, thing.start));
+        if is_same {
+            present.insert(thing.object);
+            continue;
+        }
+        commands.entity(entity).despawn();
+        reach.rests.remove(&thing.object);
+        if reach.target == Some(Target::Object(thing.object)) {
+            reach.target = None;
         }
     }
     for (&object, thing) in ground.into_iter().flatten() {
-        if items.iter().any(|(_, item)| item.object == object) {
+        if present.contains(&object) {
             continue;
         }
         commands.spawn((
@@ -268,6 +320,7 @@ pub(super) fn sync_items(
             DroppedItem {
                 object,
                 item: thing.held.item,
+                start: vector(thing.position),
                 speed: 0.0,
             },
             SceneThing,
@@ -305,12 +358,46 @@ pub(super) fn drop_items(
 mod tests {
     use super::*;
 
-    fn pile(object: i32, position: Vec3) -> Candidate {
+    fn pile(object: i32, position: Vec3) -> Candidate<'static> {
         Candidate {
             target: Target::Object(object),
             position,
             center: position,
             radius: 1.0,
+            shape: None,
+        }
+    }
+
+    /// Stage buttons stand next to each other, and the plate that is used is beside the
+    /// pedestal's own position.
+    #[test]
+    fn looking_at_a_stage_button_chooses_that_one() {
+        let zones = (0..5).map(|index| {
+            serde_json::json!({
+                "kind": "stage_button", "index": index, "part": index,
+                "shape": {
+                    "form": "box", "center": [-0.5, 0.651, 1.5],
+                    "rotation": [0.0, 0.0, 0.0, 1.0], "size": [0.6, 0.6, 0.33],
+                },
+            })
+        });
+        let facts = serde_json::json!({ "zones": zones.collect::<Vec<_>>() });
+        let facts: MapFacts = serde_json::from_value(facts).unwrap();
+        let pose = |index: i32| Transform::from_xyz(3.0 * index as f32 - 6.0, 8.0, -16.0);
+        let candidates: Vec<Candidate> = (0..5)
+            .filter_map(|index| {
+                let mut button = StageButton::default();
+                button.index = index;
+                Candidate::stage_button(&button, &pose(index), &facts)
+            })
+            .collect();
+        assert_eq!(candidates.len(), 5);
+        for index in 0..5 {
+            let plate = pose(index).transform_point(Vec3::new(-0.5, 0.651, 1.5));
+            for from in [Vec3::new(1.2, 1.0, 2.0), Vec3::new(-1.4, 0.8, 1.5), Vec3::Z] {
+                let eyes = Transform::from_translation(plate + from).looking_at(plate, Vec3::Y);
+                assert_eq!(choose(&candidates, &eyes), Some(Target::StageButton(index)));
+            }
         }
     }
 

@@ -18,6 +18,7 @@ pub struct Hands {
     /// The number of the held item that the others know.
     shown: i32,
     ready_at: f64,
+    chosen_at: f64,
 }
 
 impl Default for Hands {
@@ -27,6 +28,7 @@ impl Default for Hands {
             slot: 0,
             shown: NOTHING,
             ready_at: 0.0,
+            chosen_at: f64::NEG_INFINITY,
         }
     }
 }
@@ -46,12 +48,20 @@ impl Hands {
         self.inventory.get(self.slot)
     }
 
+    /// How much of the time is over that an item needs after it was taken in the hand. From
+    /// `1.0` on it can be used.
+    pub fn taken_share(&self, now: f64) -> f32 {
+        ((now - self.chosen_at) / READY) as f32
+    }
+
     /// The item in the hand, if it can be used now.
     pub fn ready(&self, now: f64) -> Option<(HeldItem, Item)> {
         let held = self.held().filter(|_| now >= self.ready_at)?;
         let kind = item(held.item)?;
-        let loaded = kind.ammo == 0 || held.ammo > 0;
-        loaded.then_some((held, kind))
+        // Blades need no ammunition, but nothing can be thrown without (`ItemThrowable.TryUse`
+        // `0xEE3820`).
+        let endless = kind.ammo == 0 && kind.slot != Slot::Throwable;
+        (endless || held.ammo > 0).then_some((held, kind))
     }
 
     /// Chooses a slot, which may be empty (`EquipItem` `0x1019530`). Returns what the host
@@ -61,6 +71,7 @@ impl Hands {
             return None;
         }
         self.slot = slot;
+        self.chosen_at = now;
         self.ready_at = now + READY;
         self.show()
     }
@@ -100,6 +111,13 @@ impl Hands {
         // Sent even when the others have never seen the item.
         self.shown = NOTHING;
         Some(ClientPacket::ActiveItem { item: NOTHING })
+    }
+
+    /// The player has died (`ClearInventory` `0x1019450`, then `EquipItem` with the first
+    /// slot).
+    pub(super) fn clear(&mut self, now: f64) -> Option<ClientPacket> {
+        self.inventory = Inventory::default();
+        self.choose(0, now)
     }
 
     /// The item has been used and rests for a moment.
@@ -169,9 +187,29 @@ mod tests {
     }
 
     #[test]
+    fn the_dead_have_empty_hands_and_say_so_once() {
+        let mut hands = Hands::default();
+        hands.receive(held(BAT, 7, 0), 0.0);
+        hands.receive(held(SNOWBALL, 8, 1), 0.0);
+        assert_eq!(hands.clear(3.0), shows(NOTHING));
+        assert_eq!((hands.slot(), hands.held()), (0, None));
+        assert!(!hands.inventory().holds_kind(SNOWBALL));
+        assert_eq!(hands.clear(3.1), None);
+    }
+
+    #[test]
+    fn nothing_can_be_thrown_without_ammunition() {
+        const GRENADE: i32 = 13;
+        let mut hands = Hands::default();
+        hands.receive(held(GRENADE, 1, 0), 0.0);
+        assert!(hands.held().is_some() && hands.ready(9.0).is_none());
+    }
+
+    #[test]
     fn items_need_time_and_ammunition() {
         let mut hands = Hands::default();
         hands.receive(held(PISTOL, 1, 2), 10.0);
+        assert_eq!(hands.taken_share(10.25), 0.5);
         assert!(hands.ready(10.4).is_none());
         assert!(hands.ready(10.5).is_some());
         hands.used(10.5);

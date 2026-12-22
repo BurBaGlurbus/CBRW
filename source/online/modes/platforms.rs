@@ -1,10 +1,11 @@
 //! The Floor Is Lava (`PiecesManager`, `LavaPiece`): rings of platforms that sink one after
 //! the other.
 
-use super::super::level::{OfMap, PartKind, Parts};
+use super::super::level::{PartKind, Parts};
 use super::super::motion::MovingBody;
 use super::super::{MapCue, OnlineNews};
 use super::mode_packets;
+use crate::net::facts::MOST_PLATFORMS;
 use crate::net::packet::HostPacket;
 use bevy::prelude::*;
 use std::f32::consts::TAU;
@@ -13,9 +14,10 @@ use std::f32::consts::TAU;
 const SINK_SPEED: f32 = 0.5;
 const SINK_SECONDS: f32 = 1.5;
 
-/// The platforms in the order that the host counts them.
+/// The platforms in the order that the host counts them, with their places: one can already
+/// fall in the frame in which it appears.
 #[derive(Resource, Debug, Default)]
-pub(in super::super) struct Platforms(Vec<Entity>);
+pub(in super::super) struct Platforms(Vec<(Entity, Transform)>);
 
 /// A platform on its way down.
 #[derive(Component, Debug, Clone, Copy)]
@@ -67,26 +69,24 @@ pub(in super::super) fn follow(
     mut news: MessageReader<OnlineNews>,
     parts: Res<Parts>,
     mut platforms: ResMut<Platforms>,
-    bodies: Query<&Transform, With<OfMap>>,
     mut cues: MessageWriter<MapCue>,
 ) {
     for packet in mode_packets(&mut news) {
         match packet {
             HostPacket::Pieces { count } => {
-                let Some(middle) = parts
-                    .find(|kind| kind == PartKind::StartPlatform)
-                    .and_then(|part| parts.entity(part))
-                else {
+                let middle =
+                    place(&parts, 0).and_then(|(part, pose)| Some((parts.entity(part)?, pose)));
+                let Some(middle) = middle else {
                     continue;
                 };
-                for old in platforms.0.drain(..).filter(|&old| old != middle) {
+                for (old, _) in platforms.0.drain(..).filter(|old| old.0 != middle.0) {
                     commands.entity(old).try_despawn();
                 }
                 platforms.0.push(middle);
-                let count = usize::try_from(*count).unwrap_or(0).min(MOST);
+                let count = (*count).clamp(0, MOST_PLATFORMS) as usize;
                 platforms.0.extend((1..=count).filter_map(|index| {
                     let (part, pose) = place(&parts, index)?;
-                    Some(parts.spawn(&mut commands, part, pose))
+                    Some((parts.spawn(&mut commands, part, pose), pose))
                 }));
             }
             HostPacket::PieceFall { piece } => {
@@ -96,24 +96,19 @@ pub(in super::super) fn follow(
                 else {
                     continue;
                 };
-                let platform = platforms.0.remove(index);
-                if let Ok(pose) = bodies.get(platform) {
-                    commands.entity(platform).try_insert(Sinking {
-                        left: SINK_SECONDS,
-                        pose: *pose,
-                    });
-                    cues.write(MapCue::PlatformCracks {
-                        place: pose.translation,
-                    });
-                }
+                let (platform, pose) = platforms.0.remove(index);
+                commands.entity(platform).try_insert(Sinking {
+                    left: SINK_SECONDS,
+                    pose,
+                });
+                cues.write(MapCue::PlatformCracks {
+                    place: pose.translation,
+                });
             }
             _ => {}
         }
     }
 }
-
-/// More platforms than any lobby needs.
-const MOST: usize = 1000;
 
 pub(in super::super) fn sink(
     mut commands: Commands,

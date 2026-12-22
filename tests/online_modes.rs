@@ -443,7 +443,13 @@ fn stage_map() -> Value {
         }]),
     );
     (0..5).fold(map, |map, index| {
-        with_part(map, button(index), json!([]), json!([]))
+        let plate = json!([{
+            "kind": "stage_button",
+            "index": index,
+            "part": index + 1,
+            "shape": volume([-0.5, 0.65, 1.5], [0.6, 0.6, 0.33]),
+        }]);
+        with_part(map, button(index), json!([]), plate)
     })
 }
 
@@ -496,8 +502,8 @@ fn the_stage_is_only_open_for_whose_turn_it_is() {
     let Some(button) = button else {
         return;
     };
-    let x = -4.0 + 2.0 * button as f32;
-    game.stand_at(x, -37.5);
+    let x = -4.0 + 2.0 * button as f32 - 0.5;
+    game.stand_at(x, -37.0);
     game.tap(KeyCode::KeyE);
     game.run(0.1);
     assert!(game.round().facts().pressed.contains(&button));

@@ -6,7 +6,8 @@ use super::controls::Controls;
 use super::map::{MapFacts, MapWorld, Path};
 use super::others::OtherPlayer;
 use crate::controller::{FpsCamera, FpsLook, FpsSettings};
-use crate::net::packet::{ModeState, PlayerId};
+use crate::net::convert::vector;
+use crate::net::packet::PlayerId;
 use crate::net::round::Round;
 use bevy::prelude::*;
 
@@ -59,29 +60,34 @@ pub struct Death {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Orbit {
-    /// Nobody yet, or the player has left.
+    /// Nobody yet, or nobody lives.
     pub player: Option<PlayerId>,
+    /// The player's place in the list of the living, when they were chosen (`spectatingId`).
+    place: usize,
     center: Vec3,
-    /// Where the mouse has turned the camera, in degrees like [`FpsLook`].
-    yaw: f32,
-    pitch: f32,
     rotation: Quat,
     /// Metres behind the player.
     distance: f32,
+    /// The picture that stays on the screen until somebody can be watched.
+    rest: Option<Transform>,
 }
 
-impl Default for Orbit {
-    fn default() -> Self {
+impl Orbit {
+    fn starting_at(rest: Option<Transform>) -> Self {
         Self {
             player: None,
+            place: 0,
             center: Vec3::ZERO,
-            yaw: 0.0,
-            pitch: 0.0,
             rotation: Quat::IDENTITY,
             distance: ORBIT_DISTANCE,
+            rest,
         }
     }
 }
+
+/// The pause menu is open, and the camera of a watcher stands still. The game sets it.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Paused(pub bool);
 
 impl View {
     pub(super) fn death(body: Vec3, camera: &Transform) -> Self {
@@ -105,17 +111,25 @@ impl View {
         if let Self::Overview { watch, .. } = self {
             *watch = true;
         } else {
-            *self = Self::Watching(Orbit::default());
+            *self = Self::Watching(Orbit::starting_at(None));
         }
     }
 
     /// The player has seen enough of the map.
     pub fn skip_overview(&mut self) {
-        if let Self::Overview { watch, .. } = *self {
-            *self = Self::Eyes;
-            if watch {
-                self.start_watching();
-            }
+        if let Some(next) = self.after_overview() {
+            *self = next;
+        }
+    }
+
+    fn after_overview(&self) -> Option<Self> {
+        match *self {
+            Self::Overview {
+                watch: true,
+                camera,
+            } => Some(Self::Watching(Orbit::starting_at(camera))),
+            Self::Overview { .. } => Some(Self::Eyes),
+            _ => None,
         }
     }
 
@@ -178,73 +192,83 @@ fn look_rotation(yaw: f32, pitch: f32) -> Quat {
     Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0)
 }
 
-/// Moves the camera on by one frame.
+/// Moves the camera on by one frame. `turned` is where the mouse has turned the camera
+/// around the others, in degrees like [`FpsLook`]: it stays for the whole map, whoever is
+/// watched (`MoveCamera.desiredSpectateRotation`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn steer(
     time: Res<Time>,
     controls: Controls,
     world: MapWorld,
+    paused: Res<Paused>,
     mut online: ResMut<Online>,
     mut view: ResMut<View>,
     bodies: Query<(&OtherPlayer, &Transform)>,
     mut looks: Query<&mut FpsLook>,
+    cameras: Query<&Transform, With<FpsCamera>>,
+    mut turned: Local<Vec2>,
 ) {
     let seconds = time.delta_secs();
-    let next = match &mut *view {
-        View::Eyes => None,
-        View::Overview { camera, .. } => {
-            if let Some(overview) = &world.facts.overview {
-                let camera = camera.get_or_insert_with(|| overview.start());
-                overview.advance(camera, seconds);
+    // The picture of the last frame, wherever it came from.
+    let shown = cameras.iter().next().copied().unwrap_or_default();
+    // Whoever begins to watch chooses somebody, or flies away, in the same frame.
+    for _ in 0..2 {
+        let next = match &mut *view {
+            View::Eyes => None,
+            View::Overview { camera, .. } => {
+                *turned = Vec2::ZERO;
+                if let Some(overview) = &world.facts.overview {
+                    let camera = camera.get_or_insert_with(|| overview.start());
+                    overview.advance(camera, seconds);
+                }
+                let is_over = online.round().is_none_or(overview_is_over);
+                view.after_overview().filter(|_| is_over)
             }
-            if online.round().is_none_or(overview_is_over) {
-                view.skip_overview();
+            View::Dying(death) => {
+                death.advance(seconds);
+                (death.left <= 0.0).then(|| View::Watching(Orbit::starting_at(Some(shown))))
             }
-            None
-        }
-        View::Dying(death) => {
-            death.advance(seconds);
-            (death.left <= 0.0).then(|| View::Watching(Orbit::default()))
-        }
-        View::Watching(_) if controls.wants_to_fly() => {
-            let camera = view.camera().unwrap_or_default();
-            let (yaw, pitch, _) = camera.rotation.to_euler(EulerRot::YXZ);
-            for mut look in &mut looks {
-                look.yaw = yaw.to_degrees();
-                look.pitch = pitch.to_degrees();
+            View::Watching(_) if controls.wants_to_fly() => {
+                let (yaw, pitch, _) = shown.rotation.to_euler(EulerRot::YXZ);
+                for mut look in &mut looks {
+                    look.yaw = yaw.to_degrees();
+                    look.pitch = pitch.to_degrees();
+                }
+                Some(View::Flying {
+                    position: shown.translation,
+                })
             }
-            Some(View::Flying {
-                position: camera.translation,
-            })
-        }
-        View::Watching(orbit) => {
-            orbit.choose(&mut online, &controls);
-            if let Some((_, body)) = bodies.iter().find(|(id, _)| Some(id.0) == orbit.player) {
-                orbit.center = body.translation;
+            View::Watching(orbit) => {
+                orbit.rest.get_or_insert(shown);
+                if !paused.0 && orbit.choose(&mut online, &controls) {
+                    orbit.find(&online, &bodies);
+                    let turn = controls.motion() * ORBIT_SENSITIVITY;
+                    *turned -= turn;
+                    orbit.advance(seconds, look_rotation(turned.x, turned.y), &world);
+                }
+                None
             }
-            let turn = controls.motion() * ORBIT_SENSITIVITY;
-            orbit.yaw -= turn.x;
-            orbit.pitch -= turn.y;
-            orbit.advance(seconds, &world);
-            None
+            View::Flying { position } => {
+                let look = looks.iter().next();
+                let rotation =
+                    look.map_or(Quat::IDENTITY, |look| look_rotation(look.yaw, look.pitch));
+                *position += controls.flight(rotation) * seconds;
+                controls
+                    .wants_somebody_else()
+                    .map(|_| View::Watching(Orbit::starting_at(Some(shown))))
+            }
+        };
+        match next {
+            Some(next) => *view = next,
+            None => break,
         }
-        View::Flying { position } => {
-            let look = looks.iter().next();
-            let rotation = look.map_or(Quat::IDENTITY, |look| look_rotation(look.yaw, look.pitch));
-            *position += controls.flight(rotation) * seconds;
-            controls
-                .wants_somebody_else()
-                .map(|_| View::Watching(Orbit::default()))
-        }
-    };
-    if let Some(next) = next {
-        *view = next;
     }
 }
 
 /// `IntroUI` and `MapCamera`: the picture ends shortly before the round, and there is none
 /// where nobody waits for a round.
 fn overview_is_over(round: &Round) -> bool {
-    round.phase() != ModeState::Freeze
+    !round.is_ahead()
         || round
             .seconds_left()
             .is_none_or(|seconds| seconds <= OVERVIEW_END)
@@ -262,43 +286,53 @@ impl Death {
 }
 
 impl Orbit {
-    /// Follows the clicks, and finds somebody new when the watched player has left.
-    fn choose(&mut self, online: &mut Online, controls: &Controls) {
+    /// Follows the clicks, and finds somebody new when the watched player has left. Returns
+    /// whether there is somebody to look at.
+    fn choose(&mut self, online: &mut Online, controls: &Controls) -> bool {
         let Some(round) = online.round() else {
-            return;
+            return false;
         };
-        let present = self.player.filter(|&id| round.player(id).is_some());
-        let (new, fresh) = match (present, controls.wants_somebody_else()) {
-            (Some(current), Some(forward)) => (round.next_to_watch(Some(current), forward), false),
-            (Some(current), None) => (Some(current), false),
-            (None, _) => (round.next_to_watch(None, true), true),
+        let is_there = self.player.is_some_and(|id| round.player(id).is_some());
+        let next = match controls.wants_somebody_else() {
+            None if is_there => return true,
+            Some(forward) if is_there => round.next_to_watch(Some(self.place), forward),
+            _ => round.next_to_watch(None, true),
         };
-        if new == self.player {
-            return;
+        let Some((place, player)) = next else {
+            return is_there;
+        };
+        if !is_there {
+            *self = Self::starting_at(self.rest);
         }
-        if fresh {
-            *self = Self {
-                yaw: self.yaw,
-                pitch: self.pitch,
-                center: self.center,
-                ..Self::default()
-            };
-        }
-        self.player = new.or(self.player);
-        if let Some(player) = new {
+        self.place = place;
+        if self.player != Some(player) {
+            self.player = Some(player);
             online.act(|client, link| client.watch(link, player));
+        }
+        true
+    }
+
+    /// Looks where the watched player is.
+    fn find(&mut self, online: &Online, bodies: &Query<(&OtherPlayer, &Transform)>) {
+        let Some(player) = self.player else {
+            return;
+        };
+        let body = bodies.iter().find(|(other, _)| other.0 == player);
+        let sent = || Some(vector(online.round()?.player(player)?.body.position));
+        if let Some(center) = body.map(|(_, body)| body.translation).or_else(sent) {
+            self.center = center;
         }
     }
 
-    fn advance(&mut self, seconds: f32, world: &MapWorld) {
+    fn advance(&mut self, seconds: f32, desired: Quat, world: &MapWorld) {
         let share = (seconds * ORBIT_TURN_SPEED).min(1.0);
-        let desired = look_rotation(self.yaw, self.pitch);
         self.rotation = self.rotation.lerp(desired, share);
         let back = Path {
             from: self.center,
             direction: Dir3::new(self.rotation * Vec3::Z).unwrap_or(Dir3::Z),
             length: ORBIT_DISTANCE,
             thickness: ORBIT_THICKNESS,
+            is_body: false,
         };
         let room = world.obstacle(back).map_or(ORBIT_DISTANCE, |wall| {
             (wall.distance - ORBIT_MARGIN).clamp(0.0, ORBIT_DISTANCE)
@@ -321,7 +355,10 @@ impl View {
             Self::Overview { camera, .. } => *camera,
             Self::Dying(death) => Some(death.camera),
             // Until somebody can be watched, the camera stays where it is.
-            Self::Watching(orbit) => orbit.player.map(|_| orbit.camera()),
+            Self::Watching(orbit) => match orbit.player {
+                Some(_) => Some(orbit.camera()),
+                None => orbit.rest,
+            },
             Self::Flying { position } => Some(Transform::from_translation(*position)),
         }
     }

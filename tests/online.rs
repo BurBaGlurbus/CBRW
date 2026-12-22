@@ -31,13 +31,16 @@ fn a_player_falls_into_the_lobby_and_everybody_sees_the_walk() {
     assert!((landed.y - STANDING).abs() < 0.05, "{landed}");
     assert!(game.get::<Transform>().translation.distance(landed) < 0.05);
 
-    // The view starts along the packets' +z, which is Bevy's -z.
+    // The first look goes towards the middle of the map.
+    let to_middle = -landed.with_y(0.0).normalize();
     game.press(KeyCode::KeyW);
     game.run(2.0);
     game.release(KeyCode::KeyW);
     game.run(1.0);
     let walked = game.position();
-    assert!(walked.z < landed.z - 8.0, "{landed} -> {walked}");
+    let way = (walked - landed).with_y(0.0);
+    assert!(way.length() > 8.0, "{landed} -> {walked}");
+    assert!(way.angle_between(to_middle) < 0.02, "{landed} -> {walked}");
     let seen = game.bots[0]
         .round()
         .player(ME)
@@ -231,11 +234,11 @@ fn a_lobby_that_ends_leaves_nothing_behind() {
 fn this_players_punch_pushes_whoever_is_in_front() {
     let mut game = Game::practice(&[FRIEND, STRANGER]);
     game.wait_for_everybody();
-    game.stand_at(0.0, 0.0);
-    // Packets have the opposite z.
+    // Packets have the opposite z. The two would push this player away on their way.
     game.bots[0].go_to(Vec3::new(0.3, STANDING, 2.5));
     game.bots[1].go_to(Vec3::new(0.0, STANDING, -2.0));
     game.run(1.0);
+    game.stand_at(0.0, 0.0);
     game.click(MouseButton::Left);
     game.run(0.1);
     assert_eq!(game.cues(), [CombatCue::Punched]);
@@ -260,9 +263,9 @@ fn this_players_punch_pushes_whoever_is_in_front() {
 #[test]
 fn a_bat_hits_after_a_moment_and_not_through_walls() {
     let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
-    game.stand_at(0.0, 0.0);
     game.bots[0].go_to(Vec3::new(0.2, STANDING, 3.0));
     game.run(1.0);
+    game.stand_at(0.0, 0.0);
     game.click(MouseButton::Left);
     game.run(0.1);
     assert_eq!(game.cues(), [CombatCue::Used { item: BAT }]);

@@ -30,6 +30,11 @@ pub trait Link: Send + Sync {
     /// Everybody in the lobby, this player included.
     fn members(&self) -> Vec<PlayerId>;
 
+    /// How often this player has left the lobby since we came in. Whoever goes and returns
+    /// between two looks at [`members`](Self::members) is new for everybody, although the
+    /// list is the same.
+    fn departures(&self, player: PlayerId) -> u32;
+
     /// The lobby owner, who is the host.
     fn owner(&self) -> PlayerId;
 
@@ -70,12 +75,14 @@ struct LobbyState {
     members: Vec<PlayerId>,
     names: HashMap<PlayerId, String>,
     data: HashMap<String, String>,
+    departures: HashMap<PlayerId, u32>,
     inbox: HashMap<PlayerId, VecDeque<Incoming>>,
     /// Pairs that cannot reach each other, lower id first.
     blocked: HashSet<(PlayerId, PlayerId)>,
     drop_every: Option<u32>,
     unreliable_sent: u32,
-    sent: Vec<Sent>,
+    /// Everything that has been sent, if somebody wants to know.
+    log: Option<Vec<Sent>>,
 }
 
 /// A message that went through a [`MemoryLobby`].
@@ -95,6 +102,13 @@ fn pair(a: PlayerId, b: PlayerId) -> (PlayerId, PlayerId) {
 impl MemoryLobby {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Remembers all messages for [`Self::take_sent`].
+    pub fn recorded() -> Self {
+        let lobby = Self::default();
+        lobby.state().log = Some(Vec::new());
+        lobby
     }
 
     fn state(&self) -> MutexGuard<'_, LobbyState> {
@@ -118,6 +132,7 @@ impl MemoryLobby {
         let mut lobby = self.state();
         lobby.members.retain(|&member| member != player);
         lobby.inbox.remove(&player);
+        *lobby.departures.entry(player).or_default() += 1;
     }
 
     pub fn set_data(&self, key: &str, value: &str) {
@@ -141,7 +156,8 @@ impl MemoryLobby {
 
     /// Takes the log of everything sent since the last call.
     pub fn take_sent(&self) -> Vec<Sent> {
-        std::mem::take(&mut self.state().sent)
+        let mut lobby = self.state();
+        lobby.log.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Puts raw bytes into a player's inbox, for damaged and forged messages.
@@ -165,6 +181,11 @@ impl Link for MemoryLink {
 
     fn members(&self) -> Vec<PlayerId> {
         self.lobby.state().members.clone()
+    }
+
+    fn departures(&self, player: PlayerId) -> u32 {
+        let lobby = self.lobby.state();
+        lobby.departures.get(&player).copied().unwrap_or(0)
     }
 
     fn owner(&self) -> PlayerId {
@@ -194,13 +215,15 @@ impl Link for MemoryLink {
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {
         let from = self.me;
         let mut lobby = self.lobby.state();
-        lobby.sent.push(Sent {
-            from,
-            to,
-            channel,
-            delivery,
-            bytes: message.to_vec(),
-        });
+        if let Some(log) = &mut lobby.log {
+            log.push(Sent {
+                from,
+                to,
+                channel,
+                delivery,
+                bytes: message.to_vec(),
+            });
+        }
         if lobby.blocked.contains(&pair(from, to)) || !lobby.members.contains(&from) {
             return;
         }

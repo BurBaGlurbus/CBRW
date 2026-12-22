@@ -21,6 +21,7 @@ pub struct Solid;
 
 /// The host names the stones that hold by their place in the list, and broken ones by their
 /// number as an object.
+#[allow(clippy::type_complexity)]
 pub(in super::super) fn follow(
     mut commands: Commands,
     mut news: MessageReader<OnlineNews>,
@@ -79,7 +80,7 @@ fn break_stone(
 /// A false stone breaks under the first player who touches it (`GlassBreak.OnTriggerEnter`
 /// `0x1084010`). Only this player's own steps are told to the host; everybody else tells
 /// theirs.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in super::super) fn step(
     mut commands: Commands,
     mut online: ResMut<Online>,

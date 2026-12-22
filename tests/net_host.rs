@@ -110,6 +110,7 @@ impl Seat {
             position,
             yaw: 0.0,
             pitch: 0.0,
+            velocity: self.velocity,
         };
         Some(OwnBody {
             movement,
@@ -198,7 +199,7 @@ impl Game {
     }
 
     fn with_host(open: impl FnOnce(&MemoryLink) -> Host) -> Self {
-        let lobby = MemoryLobby::new();
+        let lobby = MemoryLobby::recorded();
         let seat = Seat::new(&lobby, 1, 0.0);
         Self {
             host: open(&seat.link).with_seed(5),

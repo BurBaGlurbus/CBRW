@@ -1,7 +1,7 @@
 //! Red Light Green Light, Stepping Stones and Race: players have to reach a place in time.
 
 use super::super::super::clock::Repeat;
-use super::super::super::facts::share;
+use super::super::super::facts::race_places;
 use super::super::super::packet::{HostPacket, ModeState, PlayerId};
 use super::super::{Host, World};
 use super::{Rules, take_due};
@@ -42,16 +42,6 @@ impl RedLight {
             scan: Repeat::after(now, SCAN),
             seen: BTreeMap::new(),
         }
-    }
-}
-
-/// How many players a race lets through (`GameModeRace` `0x1862FF0`).
-pub(super) fn race_places(players: usize) -> usize {
-    match players {
-        0..4 => 1,
-        4 => 2,
-        5 => 3,
-        _ => share(players, 0.7),
     }
 }
 

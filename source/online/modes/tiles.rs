@@ -28,7 +28,12 @@ pub struct Tile {
 
 /// Who stands on which tile.
 #[derive(Resource, Debug, Default)]
-pub(in super::super) struct Standing(BTreeSet<(PlayerId, i32)>);
+pub(in super::super) struct Standing {
+    touched: BTreeSet<(PlayerId, i32)>,
+    /// The same as far as the tiles know it: they only notice while the round runs
+    /// (`Tile.OnTriggerExit` `0x1446F30`).
+    loaded: BTreeSet<(PlayerId, i32)>,
+}
 
 /// Every tile of a new map gets its number.
 pub(in super::super) fn number_tiles(
@@ -84,23 +89,29 @@ pub(in super::super) fn step(
         .iter()
         .map(|place| (me, place))
         .chain(others.iter().map(|(player, place)| (player.0, place)));
-    let mut now_standing = BTreeSet::new();
+    let mut touched = BTreeSet::new();
     for (player, place) in bodies {
-        now_standing.extend(world.tiles_at(place.0).map(|tile| (player, tile)));
+        touched.extend(world.tiles_at(place.0).map(|tile| (player, tile)));
     }
+    if touched == standing.touched {
+        return;
+    }
+    let standing = &mut *standing;
     if round.phase() == ModeState::Playing {
-        for &(player, tile) in now_standing.difference(&standing.0) {
+        for &(player, tile) in touched.difference(&standing.touched) {
             if let Some(&team) = round.facts().teams.get(&player) {
                 paint(&mut tiles, tile, team);
             }
             if player == me {
                 cues.write(MapCue::TileTouched);
             }
+            standing.loaded.insert((player, tile));
+        }
+        for left in standing.touched.difference(&touched) {
+            standing.loaded.remove(left);
         }
     }
-    if standing.0 != now_standing {
-        standing.0 = now_standing;
-    }
+    standing.touched = touched;
 }
 
 /// Tiles give way under the players' feet.
@@ -112,7 +123,8 @@ pub(in super::super) fn sink(
 ) {
     let step = SPEED * time.delta_secs();
     for (piece, mut tile, mut place) in &mut tiles {
-        let is_loaded = standing.0.iter().any(|&(_, index)| index == tile.index);
+        let mut loaded = standing.loaded.iter();
+        let is_loaded = loaded.any(|&(_, index)| index == tile.index);
         let goal = if is_loaded { DEPTH } else { 0.0 };
         if tile.sunk == goal {
             continue;

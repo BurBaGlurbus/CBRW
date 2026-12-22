@@ -183,18 +183,15 @@ fn packet_numbers_are_unique_and_complete() {
 
 #[test]
 fn damaged_messages_are_refused_without_panicking() {
-    let too_short = HostPacket::decode(&[1, 0, 0]);
-    assert!(matches!(too_short, Err(DecodeError::TooShort { .. })));
-    let wrong_length = hex("63000000 0f000000");
-    assert_eq!(
-        HostPacket::decode(&wrong_length),
-        Err(DecodeError::Length {
-            declared: 0x63,
-            received: 4
-        })
-    );
-    let negative_length = hex("ffffffff 0f000000");
-    assert!(HostPacket::decode(&negative_length).is_err());
+    for too_short in ["", "010000", "04000000", "04000000 0b0000"] {
+        let too_short = HostPacket::decode(&hex(too_short));
+        assert!(matches!(too_short, Err(DecodeError::TooShort { .. })));
+    }
+    // Steam already knows how long a message is, so nobody compares that with the header.
+    for length in ["04000000", "63000000", "ffffffff"] {
+        let packet = HostPacket::decode(&hex(&format!("{length} 0b000000")));
+        assert_eq!(packet, Ok(HostPacket::EnterGame));
+    }
     assert_eq!(
         HostPacket::decode(&message(79, &[])),
         Err(DecodeError::UnknownPacket(79))

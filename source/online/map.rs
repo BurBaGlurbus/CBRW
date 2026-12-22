@@ -185,6 +185,10 @@ impl Volume {
         .unwrap_or(false)
     }
 
+    pub fn middle(&self, carrier: &Transform) -> Vec3 {
+        carrier.transform_point(self.center)
+    }
+
     /// How far a ray flies until it meets the shape.
     pub fn meets_ray(&self, carrier: &Transform, from: Vec3, to: Dir3, length: f32) -> Option<f32> {
         let center = carrier.transform_point(self.center);
@@ -300,6 +304,8 @@ pub enum SignKind {
     Countdown,
 }
 
+type AnyPlayer = Or<(With<PlayerLayer>, With<FpsController>)>;
+
 /// The map as the host's rules see it. They count in the packets' axes.
 #[derive(SystemParam)]
 pub struct MapWorld<'w, 's> {
@@ -307,6 +313,7 @@ pub struct MapWorld<'w, 's> {
     parts: Res<'w, Parts>,
     spatial: SpatialQuery<'w, 's>,
     not_ground: Query<'w, 's, (), NotGround>,
+    players: Query<'w, 's, (), AnyPlayer>,
     statue: Query<'w, 's, (), With<OfStatue>>,
 }
 
@@ -318,6 +325,9 @@ pub struct Path {
     pub length: f32,
     /// Radius of the ball.
     pub thickness: f32,
+    /// Something that really flies there also meets what it touches at the start. Unity's
+    /// casts overlook that.
+    pub is_body: bool,
 }
 
 /// What a [`Path`] has met.
@@ -360,46 +370,67 @@ impl MapWorld<'_, '_> {
         self.first(path, &|entity| !self.not_ground.contains(entity))
     }
 
-    /// The first of the wanted bodies on the way. Like Unity's casts, a ball does not see
-    /// what it already touches at the start.
+    /// The first of the wanted bodies on the way.
     pub fn first(&self, path: Path, wanted: &dyn Fn(Entity) -> bool) -> Option<Contact> {
         let filter = SpatialQueryFilter::default();
-        if path.thickness <= 0.0 {
-            return self
-                .spatial
-                .cast_ray_predicate(
-                    path.from,
-                    path.direction,
-                    path.length,
-                    true,
-                    &filter,
-                    wanted,
-                )
-                .map(|hit| Contact {
-                    entity: hit.entity,
-                    distance: hit.distance,
-                    normal: hit.normal,
-                });
-        }
-        let config = ShapeCastConfig {
-            ignore_origin_penetration: true,
-            ..ShapeCastConfig::from_max_distance(path.length)
+        let ball = (path.thickness > 0.0).then(|| Collider::sphere(path.thickness));
+        // (Avian's `ignore_origin_penetration` still reports what the ball moves towards.)
+        let touched = match &ball {
+            _ if path.is_body => Vec::new(),
+            Some(ball) => {
+                self.spatial
+                    .shape_intersections(ball, path.from, Quat::IDENTITY, &filter)
+            }
+            None => self.spatial.point_intersections(path.from, &filter),
         };
-        self.spatial
-            .cast_shape_predicate(
-                &Collider::sphere(path.thickness),
+        let wanted = |entity| wanted(entity) && !touched.contains(&entity);
+        let Some(ball) = ball else {
+            let hit = self.spatial.cast_ray_predicate(
                 path.from,
-                Quat::IDENTITY,
                 path.direction,
-                &config,
+                path.length,
+                true,
                 &filter,
-                wanted,
-            )
-            .map(|hit| Contact {
+                &wanted,
+            )?;
+            return Some(Contact {
                 entity: hit.entity,
                 distance: hit.distance,
-                normal: hit.normal1,
-            })
+                normal: hit.normal,
+            });
+        };
+        let hit = self.spatial.cast_shape_predicate(
+            &ball,
+            path.from,
+            Quat::IDENTITY,
+            path.direction,
+            &ShapeCastConfig::from_max_distance(path.length),
+            &filter,
+            &wanted,
+        )?;
+        Some(Contact {
+            entity: hit.entity,
+            distance: hit.distance,
+            normal: hit.normal1,
+        })
+    }
+
+    /// Whether a ball at the soles of a player touches the ground, a loose object or somebody
+    /// else.
+    pub fn carries(&self, player: Entity, soles: Vec3, radius: f32) -> bool {
+        let mut is_carried = false;
+        self.spatial.shape_intersections_callback(
+            &Collider::sphere(radius),
+            soles,
+            Quat::IDENTITY,
+            &SpatialQueryFilter::default(),
+            |entity| {
+                is_carried = entity != player
+                    && (!self.not_ground.contains(entity) || self.players.contains(entity));
+                !is_carried
+            },
+        );
+        is_carried
     }
 
     fn somewhere_in(&self, zone: &SpawnZone, random: &mut Rng) -> Option<Vec3> {
@@ -490,6 +521,7 @@ impl World for MapWorld<'_, '_> {
             direction,
             length: length - BODY_RADIUS,
             thickness: STATUE_SIGHT,
+            is_body: false,
         };
         let in_the_way =
             |entity| !self.not_ground.contains(entity) && !self.statue.contains(entity);

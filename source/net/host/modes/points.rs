@@ -42,17 +42,6 @@ impl Tiles {
     }
 }
 
-/// `GameModeKing` `0x13ADFD0`.
-fn losers(players: usize) -> usize {
-    match players {
-        0 | 1 => 0,
-        2 => 1,
-        3 => 2,
-        4 | 5 => 3,
-        _ => share(players, 0.3),
-    }
-}
-
 impl Host {
     pub(super) fn run_points(&mut self) {
         let now = self.now;
@@ -77,30 +66,13 @@ impl Host {
         self.tell_all(&packet);
     }
 
-    /// Players with the same score stay or go together (`0x13AE4B0`).
+    /// `GameModeKing.OnRoundOver` `0x13AE4B0`.
     pub(super) fn eliminate_lowest(&mut self) {
-        let mut left = losers(self.living().len());
-        while left > 0 {
-            let Some(facts) = self.round.as_ref().map(|round| round.facts()) else {
-                return;
-            };
-            let score = |player: &PlayerId| facts.scores.get(player).copied().unwrap_or(0);
-            let living = self.living();
-            let Some(lowest) = living.iter().map(score).min() else {
-                return;
-            };
-            let group: Vec<PlayerId> = living
-                .iter()
-                .copied()
-                .filter(|player| score(player) == lowest)
-                .collect();
-            if group.len() > left {
-                return;
-            }
-            left -= group.len();
-            for player in group {
-                self.eliminate(player, Vec3::ZERO);
-            }
+        let living = self.living();
+        let facts = self.round.as_ref().map(|round| round.facts());
+        let losers = facts.map(|facts| facts.losers(&living));
+        for player in losers.unwrap_or_default() {
+            self.eliminate(player, Vec3::ZERO);
         }
     }
 

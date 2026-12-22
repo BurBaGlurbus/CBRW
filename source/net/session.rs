@@ -6,13 +6,14 @@
 //! [`Session::scene_started`]).
 
 use super::clock::Repeat;
+use super::items::SNOWBALL;
 use super::lobby::key;
 use super::movement::Movement;
 use super::packet::{
     CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, HostPacket, LeaveReason, LoadingState,
     PeerPacket, PlayerId,
 };
-use super::tables::net_mode;
+use super::tables::{ModeKind, net_map, net_mode};
 use super::transport::{Connection, Incoming, Link};
 use super::wire::Blob;
 use bevy::math::Vec3;
@@ -30,8 +31,17 @@ const FADE: f64 = 0.5;
 const ENTER_REQUEST: f64 = 1.0;
 /// Seconds after which a player enters although the host does not say that it is there.
 const ENTER_PATIENCE: f64 = 4.0;
+/// When its patience ends, the host opens the door before it goes through it: it notices this
+/// at its own next request, fades out and builds the map.
+const HOST_ARRIVAL: f64 = 2.0;
+/// So many requests in a row stay without an answer only when the host does not know this
+/// player, for example after a ban (`ServerHandle.PlayerRequestEnterGame` `0xBEB2C0`).
+const MOST_UNANSWERED: u32 = 15;
 /// `GameManager.RequestSpawn` `0xE2B0F0`.
 const SPAWN_REQUEST: f64 = 5.0;
+/// Seconds between two questions for the platforms of The Floor Is Lava. The original asks
+/// only once and then misses them when the host has not been in the map yet.
+const PIECES_REQUEST: f64 = 5.0;
 /// `NetStatus.SlowUpdate` `0xE0EFF0`.
 const PING: f64 = 2.5;
 /// `NetStatus.SlowerUpdate` `0xE13CC0`.
@@ -73,6 +83,10 @@ pub enum Leaving {
     Told(LeaveReason),
     /// The host is gone. Steam hands the lobby to somebody else, but the game ends.
     HostLeft,
+    /// The host has not let this player in for a long time, nor said why.
+    NoAnswer,
+    /// Steam no longer counts this player among the members. The original does not notice.
+    LostLobby,
 }
 
 /// What the game has to do or show.
@@ -106,6 +120,8 @@ pub enum Event {
 struct Member {
     /// This player has opened the connection.
     greeted: bool,
+    /// [`Link::departures`] when this member was noticed.
+    departures: u32,
 }
 
 pub struct Session {
@@ -115,6 +131,8 @@ pub struct Session {
     /// The host passes movement on, so nobody else needs to be contacted.
     relay: bool,
     stage: Stage,
+    /// The world of the last round is still there while the screen gets dark.
+    fading: bool,
     map: Option<(i32, i32)>,
     members: BTreeMap<PlayerId, Member>,
     streamer_mode: bool,
@@ -122,6 +140,8 @@ pub struct Session {
     loading_starts: Option<f64>,
     /// When the host opened the door, which the loading screen notices at its next request.
     admitted_at: Option<f64>,
+    /// The host opened it for everybody while this computer was still loading.
+    unasked: bool,
     /// Requests to enter that the host has not answered.
     unanswered: u32,
     /// The host's last answer was that it still loads the map itself.
@@ -130,12 +150,15 @@ pub struct Session {
     inventory_wanted: bool,
     /// This player has a body or watches.
     spawned: bool,
+    /// The host has not said yet how many platforms there are.
+    pieces_wanted: bool,
     entered_at: f64,
     now: f64,
     connection_check: Repeat,
     map_request: Repeat,
     enter_request: Repeat,
     spawn_request: Repeat,
+    pieces_request: Repeat,
     ping: Repeat,
     ping_report: Repeat,
     /// Round trip times in milliseconds, newest first.
@@ -150,21 +173,25 @@ impl Session {
             host: link.owner(),
             relay: link.lobby_data(key::MOVEMENT_RELAY).is_some(),
             stage: Stage::WaitingForMap,
+            fading: false,
             map: None,
             members: BTreeMap::new(),
             streamer_mode,
             loading_starts: None,
             admitted_at: None,
+            unasked: false,
             unanswered: 0,
             host_loads: false,
             inventory_wanted: true,
             spawned: false,
+            pieces_wanted: false,
             entered_at: now,
             now,
             connection_check: Repeat::after(now, CONNECTION_CHECK),
             map_request: Repeat::after(now, MAP_REQUEST),
             enter_request: Repeat::at_once(ENTER_REQUEST),
             spawn_request: Repeat::at_once(SPAWN_REQUEST),
+            pieces_request: Repeat::at_once(PIECES_REQUEST),
             ping: Repeat::after(now, PING),
             ping_report: Repeat::after(now, PING_REPORT),
             pings: VecDeque::new(),
@@ -173,6 +200,12 @@ impl Session {
 
     pub fn stage(&self) -> Stage {
         self.stage
+    }
+
+    /// Whether the world of a round goes on. It does so for another half second after the
+    /// host has announced the next map, but then nothing that happens there counts.
+    pub fn world_runs(&self) -> bool {
+        self.stage == Stage::InRound || self.fading
     }
 
     pub fn host(&self) -> PlayerId {
@@ -246,7 +279,9 @@ impl Session {
         }
         self.stage = Stage::InRound;
         self.spawn_request = Repeat::after(self.now, SPAWN_REQUEST);
+        self.pieces_request = Repeat::after(self.now, PIECES_REQUEST);
         let mode = self.map.and_then(|(_, mode)| net_mode(mode));
+        self.pieces_wanted = mode.is_some_and(|mode| mode.kind == ModeKind::FallingPlatforms);
         if mode.is_some_and(|mode| !mode.kind.is_free_play()) {
             // `GameMode.Init` `0x105C880`; the lobby and practice have their own.
             self.send(link, &ClientPacket::RequestFreezeTime);
@@ -257,22 +292,38 @@ impl Session {
         true
     }
 
-    /// Sends a packet to the host. Returns `false` for what an unmodified game never sends:
-    /// the host would ban this player for it.
+    /// Sends a packet to the host. Returns `false` for what must not be sent now or at all.
     pub fn send(&self, link: &mut dyn Link, packet: &ClientPacket) -> bool {
-        let allowed = match *packet {
-            ClientPacket::UseItem { item, .. } => item >= 0 && !FORBIDDEN_ITEMS.contains(&item),
-            ClientPacket::DamagePlayer { target, item, .. } => {
-                let by_world = target == self.me && item >= LOWEST_DAMAGE_SOURCE;
-                (item >= 0 || by_world) && !FORBIDDEN_ITEMS.contains(&item)
-            }
-            _ => true,
-        };
+        let allowed = self.may_send(packet);
         if allowed {
             let message = packet.encode();
             link.send(self.host, CHANNEL_TO_HOST, packet.delivery(), &message);
         }
         allowed
+    }
+
+    fn may_send(&self, packet: &ClientPacket) -> bool {
+        let in_round = self.stage == Stage::InRound;
+        match *packet {
+            // An unmodified game never uses these items or numbers, and an unmodified host
+            // bans whoever does.
+            ClientPacket::UseItem { item, .. } => item >= 0 && !FORBIDDEN_ITEMS.contains(&item),
+            ClientPacket::DamagePlayer { target, item, .. } => {
+                let by_world = target == self.me && item >= LOWEST_DAMAGE_SOURCE;
+                in_round && (item >= 0 || by_world) && !FORBIDDEN_ITEMS.contains(&item)
+            }
+            ClientPacket::DamageCrab { item, .. } => item == SNOWBALL,
+            // Between two maps the host would judge these by the round that is over, and
+            // whoever dies then only watches the next one.
+            ClientPacket::RequestAllPlayers
+            | ClientPacket::RequestToSpawn { .. }
+            | ClientPacket::TryInteract { .. }
+            | ClientPacket::PlayerDied { .. }
+            | ClientPacket::RequestFreezeTime
+            | ClientPacket::SpectatingWho { .. }
+            | ClientPacket::GameModeLoaded => in_round,
+            _ => true,
+        }
     }
 
     /// Sends this player's movement to other players.
@@ -291,28 +342,40 @@ impl Session {
     /// Notices who came and who left (`SteamManager.PlayerJoinOrLeave` `0x1156F20`).
     fn follow_members(&mut self, link: &mut dyn Link, events: &mut Vec<Event>) {
         let present = link.members();
-        let gone: Vec<PlayerId> = self
-            .members
-            .keys()
-            .copied()
-            .filter(|player| !present.contains(player))
-            .collect();
-        for player in gone {
-            self.members.remove(&player);
-            link.close(player);
-            events.push(Event::MemberLeft(player));
-            if player == self.host {
-                self.stage = Stage::Left;
-                events.push(Event::Left(Leaving::HostLeft));
-                return;
+        if !present.contains(&self.me) {
+            return self.leave(Leaving::LostLobby, events);
+        }
+        let mut gone: Vec<PlayerId> = Vec::new();
+        for (&player, member) in &self.members {
+            let returned = player != self.me && link.departures(player) != member.departures;
+            if returned || !present.contains(&player) {
+                gone.push(player);
             }
+        }
+        for player in &gone {
+            self.members.remove(player);
+            link.close(*player);
+            events.push(Event::MemberLeft(*player));
+        }
+        // The host can also leave before this player has seen anybody.
+        if gone.contains(&self.host) || !present.contains(&self.host) {
+            return self.leave(Leaving::HostLeft, events);
         }
         for player in present {
             self.members.entry(player).or_insert_with(|| {
                 events.push(Event::MemberJoined(player));
-                Member { greeted: false }
+                Member {
+                    greeted: false,
+                    departures: link.departures(player),
+                }
             });
         }
+    }
+
+    fn leave(&mut self, why: Leaving, events: &mut Vec<Event>) {
+        self.stage = Stage::Left;
+        self.fading = false;
+        events.push(Event::Left(why));
     }
 
     /// Opens connections: to the host at once, to the others when the host has answered.
@@ -350,6 +413,7 @@ impl Session {
         }
         if self.loading_starts.is_some_and(|due| self.now >= due) {
             self.loading_starts = None;
+            self.fading = false;
             self.send(link, &ClientPacket::StartedLoading);
         }
         match self.stage {
@@ -362,7 +426,9 @@ impl Session {
                 if self.may_enter() {
                     self.stage = Stage::Entering;
                     events.push(Event::EnterMap);
-                } else {
+                } else if self.unanswered >= MOST_UNANSWERED {
+                    self.leave(Leaving::NoAnswer, events);
+                } else if !self.unasked {
                     self.unanswered += 1;
                     self.send(link, &ClientPacket::RequestEnterGame);
                 }
@@ -370,6 +436,10 @@ impl Session {
             Stage::InRound => {
                 if !self.spawned && self.spawn_request.is_due(self.now) {
                     self.request_spawn(link);
+                }
+                // Never after the answer: another one would bring back what has fallen.
+                if self.pieces_wanted && self.pieces_request.is_due(self.now) {
+                    self.send(link, &ClientPacket::GameModeLoaded);
                 }
                 if self.ping.is_due(self.now) {
                     let stamp = format!("{:.3}", self.now);
@@ -386,10 +456,19 @@ impl Session {
 
     /// After ten seconds the host lets everybody in, even before it is in the map itself.
     /// It would judge a player who asks for a body then by the round before, which is over.
-    /// So whoever last heard that the host still loads asks once more.
+    /// So whoever last heard that the host still loads asks once more. Whoever has never
+    /// asked must not begin now, because the host would take that as too late and make them
+    /// watch: they wait until it has surely arrived.
     fn may_enter(&self) -> bool {
-        self.admitted_at
-            .is_some_and(|at| !self.host_loads || self.now - at > ENTER_PATIENCE)
+        let Some(at) = self.admitted_at else {
+            return false;
+        };
+        let waited = self.now - at;
+        if self.unasked {
+            waited >= HOST_ARRIVAL
+        } else {
+            !self.host_loads || waited > ENTER_PATIENCE
+        }
     }
 
     fn request_spawn(&self, link: &mut dyn Link) {
@@ -401,17 +480,20 @@ impl Session {
     fn hear_host(&mut self, packet: HostPacket, events: &mut Vec<Event>) {
         match packet {
             HostPacket::LoadMap { map, mode } => {
+                // For numbers that do not exist the original stops here, too, and plays on.
+                if net_map(map).is_none() || net_mode(mode).is_none() {
+                    return;
+                }
                 // A host that is asked twice answers twice (`ClientHandle.LoadMap` `0xD3E920`).
                 let on_the_way = matches!(self.stage, Stage::Loading | Stage::WaitingToEnter);
                 if on_the_way && self.map == Some((map, mode)) {
                     return;
                 }
+                self.fading = self.stage == Stage::InRound;
                 self.stage = Stage::Loading;
                 self.map = Some((map, mode));
+                self.forget_door();
                 self.loading_starts = Some(self.now + FADE);
-                self.admitted_at = None;
-                self.unanswered = 0;
-                self.host_loads = false;
                 self.spawned = false;
                 events.push(Event::LoadMap { map, mode });
             }
@@ -422,33 +504,41 @@ impl Session {
                     events.push(Event::Waiting(state.into()));
                 }
             }
-            // After ten seconds the host lets everybody in. Whoever still loads then must not
-            // ask any more: the host would take that as too late and make them watch.
             HostPacket::EnterGame => {
                 let loading = matches!(self.stage, Stage::Loading | Stage::WaitingToEnter);
                 if !loading || self.loading_starts.is_some() {
                     return;
                 }
-                self.admitted_at.get_or_insert(self.now);
+                if self.admitted_at.is_none() {
+                    self.admitted_at = Some(self.now);
+                    self.unasked = self.stage == Stage::Loading;
+                }
                 if self.unanswered > 0 {
                     self.unanswered -= 1;
                     self.host_loads = false;
                 }
             }
             HostPacket::LobbyClosed { reason } => {
-                self.stage = Stage::Left;
-                events.push(Event::Left(Leaving::Told(reason.into())));
+                self.leave(Leaving::Told(reason.into()), events);
             }
             HostPacket::RequestCosmetics => self.inventory_wanted = true,
             HostPacket::LobbySettings { .. } | HostPacket::SerializedInventory { .. } => {
                 events.push(Event::Host(packet));
             }
-            // Everything else needs the round's world, as in the original.
-            _ if self.stage != Stage::InRound => {}
+            // The win screen can follow on everything, also on the loading screen
+            // (`ClientHandle.ShowWinner` `0xD40DD0`), and people talk there.
             HostPacket::ShowWinner { .. } => {
                 self.stage = Stage::WinScreen;
+                self.fading = false;
+                self.loading_starts = None;
+                self.forget_door();
                 events.push(Event::Host(packet));
             }
+            HostPacket::ChatMessage { .. } if self.stage == Stage::WinScreen => {
+                events.push(Event::Host(packet));
+            }
+            // Everything else needs the round's world, as in the original.
+            _ if !self.world_runs() => {}
             HostPacket::Ping { stamp } => self.measure_ping(&stamp),
             HostPacket::PlayerPosition { player, position } => {
                 if player != self.me {
@@ -461,18 +551,31 @@ impl Session {
                 }
             }
             HostPacket::SpawnPlayer { player, .. } | HostPacket::SpawnSpectator { player } => {
-                self.spawned |= player == self.me;
+                self.spawned |= player == self.me && !self.fading;
+                events.push(Event::Host(packet));
+            }
+            HostPacket::Pieces { .. } => {
+                self.pieces_wanted = false;
                 events.push(Event::Host(packet));
             }
             _ => events.push(Event::Host(packet)),
         }
     }
 
-    /// Movement straight from another player.
+    /// Nobody has been let in yet.
+    fn forget_door(&mut self) {
+        self.admitted_at = None;
+        self.unasked = false;
+        self.unanswered = 0;
+        self.host_loads = false;
+    }
+
+    /// Movement straight from another player. A host that passes movement on does so for the
+    /// others; its own still comes straight from it.
     fn hear_player(&self, message: &Incoming) -> Option<Event> {
         let player = message.from;
-        if self.relay
-            || self.stage != Stage::InRound
+        if (self.relay && player != self.host)
+            || !self.world_runs()
             || player == self.me
             || !self.members.contains_key(&player)
         {

@@ -11,6 +11,7 @@ mod goals;
 mod points;
 mod roles;
 
+use super::super::facts::race_places;
 use super::super::items::{BAT, BOMB, STICK};
 use super::super::packet::{HostPacket, ModeState, PlayerId};
 use super::super::tables::ModeKind;
@@ -63,7 +64,7 @@ impl Rules {
             ModeKind::LightsOut => Self::LightsOut(LightsOut::default()),
             ModeKind::FallingPlatforms => Self::Platforms(Platforms::new(players)),
             ModeKind::TileDrive => Self::Tiles(Tiles::new(now)),
-            ModeKind::Race => Self::Race(goals::race_places(players)),
+            ModeKind::Race => Self::Race(race_places(players)),
             ModeKind::BustlingButtons => Self::Buttons(Buttons::default()),
             ModeKind::DeathFromAbove | ModeKind::BlockDrop => Self::Blocks(Blocks::default()),
             ModeKind::SnowBrawl => Self::SnowBrawl(0),

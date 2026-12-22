@@ -3,6 +3,7 @@
 
 use super::packet::PlayerId;
 use super::tables::{MAPS, MODES};
+use super::text::{replace_word, without_addresses};
 use super::transport::Link;
 
 /// Crab Game on Steam.
@@ -48,10 +49,26 @@ pub struct LobbyInfo {
     pub version: String,
     pub players: u32,
     pub max_players: u32,
-    /// A game is running; new players watch until the next round.
-    pub playing: bool,
+    pub state: LobbyState,
     pub voice_chat: bool,
     pub host: HostKind,
+    /// The host has switched a map or a mode off, perhaps one that a mod has added.
+    pub reduced: bool,
+    /// Which maps and modes the host may choose, by their numbers in `net::tables`. Empty
+    /// if the host has not said it for every one of them.
+    pub maps: Vec<bool>,
+    pub modes: Vec<bool>,
+}
+
+/// What a host says about its lobby.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LobbyState {
+    /// Everybody is in the dorm.
+    Waiting,
+    /// A game is running; new players watch until the next one.
+    Playing,
+    /// Nothing that a real host would write.
+    Strange,
 }
 
 /// Which game the host says it runs.
@@ -84,19 +101,28 @@ impl LobbyInfo {
         max_players: u32,
         setting: impl Fn(&str) -> Option<String>,
     ) -> Self {
+        let (maps, modes) = (setting(key::MAPS), setting(key::MODES));
+        let switched_off = |text: &Option<String>| text.iter().any(|text| text.contains('0'));
         Self {
             id,
             name: display_name(&setting(key::NAME).unwrap_or_default()),
             version: setting(key::VERSION).unwrap_or_default(),
             players,
             max_players,
-            playing: setting(key::STATE).is_some_and(|state| state != STATE_LOBBY),
+            state: match setting(key::STATE).as_deref() {
+                Some(STATE_LOBBY) => LobbyState::Waiting,
+                Some(STATE_PLAYING) => LobbyState::Playing,
+                _ => LobbyState::Strange,
+            },
             voice_chat: setting(key::VOICE_CHAT).is_some_and(|on| on.eq_ignore_ascii_case("true")),
             host: match setting(key::MODIFIED_HOST).as_deref() {
                 Some("True") => HostKind::Modified,
                 Some("False") => HostKind::Unmodified,
                 _ => HostKind::Unknown,
             },
+            reduced: switched_off(&maps) || switched_off(&modes),
+            maps: read_choice(maps, &[true; MAPS.len()]),
+            modes: read_choice(modes, &MODES.map(|mode| !mode.kind.is_free_play())),
         }
     }
 
@@ -110,6 +136,18 @@ impl LobbyInfo {
         }
         (self.host == HostKind::Unmodified).then_some(Refusal::UnmodifiedHost)
     }
+}
+
+/// Reads one `0` or `1` for each map or mode. The setting leaves out the numbers that are not
+/// `listed`, and they count as on. Mods write their own modes behind all others.
+fn read_choice(text: Option<String>, listed: &[bool]) -> Vec<bool> {
+    let text = text.unwrap_or_default();
+    if text.len() < listed.iter().filter(|listed| **listed).count() {
+        return Vec::new();
+    }
+    let mut digits = text.bytes();
+    let is_on = |listed: &bool| !listed || digits.next() == Some(b'1');
+    listed.iter().map(is_on).collect()
 }
 
 /// The switches above the server list.
@@ -154,6 +192,8 @@ impl Search {
             (!self.busy || lobby.players >= BUSY_PLAYERS)
                 && (self.unmodified_hosts || lobby.host == HostKind::Modified)
         });
+        // Among lobbies with as many players the last answer comes first.
+        lobbies.reverse();
         lobbies.sort_by_key(|lobby| std::cmp::Reverse(lobby.players));
         lobbies
     }
@@ -248,25 +288,17 @@ pub fn host_settings(
     ]
 }
 
-/// Lobby names are written by strangers: no links, no rich text, one line. The original also
-/// removes links and the word "discord".
+/// Lobby names are written by strangers: no addresses and no "discord", as in the original
+/// (`LobbyListing.SetUI` `0x147BB70`), and also no rich text and only one line.
 fn display_name(name: &str) -> String {
-    let words: Vec<String> = plain_text(name)
-        .split_whitespace()
-        .filter(|word| !is_link(word))
-        .map(str::to_owned)
-        .collect();
-    let name = words.join(" ");
-    if name.is_empty() {
+    let name = without_addresses(&plain_text(name));
+    let name = replace_word(&name, "discord", "");
+    let words: Vec<&str> = name.split_whitespace().collect();
+    if words.is_empty() {
         "Crab Game".to_owned()
     } else {
-        name.chars().take(48).collect()
+        words.join(" ").chars().take(48).collect()
     }
-}
-
-fn is_link(word: &str) -> bool {
-    let word = word.to_ascii_lowercase();
-    word.contains("://") || word.contains("discord")
 }
 
 /// Removes `TextMeshPro` tags such as `<color=red>` from text that another player wrote and
@@ -312,7 +344,8 @@ mod tests {
             ("AllMaps", "True"),
         ]);
         assert_eq!(info.name, "Ann's lobby");
-        assert!(info.playing && info.voice_chat);
+        assert!(info.state == LobbyState::Playing && info.voice_chat);
+        assert!(info.maps.is_empty() && !info.reduced);
         assert_eq!(info.refusal(), None);
     }
 
@@ -354,6 +387,8 @@ mod tests {
         let name = |text| lobby(&[("LobbyName", text)]).name;
         assert_eq!(name("<color=red>Fun</color> lobby"), "Fun lobby");
         assert_eq!(name("join https://example.com now"), "join now");
+        assert_eq!(name("MyDiscordServer 24/7"), "MyServer 24/7");
+        assert_eq!(name("Fun:https://a.bc"), "Fun:");
         assert_eq!(name("a\nb <3"), "a b <3");
         assert_eq!(name(""), "Crab Game");
         assert_eq!(plain_text("1 < 2 > 1"), "1 < 2 > 1");
@@ -366,15 +401,31 @@ mod tests {
         let mut modes = [true; MODES.len()];
         modes[1] = false;
         let settings = host_settings("Test", false, &maps, &modes);
-        let value = |key| {
+        let value = |key: &str| {
             let found = settings.iter().find(|(name, _)| *name == key);
             found.map(|(_, value)| value.as_str())
         };
         assert_eq!(value("AllMaps"), Some("True"));
-        let maps = value("Maps").expect("maps are listed");
-        assert!(maps.len() == 62 && maps.starts_with("1011"), "{maps}");
+        let listed = value("Maps").expect("maps are listed");
+        assert!(listed.len() == 62 && listed.starts_with("1011"), "{listed}");
         // 17 modes: neither the Waiting Room, number 0, nor Practice, number 13.
         assert_eq!(value("Modes"), Some("01111111111111111"));
         assert_eq!(value("Voice Chat"), Some("False"));
+
+        let read = LobbyInfo::read(1, 1, 15, |key| value(key).map(str::to_owned));
+        assert_eq!(read.maps, maps);
+        assert_eq!(read.modes, modes);
+        assert!(read.reduced);
+    }
+
+    #[test]
+    fn modes_of_a_mod_are_not_read_but_noticed() {
+        let all_on = "1".repeat(17);
+        let added = |text: &str| lobby(&[("Modes", &format!("{all_on}{text}"))]);
+        let info = added(":1Infection");
+        assert!(!info.reduced && info.modes == [true; MODES.len()]);
+        let info = added(":0Infection");
+        assert!(info.reduced && info.modes == [true; MODES.len()]);
+        assert!(lobby(&[("Modes", "1111")]).modes.is_empty());
     }
 }

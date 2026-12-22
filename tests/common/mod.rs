@@ -109,6 +109,7 @@ impl Bot {
             position: position.with_y(STANDING),
             yaw: 0.0,
             pitch: 0.0,
+            velocity: Vec3::ZERO,
         });
     }
 
@@ -272,7 +273,9 @@ impl Game {
         bots: &[PlayerId],
         open: impl FnOnce(Box<dyn Link>) -> Online,
     ) -> Self {
-        let lobby = MemoryLobby::new();
+        // Every run is the same.
+        fastrand::seed(7);
+        let lobby = MemoryLobby::recorded();
         let online = open(Box::new(lobby.join(ME, "Me")));
         let mut app = App::new();
         app.add_plugins((

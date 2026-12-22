@@ -51,6 +51,9 @@ pub enum ModeKind {
 pub struct NetMode {
     pub kind: ModeKind,
     pub name: &'static str,
+    /// `modeTime`: what the clocks in the map show until the round begins, however long it
+    /// will be.
+    pub shown_seconds: f32,
     /// `shortModeTime`, `mediumModeTime` and `longModeTime` of `GameModeData`.
     seconds: [f32; 3],
 }
@@ -95,10 +98,16 @@ const fn map(scene: u32, name: &'static str, size: MapSize) -> NetMap {
     NetMap { scene, name, size }
 }
 
-const fn mode(kind: ModeKind, name: &'static str, seconds: [f32; 3]) -> NetMode {
+const fn mode(
+    kind: ModeKind,
+    name: &'static str,
+    shown_seconds: f32,
+    seconds: [f32; 3],
+) -> NetMode {
     NetMode {
         kind,
         name,
+        shown_seconds,
         seconds,
     }
 }
@@ -171,49 +180,70 @@ pub const MAPS: [NetMap; 62] = [
 
 /// Every mode, indexed by its network number.
 pub const MODES: [NetMode; 19] = [
-    mode(ModeKind::Waiting, "Waiting Room", [60.0, 90.0, 120.0]),
+    mode(ModeKind::Waiting, "Waiting Room", 20.0, [60.0, 90.0, 120.0]),
     mode(
         ModeKind::RedLightGreenLight,
         "Red Light Green Light",
+        120.0,
         [120.0, 120.0, 120.0],
     ),
     mode(
         ModeKind::KingOfTheHill,
         "King of The Hill",
+        120.0,
         [60.0, 80.0, 120.0],
     ),
     mode(
         ModeKind::SteppingStones,
         "Stepping Stones",
+        140.0,
         [60.0, 90.0, 120.0],
     ),
-    mode(ModeKind::Tag, "Tag", [50.0, 80.0, 100.0]),
-    mode(ModeKind::HideAndSeek, "Hide and Seek", [45.0, 60.0, 100.0]),
-    mode(ModeKind::BombTag, "Bomb Tag", [60.0, 90.0, 120.0]),
-    mode(ModeKind::LightsOut, "Lights out", [50.0, 70.0, 90.0]),
+    mode(ModeKind::Tag, "Tag", 120.0, [50.0, 80.0, 100.0]),
+    mode(
+        ModeKind::HideAndSeek,
+        "Hide and Seek",
+        90.0,
+        [45.0, 60.0, 100.0],
+    ),
+    mode(ModeKind::BombTag, "Bomb Tag", 120.0, [60.0, 90.0, 120.0]),
+    mode(ModeKind::LightsOut, "Lights out", 90.0, [50.0, 70.0, 90.0]),
     mode(
         ModeKind::FallingPlatforms,
         "The Floor Is Lava",
+        140.0,
         [80.0, 100.0, 120.0],
     ),
-    mode(ModeKind::TileDrive, "Tile Drive", [40.0, 50.0, 60.0]),
-    mode(ModeKind::HatKing, "Hat King", [50.0, 80.0, 100.0]),
-    mode(ModeKind::Race, "Race", [150.0, 150.0, 150.0]),
+    mode(ModeKind::TileDrive, "Tile Drive", 120.0, [40.0, 50.0, 60.0]),
+    mode(ModeKind::HatKing, "Hat King", 120.0, [50.0, 80.0, 100.0]),
+    mode(ModeKind::Race, "Race", 150.0, [150.0, 150.0, 150.0]),
     mode(
         ModeKind::BustlingButtons,
         "Bustling Buttons",
+        250.0,
         [250.0, 250.0, 250.0],
     ),
-    mode(ModeKind::Practice, "Practice", [60.0, 90.0, 120.0]),
+    mode(ModeKind::Practice, "Practice", 20.0, [60.0, 90.0, 120.0]),
     mode(
         ModeKind::DeathFromAbove,
         "Death From Above",
+        250.0,
         [90.0, 90.0, 110.0],
     ),
-    mode(ModeKind::BlockDrop, "Block Drop", [90.0, 90.0, 110.0]),
-    mode(ModeKind::SnowBrawl, "Snow Brawl", [60.0, 80.0, 90.0]),
-    mode(ModeKind::DodgeBall, "Dodgeball", [60.0, 80.0, 90.0]),
-    mode(ModeKind::CrabFight, "Crab Fight", [150.0, 150.0, 150.0]),
+    mode(
+        ModeKind::BlockDrop,
+        "Block Drop",
+        250.0,
+        [90.0, 90.0, 110.0],
+    ),
+    mode(ModeKind::SnowBrawl, "Snow Brawl", 120.0, [60.0, 80.0, 90.0]),
+    mode(ModeKind::DodgeBall, "Dodgeball", 120.0, [60.0, 80.0, 90.0]),
+    mode(
+        ModeKind::CrabFight,
+        "Crab Fight",
+        150.0,
+        [150.0, 150.0, 150.0],
+    ),
 ];
 
 fn at<T: Copy>(list: &[T], number: i32) -> Option<T> {

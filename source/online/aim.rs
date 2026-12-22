@@ -155,11 +155,20 @@ fn hit_body(round: &Round, id: PlayerId, position: Vec3, path: Path) -> Option<S
             let center = position + turn * part.center;
             let (distance, normal) =
                 shape.cast_ray(center, turn, path.from, *path.direction, path.length, true)?;
-            (distance > 0.0).then(|| Strike {
-                distance,
-                place: touching(path, distance, normal),
-                normal,
-                target: Target::Player(id, part.factor),
+            let target = Target::Player(id, part.factor);
+            if distance > 0.0 {
+                return Some(Strike {
+                    distance,
+                    place: touching(path, distance, normal),
+                    normal,
+                    target,
+                });
+            }
+            path.is_body.then(|| Strike {
+                distance: 0.0,
+                place: path.from,
+                normal: -*path.direction,
+                target,
             })
         })
         .min_by(|a, b| a.distance.total_cmp(&b.distance))

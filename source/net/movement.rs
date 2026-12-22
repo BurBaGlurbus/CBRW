@@ -73,6 +73,8 @@ pub struct OwnMovement {
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// Is never sent. The rules of a host want to know it from the host's own player.
+    pub velocity: Vec3,
 }
 
 /// One message and the players who get it.
@@ -115,16 +117,14 @@ impl MovementSender {
         }
     }
 
-    /// The player is alive again: the loops begin anew (`OnEnable` `0xD87D40`).
+    /// The player is alive again: the loops for positions and directions begin anew
+    /// (`OnEnable` `0xD87D40`). The list of the others and the two timers of `Awake`
+    /// `0xD87A20` have gone on.
     pub fn restart(&mut self, now: f64) {
-        *self = Self {
-            forced_updates: Vec::new(),
-            sent_position: self.sent_position,
-            sent_yaw: self.sent_yaw,
-            sent_pitch: self.sent_pitch,
-            sent_crouching: self.sent_crouching,
-            ..Self::new(now)
-        };
+        let new = Self::new(now);
+        self.position_loops = new.position_loops;
+        self.rotation_loops = new.rotation_loops;
+        self.forced_updates.clear();
     }
 
     /// Everybody gets an update at this time (`GameModeRedLight.RedLight` `0x11804C0`: the
@@ -236,7 +236,7 @@ const SPEED_FOLLOW: f32 = 10.0;
 /// `maxSqrColliderSpeed`: a player catching up over a long way must not push others along.
 const SOLID_SPEED_SQUARED: f32 = 3000.0;
 /// Positions further out than this are ignored (`SetPosition` `0xAE7850`).
-const WORLD_EDGE: f32 = 9999.0;
+pub const WORLD_EDGE: f32 = 9999.0;
 
 /// Another player's body, gliding towards the last position and view direction received.
 ///
@@ -258,7 +258,10 @@ pub struct RemoteBody {
 }
 
 impl RemoteBody {
+    /// Where a body appears has no limit in the original, but only a modified host names a
+    /// place outside the world, and the physics here could not bear it.
     pub fn new(position: Vec3) -> Self {
+        let position = position.clamp_length_max(WORLD_EDGE);
         Self {
             position,
             velocity: Vec3::ZERO,
@@ -299,8 +302,16 @@ impl RemoteBody {
         self.rotation * Quat::from_rotation_x(self.pitch.to_radians()) * Vec3::Z
     }
 
+    /// The view as the player has last sent it, which the body still turns to
+    /// (`GetRotation` `0xEE0410`).
+    pub fn sent_view(&self) -> Quat {
+        Quat::from_rotation_y(self.target_yaw.to_radians())
+            * Quat::from_rotation_x(self.target_pitch.to_radians())
+    }
+
     /// Puts the body somewhere without gliding, after a respawn (`ForcePosition` `0xAE7340`).
     pub fn place(&mut self, position: Vec3) {
+        let position = position.clamp_length_max(WORLD_EDGE);
         self.position = position;
         self.target_position = position;
         self.velocity = Vec3::ZERO;
@@ -341,6 +352,7 @@ mod tests {
             position: Vec3::new(13.0 * now as f32, 0.0, 0.0),
             yaw: 90.0 * now as f32 % 360.0,
             pitch: 0.0,
+            velocity: Vec3::ZERO,
         }
     }
 
@@ -404,6 +416,7 @@ mod tests {
             position: Vec3::new(1.0, 2.0, 3.0),
             yaw: 10.0,
             pitch: -20.0,
+            velocity: Vec3::ZERO,
         };
         let others = [(2, Whereabouts::Elsewhere)];
         let mut sent = Vec::new();
@@ -433,6 +446,7 @@ mod tests {
             position: Vec3::ZERO,
             yaw: 0.0,
             pitch: 0.0,
+            velocity: Vec3::ZERO,
         };
         let others = [(2, Whereabouts::Elsewhere)];
         sender.force_update_at(3.0);
@@ -449,6 +463,28 @@ mod tests {
             }
         }
         assert_eq!(times, [1.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn everybody_hears_at_once_of_a_player_who_is_back() {
+        let mut sender = MovementSender::new(0.0);
+        let others = [(2, Whereabouts::Elsewhere)];
+        for frame in 1..=180 {
+            let now = f64::from(frame) * FRAME;
+            sender.update(now, walker(0.0), &others, 2);
+        }
+        // Dead for a while: nobody calls `update`.
+        sender.restart(9.0);
+        assert_eq!(sender.update(9.05, walker(9.0), &others, 2), []);
+        let messages = sender.update(9.11, walker(9.0), &others, 2);
+        let position = walker(9.0).position;
+        assert_eq!(
+            messages,
+            [Movement {
+                to: vec![2],
+                packet: PeerPacket::PlayerPosition { position },
+            }]
+        );
     }
 
     #[test]
@@ -519,6 +555,11 @@ mod tests {
         body.move_to(Vec3::new(100.0, 0.0, 0.0));
         body.fixed_step(0.02);
         assert!(!body.solid());
+        for mut body in [RemoteBody::new(Vec3::splat(1e30)), body.clone()] {
+            body.place(Vec3::splat(-1e38));
+            body.fixed_step(0.02);
+            assert!(body.position.length() <= WORLD_EDGE + 0.01 && body.speed.is_finite());
+        }
         body.place(Vec3::new(5.0, 0.0, 0.0));
         assert!(body.solid());
         body.fixed_step(0.02);

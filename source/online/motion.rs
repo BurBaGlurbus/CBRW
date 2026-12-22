@@ -123,7 +123,8 @@ impl Part {
 
 /// How far the lava of Lanky Lava has risen, from 0 to 1 (`MoveLava.FixedUpdate` `0x9A8450`).
 fn pulse(now: f32, low: f32, high: f32, moving: f32) -> f32 {
-    let time = now.rem_euclid(low + high + 2.0 * moving);
+    // The clock can be a little below zero, and then the lava has not moved yet.
+    let time = now % (low + high + 2.0 * moving);
     let rise = (time - low) / moving;
     let fall = (time - low - moving - high) / moving;
     rise.clamp(0.0, 1.0) - fall.clamp(0.0, 1.0)
@@ -143,8 +144,10 @@ impl MovingBodyItem<'_, '_> {
     /// way feels its speed (`Rigidbody.MovePosition` and `MoveRotation`).
     pub(super) fn move_to(&mut self, goal: &Transform, step: f32) {
         self.drive(goal, step);
-        let is_far = self.velocity.length() * step > LONGEST_STEP;
-        if is_far || self.spin.length() * step > WIDEST_TURN {
+        let is_near = self.velocity.length() * step <= LONGEST_STEP
+            && self.spin.length() * step <= WIDEST_TURN;
+        // A body that has lost its numbers is not near either.
+        if !is_near {
             self.put(goal);
         }
     }
@@ -277,5 +280,6 @@ mod tests {
             .map(|now| pulse(now, 20.0, 8.0, 4.0))
             .to_vec();
         assert_eq!(lanky, [0.0, 0.5, 1.0, 1.0, 0.5, 0.0, 0.5]);
+        assert_eq!(pulse(-0.2, 20.0, 8.0, 4.0), 0.0);
     }
 }

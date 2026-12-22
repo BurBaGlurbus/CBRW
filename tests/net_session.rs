@@ -33,7 +33,7 @@ impl Scene {
     }
 
     fn with_settings(settings: &[(&str, &str)]) -> Self {
-        let lobby = MemoryLobby::new();
+        let lobby = MemoryLobby::recorded();
         for (key, value) in settings {
             lobby.set_data(key, value);
         }
@@ -100,6 +100,12 @@ impl Scene {
         assert_eq!(self.run(1.5), [Event::EnterMap]);
         self.lobby.take_sent();
         self.session.scene_started(&mut self.link);
+    }
+
+    /// How often this player has sent a packet to the host since the last call.
+    fn count(&self, wanted: &ClientPacket) -> usize {
+        let requests = self.requests();
+        requests.iter().filter(|packet| *packet == wanted).count()
     }
 
     /// Goes through the whole join sequence.
@@ -224,12 +230,7 @@ fn a_host_gets_the_cosmetics_whenever_it_asks() {
 fn a_silent_host_is_asked_for_the_map_again() {
     let mut scene = Scene::new();
     scene.run(9.5);
-    let asked = scene
-        .requests()
-        .iter()
-        .filter(|packet| **packet == ClientPacket::RequestLoadMap)
-        .count();
-    assert_eq!(asked, 3);
+    assert_eq!(scene.count(&ClientPacket::RequestLoadMap), 3);
 }
 
 #[test]
@@ -274,6 +275,18 @@ fn the_next_map_can_start_at_any_time() {
 }
 
 #[test]
+fn a_map_that_does_not_exist_changes_nothing() {
+    let mut scene = Scene::new();
+    scene.join();
+    for (map, mode) in [(62, 4), (-1, 4), (14, 19), (14, -1), (i32::MAX, i32::MIN)] {
+        scene.host_says(&HostPacket::LoadMap { map, mode });
+        assert_eq!(scene.step(), []);
+        assert_eq!(scene.session.stage(), Stage::InRound);
+        assert_eq!(scene.session.map(), Some((6, 0)));
+    }
+}
+
+#[test]
 fn a_map_that_loads_at_once_still_waits_for_the_fade() {
     let mut scene = Scene::new();
     scene.join();
@@ -304,6 +317,43 @@ fn a_slow_computer_enters_without_asking_once_the_door_is_open() {
     assert_eq!(scene.requests(), [ClientPacket::StartedLoading]);
 }
 
+/// The host answers every question from now on as if the player had come too late, but it
+/// needs a moment itself until its own map stands.
+#[test]
+fn whoever_is_ready_just_after_the_door_opened_waits_for_the_host() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.host_says(&HostPacket::LoadMap { map: 14, mode: 2 });
+    scene.run(10.0);
+    scene.host_says(&HostPacket::EnterGame);
+    scene.run(0.5);
+    scene.session.map_loaded();
+    assert_eq!(scene.run(1.0), []);
+    assert_eq!(scene.run(1.5), [Event::EnterMap]);
+    assert_eq!(scene.requests(), [ClientPacket::StartedLoading]);
+}
+
+/// A host that has banned somebody does not say so, but never answers.
+#[test]
+fn a_host_that_never_answers_is_given_up() {
+    let mut scene = Scene::new();
+    scene.step();
+    scene.host_says(&HostPacket::LoadMap { map: 14, mode: 2 });
+    scene.step();
+    scene.session.map_loaded();
+    // One that says that it loads itself can take as long as it wants.
+    for _ in 0..40 {
+        scene.host_says(&HostPacket::LoadingState { state: 1 });
+        scene.run(1.0);
+    }
+    assert_eq!(scene.session.stage(), Stage::WaitingToEnter);
+    scene.lobby.take_sent();
+    assert_eq!(scene.run(20.0), [Event::Left(Leaving::NoAnswer)]);
+    let asked = scene.count(&ClientPacket::RequestEnterGame);
+    assert!((14..=15).contains(&asked), "{asked}");
+    assert_eq!(scene.run(20.0), []);
+}
+
 #[test]
 fn the_win_screen_lasts_until_the_host_goes_on() {
     let mut scene = Scene::new();
@@ -319,20 +369,62 @@ fn the_win_screen_lasts_until_the_host_goes_on() {
     scene.lobby.take_sent();
     assert_eq!(scene.run(20.0), []);
     assert_eq!(scene.requests(), [], "no ping without a round");
+    // The chat is there, too.
+    let line = HostPacket::ChatMessage {
+        sender: FRIEND,
+        name: "Friend".into(),
+        text: "gg".into(),
+    };
+    scene.host_says(&line);
+    assert_eq!(scene.step(), [Event::Host(line)]);
+    let answer = ClientPacket::ChatMessage { text: "gg".into() };
+    assert!(scene.session.send(&mut scene.link, &answer));
+    assert_eq!(scene.requests(), [answer]);
     scene.load(6, 0);
     assert_eq!(scene.session.stage(), Stage::InRound);
 }
 
+/// Everybody else can be in the map already when somebody wins, also a player whose
+/// computer still loads it.
 #[test]
-fn the_old_round_is_over_once_a_new_map_loads() {
+fn the_win_screen_replaces_the_loading_screen() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.host_says(&HostPacket::LoadMap { map: 14, mode: 2 });
+    scene.step();
+    let winner = HostPacket::ShowWinner {
+        winner: FRIEND,
+        prize: 1_000_000,
+    };
+    scene.host_says(&winner);
+    assert_eq!(scene.step(), [Event::Host(winner)]);
+    assert_eq!(scene.session.stage(), Stage::WinScreen);
+    scene.session.map_loaded();
+    assert_eq!(scene.run(3.0), []);
+    assert_eq!(scene.requests(), [], "nobody waits for that map any more");
+}
+
+#[test]
+fn the_old_round_goes_on_until_the_screen_is_dark() {
     let mut scene = Scene::new();
     scene.join();
     scene.host_says(&HostPacket::LoadMap { map: 14, mode: 2 });
     scene.step();
     scene.host_says(&spawn(FRIEND));
     scene.host_says(&HostPacket::EnterGame);
-    assert_eq!(scene.step(), []);
+    assert_eq!(scene.step(), [Event::Host(spawn(FRIEND))]);
     assert_eq!(scene.session.stage(), Stage::Loading);
+    assert!(scene.session.world_runs());
+    // But a death there would count for the round that begins.
+    let died = ClientPacket::PlayerDied {
+        killer: 1,
+        direction: Vec3::Y,
+    };
+    assert!(!scene.session.send(&mut scene.link, &died));
+    scene.run(0.5);
+    assert!(!scene.session.world_runs());
+    scene.host_says(&spawn(FRIEND));
+    assert_eq!(scene.step(), []);
 }
 
 #[test]
@@ -372,21 +464,22 @@ fn a_host_that_passes_movement_on_is_the_only_contact() {
     assert!(sent.iter().all(|message| message.to == HOST));
     let position = Vec3::new(4.0, 5.0, 6.0);
     let direct = PeerPacket::PlayerPosition { position };
+    let message = direct.encode();
     scene
         .friend
-        .send(ME, CHANNEL_TO_HOST, direct.delivery(), &direct.encode());
+        .send(ME, CHANNEL_TO_HOST, direct.delivery(), &message);
     assert_eq!(scene.step(), []);
     scene.host_says(&HostPacket::PlayerPosition {
         player: FRIEND,
         position,
     });
-    assert_eq!(
-        scene.step(),
-        [Event::Moved {
-            player: FRIEND,
-            position
-        }]
-    );
+    let moved = |player| [Event::Moved { player, position }];
+    assert_eq!(scene.step(), moved(FRIEND));
+    // The host only passes on what others send. Its own movement comes as in any lobby.
+    scene
+        .host
+        .send(ME, CHANNEL_TO_HOST, direct.delivery(), &message);
+    assert_eq!(scene.step(), moved(HOST));
 }
 
 #[test]
@@ -476,6 +569,65 @@ fn the_lobby_ends_with_its_host() {
         scene.step(),
         [Event::MemberLeft(HOST), Event::Left(Leaving::HostLeft)]
     );
+}
+
+#[test]
+fn a_lobby_without_its_host_is_over_from_the_start() {
+    let mut scene = Scene::new();
+    // Between entering the lobby and the first look at its members.
+    scene.lobby.leave(HOST);
+    assert_eq!(scene.step(), [Event::Left(Leaving::HostLeft)]);
+}
+
+#[test]
+fn whoever_goes_and_returns_at_once_is_somebody_new() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.lobby.leave(FRIEND);
+    scene.friend = scene.lobby.join(FRIEND, "Friend");
+    assert_eq!(
+        scene.step(),
+        [Event::MemberLeft(FRIEND), Event::MemberJoined(FRIEND)]
+    );
+    let hello = InboundToHost::Peer(PeerPacket::HandShake);
+    assert_eq!(scene.sent_to(FRIEND), [hello]);
+    assert_eq!(scene.step(), []);
+    // A host who does that has lost its game.
+    scene.lobby.leave(HOST);
+    scene.host = scene.lobby.join(HOST, "Host");
+    let left = Event::Left(Leaving::HostLeft);
+    assert_eq!(scene.step(), [Event::MemberLeft(HOST), left]);
+}
+
+/// Steam forgets somebody whose connection was away for too long.
+#[test]
+fn a_player_whom_steam_no_longer_counts_has_left() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.lobby.leave(ME);
+    assert_eq!(scene.step(), [Event::Left(Leaving::LostLobby)]);
+    assert_eq!(scene.run(5.0), []);
+}
+
+#[test]
+fn the_platforms_are_asked_for_until_the_host_tells_them() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.load(14, 8);
+    let question = ClientPacket::GameModeLoaded;
+    assert_eq!(scene.count(&question), 1);
+    scene.run(10.5);
+    assert_eq!(scene.count(&question), 2, "every five seconds");
+    let platforms = HostPacket::Pieces { count: 12 };
+    scene.host_says(&platforms);
+    assert_eq!(scene.step(), [Event::Host(platforms)]);
+    scene.run(20.0);
+    assert_eq!(scene.count(&question), 0, "another answer would undo falls");
+    // No other mode has an answer to wait for.
+    scene.load(14, 4);
+    assert_eq!(scene.count(&question), 1);
+    scene.run(20.0);
+    assert_eq!(scene.count(&question), 0);
 }
 
 #[test]

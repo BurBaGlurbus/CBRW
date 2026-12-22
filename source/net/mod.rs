@@ -20,5 +20,6 @@ pub mod session;
 #[cfg(feature = "steam")]
 pub mod steam;
 pub mod tables;
+mod text;
 pub mod transport;
 pub mod wire;

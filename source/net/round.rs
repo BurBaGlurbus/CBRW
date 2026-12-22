@@ -5,7 +5,7 @@
 //! happens in one moment is an [`Effect`]. Positions and angles keep the axes of the packets;
 //! the game turns them into its own (`net::convert`).
 
-use super::facts::{BombPlan, ModeFacts, PlatformPlan};
+use super::facts::{BombPlan, MOST_PLATFORMS, ModeFacts, PlatformPlan, race_places};
 use super::items::{HeldItem, Item, SNOWBALL, Slot, item};
 use super::movement::{OwnMovement, RemoteBody, Whereabouts};
 use super::packet::{ClientPacket, HostPacket, ModeState, PlayerAnimation, PlayerId};
@@ -35,6 +35,11 @@ const PUNCH_PUSH: f32 = 10.0;
 const PUNCH_SWING: f32 = 1.6;
 /// `PlayerStatus.DamagePlayer` `0x103B3B0`: shorter directions hurt without a push.
 const PUSH_THRESHOLD: f32 = 1.5;
+/// Unmodified games only send directions of length 1. The host passes any other on as well,
+/// and a push without a limit would throw a body out of every number's range.
+const LONGEST_DIRECTION: f32 = 1.0;
+/// No round lasts longer, so a clock beyond it (in seconds) can only be nonsense.
+const LONGEST_CLOCK: f32 = 1e6;
 /// `GameModeKing.ScoreUpdate` `0x13B3980` and `GameModeHat.ScoreUpdate` `0xFF9110`: this long
 /// on the hill or with a hat is worth one point.
 const POINT_SECONDS: f32 = 0.25;
@@ -75,7 +80,8 @@ pub enum Effect {
     Spawned {
         position: Vec3,
     },
-    /// This player has no body in this round and watches the others.
+    /// This player has no body in this round and watches the others. Whoever has asked twice
+    /// for a body can be told so although the body is there; that is not reported.
     Watching,
     /// A dead player is back, at this place.
     Respawned {
@@ -231,12 +237,17 @@ pub struct Round {
     /// Ready marks of players whose bodies have not arrived yet.
     early_ready: HashMap<PlayerId, bool>,
     phase: ModeState,
+    /// The phase that the host's last timer named. It is ahead of `phase` for a player who
+    /// comes in near the end of a round.
+    announced: Option<ModeState>,
     timer: Timer,
     /// Players who started this round.
     starters: usize,
     /// Planned seconds of play.
     length: f32,
     facts: ModeFacts,
+    /// So many players of a race get through.
+    places: usize,
     /// Living players in the safe zone, on the hill or behind the finish line.
     safe: Vec<PlayerId>,
     /// Time that has not been worth a point yet.
@@ -272,6 +283,7 @@ impl Round {
             watched: HashMap::new(),
             early_ready: HashMap::new(),
             phase: ModeState::Freeze,
+            announced: None,
             timer: if free_play {
                 Timer::default()
             } else {
@@ -280,6 +292,7 @@ impl Round {
             starters,
             length: mode.seconds(starters),
             facts: ModeFacts::default(),
+            places: race_places(starters),
             safe: Vec::new(),
             unscored: 0.0,
             ends_in: None,
@@ -293,6 +306,10 @@ impl Round {
 
     pub fn me(&self) -> PlayerId {
         self.me
+    }
+
+    pub fn rules(&self) -> LobbyRules {
+        self.rules
     }
 
     /// The host has changed the lobby.
@@ -332,6 +349,14 @@ impl Round {
         self.phase
     }
 
+    /// Whether the round has yet to begin, as far as this player knows.
+    pub fn is_ahead(&self) -> bool {
+        self.phase == ModeState::Freeze
+            && self
+                .announced
+                .is_none_or(|state| state == ModeState::Freeze)
+    }
+
     /// What the game mode has told everybody.
     pub fn facts(&self) -> &ModeFacts {
         &self.facts
@@ -345,6 +370,11 @@ impl Round {
     /// This player can look around but not move.
     pub fn frozen(&self) -> bool {
         self.frozen || self.waits_for > 0.0
+    }
+
+    /// So many players of a race get through.
+    pub fn places(&self) -> usize {
+        self.places
     }
 
     /// Living players in the safe zone, on the hill or behind the finish line.
@@ -371,11 +401,11 @@ impl Round {
         self.timer.running.then_some(self.timer.left)
     }
 
-    /// The big clock: the length of the round before it starts, then the time that is left
-    /// (`GameModeTimer.SlowUpdate` `0x10432D0`).
+    /// What the clocks in the map show: always the same for a mode until the round begins,
+    /// then the time that is left (`GameModeTimer.SlowUpdate` `0x10432D0`).
     pub fn round_seconds(&self) -> f32 {
         match self.phase {
-            ModeState::Freeze => self.length,
+            ModeState::Freeze => self.mode.shown_seconds,
             ModeState::Playing => self.timer.left,
             _ => 0.0,
         }
@@ -392,10 +422,12 @@ impl Round {
         if let Some(player) = self.players.get_mut(&self.me) {
             player.body.place(own.position);
             player.body.face(own.yaw, own.pitch);
+            player.body.velocity = own.velocity;
         }
     }
 
-    /// Where the lobby members are, for [`super::movement::MovementSender`].
+    /// Where the lobby members are, for [`super::movement::MovementSender`]. The dead are
+    /// where the player is whom they watch (`UpdateDistancesList` `0xD8C920`).
     pub fn whereabouts(
         &self,
         members: impl Iterator<Item = PlayerId>,
@@ -404,8 +436,9 @@ impl Round {
         members
             .map(|id| {
                 let watching = self.watched.get(&id).and_then(position);
-                let at = match (position(&id), watching) {
-                    (Some(at), _) => Whereabouts::Playing(at),
+                let at = match (self.players.get(&id), watching) {
+                    (Some(player), Some(at)) if !player.alive => Whereabouts::Playing(at),
+                    (Some(player), _) => Whereabouts::Playing(player.body.position),
                     (None, Some(at)) => Whereabouts::Watching(at),
                     (None, None) => Whereabouts::Elsewhere,
                 };
@@ -414,22 +447,27 @@ impl Round {
             .collect()
     }
 
-    /// The next player to watch after `current` in either direction
+    /// The next player to watch, with their place in the list of the living. `current` is the
+    /// place of the last one: when that player has died, their neighbours follow
     /// (`MoveCamera.SpectateToggle` `0x136FFC0`).
-    pub fn next_to_watch(&self, current: Option<PlayerId>, forward: bool) -> Option<PlayerId> {
+    pub fn next_to_watch(
+        &self,
+        current: Option<usize>,
+        forward: bool,
+    ) -> Option<(usize, PlayerId)> {
         let living: Vec<PlayerId> = self
             .players()
             .filter(|(_, player)| player.alive)
             .map(|(id, _)| id)
             .collect();
-        let place = living.iter().position(|id| Some(*id) == current);
         let last = living.len().checked_sub(1)?;
-        let next = match (place, forward) {
+        let next = match (current, forward) {
             (None, _) => 0,
-            (Some(place), true) => (place + 1) % living.len(),
+            (Some(place), true) => place + 1,
             (Some(place), false) => place.checked_sub(1).unwrap_or(last),
         };
-        living.get(next).copied()
+        let next = next % living.len();
+        Some((next, living[next]))
     }
 
     /// One drawn frame.
@@ -505,6 +543,7 @@ impl Round {
         self.order.retain(|&id| id != player);
         self.spectators.retain(|&id| id != player);
         self.watched.remove(&player);
+        self.early_ready.remove(&player);
         self.facts.forget(player);
         if self.players.remove(&player).is_some() {
             self.count_ready();
@@ -524,7 +563,7 @@ impl Round {
         if self.health <= 0 || !self.is_alive() {
             return effects;
         }
-        self.health -= damage;
+        self.health = self.health.saturating_sub(damage);
         if direction.length() > PUSH_THRESHOLD {
             effects.push(Effect::Pushed {
                 velocity: -direction,
@@ -561,7 +600,9 @@ impl Round {
             HostPacket::SpawnSpectator { player } => {
                 if !self.spectators.contains(&player) {
                     self.spectators.push(player);
-                    if player == self.me {
+                    // `MoveCamera.StartSpectating` `0x136C990`: whoever has a body stays with
+                    // it, also after death.
+                    if player == self.me && self.own().is_none() {
                         effects.push(Effect::Watching);
                     }
                 }
@@ -577,6 +618,11 @@ impl Round {
                 if let Some(dead) = self.players.get_mut(&player).filter(|p| p.alive) {
                     dead.alive = false;
                     dead.item = None;
+                    if self.phase == ModeState::Playing && killer != player {
+                        *self.facts.kills.entry(killer).or_default() += 1;
+                    }
+                    self.places = self.places.min(self.alive());
+                    self.watched.remove(&player);
                     effects.push(Effect::Died {
                         player,
                         killer,
@@ -617,17 +663,10 @@ impl Round {
             } => {
                 if target == self.me && self.is_alive() {
                     effects.push(Effect::Pushed {
-                        velocity: direction * PUNCH_PUSH,
+                        velocity: direction.clamp_length_max(LONGEST_DIRECTION) * PUNCH_PUSH,
                     });
                 }
                 self.swing(puncher, PUNCH_SWING, &mut effects);
-            }
-            HostPacket::ChatMessage { sender, name, text } => {
-                effects.push(Effect::Said {
-                    player: sender,
-                    name,
-                    text,
-                });
             }
             HostPacket::Interact { player, object } => {
                 effects.push(match self.ground.remove(&object) {
@@ -697,7 +736,9 @@ impl Round {
                 }
             }
             HostPacket::SpectatingWho { spectator, target } => {
-                self.watched.insert(spectator, target);
+                if self.players.contains_key(&target) {
+                    self.watched.insert(spectator, target);
+                }
             }
             HostPacket::AllReadyPlayers { ready } => {
                 for (player, ready) in ready {
@@ -712,9 +753,15 @@ impl Round {
                     effects.push(Effect::Ready(ready));
                 }
             }
-            HostPacket::SyncClock { seconds } => self.clock = seconds,
+            HostPacket::SyncClock { seconds } => {
+                if seconds.abs() <= LONGEST_CLOCK {
+                    self.clock = seconds;
+                }
+            }
             HostPacket::GameModeTimer { seconds, state } => {
-                match (self.phase, state.into()) {
+                let state = state.into();
+                self.announced = Some(state);
+                match (self.phase, state) {
                     (ModeState::Freeze, ModeState::Playing) => self.start(&mut effects),
                     (ModeState::Playing, ModeState::Ended) => self.end(&mut effects),
                     _ => {}
@@ -726,14 +773,14 @@ impl Round {
                 ModeState::Ended => self.end(&mut effects),
                 _ => {}
             },
+            // Some hosts say it twice when the last player goes, but the host's own time runs
+            // from the first (`GameLoop.CheckGameOver` `0xE15680`).
+            HostPacket::GameOver { .. } if self.phase == ModeState::GameOver => {}
             HostPacket::GameOver { winner, .. } => {
                 self.end(&mut effects);
                 self.phase = ModeState::GameOver;
                 self.timer = Timer::start(GAME_OVER_SECONDS);
                 effects.push(Effect::GameOver { winner });
-            }
-            HostPacket::ShowWinner { winner, prize } => {
-                effects.push(Effect::Winner { winner, prize });
             }
             _ => {}
         }
@@ -746,7 +793,7 @@ impl Round {
         match (self.mode.kind, packet) {
             (ModeKind::FallingPlatforms, HostPacket::Pieces { count }) => {
                 self.length = PlatformPlan {
-                    platforms: (*count).max(0),
+                    platforms: (*count).clamp(0, MOST_PLATFORMS),
                     ..PlatformPlan::new(self.starters)
                 }
                 .seconds();
@@ -840,6 +887,7 @@ impl Round {
         number: i32,
     ) -> Vec<Effect> {
         let by_another = attacker != target;
+        let direction = direction.clamp_length_max(LONGEST_DIRECTION);
         let (mut damage, direction) = match item(number) {
             // What the attacker claims does not count.
             Some(item) => (item.damage, direction * item.push),
@@ -946,6 +994,7 @@ impl Round {
             _ => self.length = self.mode.seconds(self.alive()),
         }
         self.timer = Timer::start(self.length);
+        self.places = race_places(self.alive());
         let living = self.players.iter().filter(|(_, player)| player.alive);
         self.facts.start(self.mode.kind, living.map(|(&id, _)| id));
         effects.push(Effect::Phase(self.phase));
@@ -1055,10 +1104,10 @@ mod tests {
         let mut round = round(TAG, &[ME, ANN]);
         assert!(round.frozen());
         assert_eq!(round.seconds_left(), Some(11.0));
-        assert_eq!(round.round_seconds(), 50.0);
+        assert_eq!(round.round_seconds(), 120.0, "the same for any players");
         // The own countdown ends without any effect.
         round.update(20.0);
-        assert_eq!(round.phase(), ModeState::Freeze);
+        assert!(round.phase() == ModeState::Freeze && round.is_ahead());
         assert_eq!(
             round.hear(HostPacket::GameModeState { state: 1 }),
             [Effect::Phase(ModeState::Playing)]
@@ -1086,10 +1135,24 @@ mod tests {
         );
         assert_eq!(round.hear(HostPacket::GameModeState { state: 2 }), []);
         assert_eq!(round.phase(), ModeState::GameOver);
+        round.update(3.0);
+        let again = HostPacket::GameOver {
+            winner: BOB,
+            prize: 1_000_000,
+        };
+        assert_eq!(round.hear(again), []);
+        assert_eq!(round.seconds_left(), Some(GAME_OVER_SECONDS - 3.0));
     }
 
     #[test]
     fn a_late_player_learns_the_phase_from_the_timer() {
+        let mut end = round(TAG, &[ANN]);
+        end.hear(HostPacket::GameModeTimer {
+            seconds: 4.0,
+            state: 2,
+        });
+        assert!(end.phase() == ModeState::Freeze && !end.is_ahead());
+
         let mut late = round(TAG, &[ANN]);
         late.hear(HostPacket::GameModeTimer {
             seconds: 33.0,
@@ -1138,6 +1201,15 @@ mod tests {
             lobby.hear(spawn(player));
         }
         assert_eq!(lobby.ready_count(), (1, 3));
+        // The mark goes with the player, also when no body has come yet.
+        const CAT: PlayerId = 40;
+        lobby.hear(HostPacket::PlayerReady {
+            player: CAT,
+            ready: true,
+        });
+        lobby.left(CAT);
+        lobby.hear(spawn(CAT));
+        assert_eq!(lobby.ready_count(), (1, 4));
     }
 
     #[test]
@@ -1174,6 +1246,43 @@ mod tests {
             position: Vec3::ZERO,
         });
         assert_eq!((round.is_alive(), round.health()), (true, FULL_HEALTH));
+    }
+
+    #[test]
+    fn absurd_numbers_from_a_host_do_no_harm() {
+        let mut round = round(TAG, &[ME, ANN]);
+        round.hear(HostPacket::GameModeState { state: 1 });
+        round.hear(HostPacket::SyncClock { seconds: -0.2 });
+        round.hear(HostPacket::SyncClock { seconds: 1e30 });
+        assert_eq!(round.clock(), -0.2);
+        for packet in [
+            HostPacket::PunchPlayer {
+                puncher: ANN,
+                target: ME,
+                direction: Vec3::splat(f32::MAX),
+            },
+            HostPacket::DamagePlayer {
+                attacker: ANN,
+                target: ME,
+                damage: 0,
+                direction: Vec3::splat(-1e30),
+                item: 4,
+            },
+            HostPacket::DamagePlayer {
+                attacker: ME,
+                target: ME,
+                damage: i32::MIN,
+                direction: Vec3::splat(1e30),
+                item: -2,
+            },
+        ] {
+            for effect in round.hear(packet) {
+                if let Effect::Pushed { velocity } = effect {
+                    assert!(velocity.length() <= 41.01, "{velocity}");
+                }
+            }
+        }
+        assert!(round.is_alive());
     }
 
     #[test]
@@ -1322,16 +1431,20 @@ mod tests {
 
     #[test]
     fn spectators_go_through_the_living_players() {
-        let mut round = round(TAG, &[BOB, ANN, ME]);
+        const CAT: PlayerId = 40;
+        let mut round = round(TAG, &[BOB, ANN, CAT, ME]);
         round.hear(died(ME));
-        assert_eq!(round.next_to_watch(None, true), Some(BOB));
-        assert_eq!(round.next_to_watch(Some(BOB), true), Some(ANN));
-        assert_eq!(round.next_to_watch(Some(ANN), true), Some(BOB));
-        assert_eq!(round.next_to_watch(Some(BOB), false), Some(ANN));
-        round.hear(died(BOB));
-        assert_eq!(round.next_to_watch(Some(BOB), true), Some(ANN));
+        assert_eq!(round.next_to_watch(None, true), Some((0, BOB)));
+        assert_eq!(round.next_to_watch(Some(0), true), Some((1, ANN)));
+        assert_eq!(round.next_to_watch(Some(2), true), Some((0, BOB)));
+        assert_eq!(round.next_to_watch(Some(0), false), Some((2, CAT)));
+        // The neighbours of a dead player follow, not the first in the list.
         round.hear(died(ANN));
-        assert_eq!(round.next_to_watch(Some(ANN), true), None);
+        assert_eq!(round.next_to_watch(Some(1), false), Some((0, BOB)));
+        assert_eq!(round.next_to_watch(Some(1), true), Some((0, BOB)));
+        round.hear(died(CAT));
+        round.hear(died(BOB));
+        assert_eq!(round.next_to_watch(Some(0), true), None);
     }
 
     #[test]
@@ -1353,9 +1466,33 @@ mod tests {
             target: ANN,
         });
         assert_eq!(at(&round)[1], (BOB, Whereabouts::Watching(ann)));
-        assert_eq!(
-            round.hear(HostPacket::SpawnSpectator { player: ME }),
-            [Effect::Watching]
-        );
+        // Nobody can watch somebody who does not exist.
+        round.hear(HostPacket::SpectatingWho {
+            spectator: BOB,
+            target: 99,
+        });
+        assert_eq!(at(&round)[1], (BOB, Whereabouts::Watching(ann)));
+        // The dead stay where they died until they watch somebody.
+        round.hear(spawn(40));
+        round.hear(died(40));
+        let dead = |round: &Round| round.whereabouts([40].into_iter())[0].1;
+        let grave = Vec3::new(40.0, 2.0, 3.0);
+        assert_eq!(dead(&round), Whereabouts::Playing(grave));
+        round.hear(HostPacket::SpectatingWho {
+            spectator: 40,
+            target: ANN,
+        });
+        assert_eq!(dead(&round), Whereabouts::Playing(ann));
+    }
+
+    #[test]
+    fn whoever_has_a_body_does_not_become_a_spectator() {
+        let spectator = || HostPacket::SpawnSpectator { player: ME };
+        let mut late = round(TAG, &[ANN]);
+        assert_eq!(late.hear(spectator()), [Effect::Watching]);
+        assert_eq!(late.hear(spectator()), []);
+        let mut playing = round(TAG, &[ME, ANN]);
+        assert_eq!(playing.hear(spectator()), []);
+        assert!(playing.is_alive());
     }
 }

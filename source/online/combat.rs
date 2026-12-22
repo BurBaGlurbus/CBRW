@@ -29,8 +29,14 @@ const AIM_REACH: f32 = 5000.0;
 const SNOWBALL_SPEED: f32 = 100.0;
 const SNOWBALL_FALL: f32 = 50.0;
 const SNOWBALL_RADIUS: f32 = 0.3034;
-/// The ground does not stop a snowball right after it was thrown.
+/// A snowball does not burst on the ground right after it was thrown, but slides on it. The
+/// ground is level up to 5 degrees (the cosine).
 const SNOWBALL_START: f32 = 0.02;
+const LEVEL_GROUND: f32 = 0.996;
+/// Metres between a sliding snowball and the ground.
+const SKIN: f32 = 0.005;
+/// Metres per second at which Unity moves bodies out of each other.
+const PUSH_OUT_SPEED: f32 = 10.0;
 /// Not from the original: whoever throws into the void gets rid of the ball.
 const SNOWBALL_LIFE: f32 = 10.0;
 /// Where a snowball leaves the hand: from the camera for this player, from the position that
@@ -68,6 +74,14 @@ pub enum CombatCue {
 pub(super) struct Swing(Option<(HeldItem, f32)>);
 
 impl Swing {
+    /// The blow goes with the weapon, because it is an `Invoke` of the weapon's own object.
+    fn follow(&mut self, in_hand: Option<HeldItem>) {
+        let number = |held: HeldItem| (held.item, held.object);
+        if self.0.map(|(held, _)| number(held)) != in_hand.map(number) {
+            self.0 = None;
+        }
+    }
+
     /// The weapon that arrives in this frame.
     fn advance(&mut self, seconds: f32) -> Option<HeldItem> {
         let (held, left) = self.0.as_mut()?;
@@ -94,6 +108,7 @@ pub(super) fn attack(
         swing.0 = None;
         return;
     };
+    swing.follow(online.client().hands().held());
     let mut attacker = Attacker {
         eyes,
         sight: &sight,
@@ -136,6 +151,7 @@ impl Attacker<'_, '_, '_, '_> {
             direction: self.eyes.forward(),
             length,
             thickness,
+            is_body: false,
         }
     }
 
@@ -278,6 +294,8 @@ pub struct Snowball {
     object: i32,
     velocity: Vec3,
     age: f32,
+    /// The ground that it slides on since it has left the hand.
+    ground: Option<Entity>,
 }
 
 /// The crab of Crab Fight, which only snowballs can hurt.
@@ -327,6 +345,7 @@ pub(super) fn throw_snowballs(
                 object,
                 velocity: direction * SNOWBALL_SPEED,
                 age: 0.0,
+                ground: None,
             },
             SceneThing,
             Transform::from_translation(place),
@@ -337,7 +356,70 @@ pub(super) fn throw_snowballs(
     }
 }
 
+/// How a step of a snowball ends.
+enum Flight {
+    /// It flies on.
+    Goes,
+    /// It bursts on something, or on somebody whose fate another computer decides.
+    Bursts(Option<Strike>),
+}
+
+impl Snowball {
+    /// Moves the ball on by some seconds. `first` finds what it meets on a way, and how far
+    /// it comes.
+    fn fly(
+        &mut self,
+        place: &mut Vec3,
+        seconds: f32,
+        first: impl Fn(Path) -> Option<(Option<Strike>, f32)>,
+    ) -> Flight {
+        let mut left = seconds;
+        // Along the ground and up to the next thing.
+        for _ in 0..3 {
+            let Ok((direction, length)) = Dir3::new_and_length(self.velocity * left) else {
+                break;
+            };
+            let path = Path {
+                from: *place,
+                direction,
+                length,
+                thickness: SNOWBALL_RADIUS,
+                is_body: true,
+            };
+            let Some((strike, way)) = first(path) else {
+                *place += self.velocity * left;
+                break;
+            };
+            let Some(ground) = strike.filter(|strike| self.slides_on(strike)) else {
+                *place += direction * way;
+                return Flight::Bursts(strike);
+            };
+            if way > 0.0 {
+                *place += direction * (way - SKIN).max(0.0);
+                left *= 1.0 - way / length;
+            } else {
+                *place += ground.normal * PUSH_OUT_SPEED * left;
+            }
+            self.velocity -= ground.normal * self.velocity.dot(ground.normal).min(0.0);
+        }
+        Flight::Goes
+    }
+
+    /// `ThrownSnowball.OnCollisionEnter` `0x172F680` overlooks level ground at first, and
+    /// Unity does not report the same contact a second time.
+    fn slides_on(&mut self, strike: &Strike) -> bool {
+        let Target::Wall(wall) = strike.target else {
+            return false;
+        };
+        if self.age <= SNOWBALL_START && strike.normal.y > LEVEL_GROUND {
+            self.ground = Some(wall);
+        }
+        self.ground == Some(wall)
+    }
+}
+
 /// One physics step of all snowballs (`ThrownSnowball.FixedUpdate` `0x172F5B0`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn fly(
     mut commands: Commands,
     time: Res<Time>,
@@ -352,38 +434,31 @@ pub(super) fn fly(
     for (entity, mut ball, mut transform) in &mut balls {
         ball.age += seconds;
         ball.velocity.y -= SNOWBALL_FALL * seconds;
-        let step = ball.velocity * seconds;
         let Some(round) = online.round().filter(|_| ball.age < SNOWBALL_LIFE) else {
             commands.entity(entity).despawn();
             continue;
         };
-        let mine = ball.thrower == online.me();
-        let path = Path {
-            from: transform.translation,
-            direction: Dir3::new(step).unwrap_or(Dir3::NEG_Y),
-            length: step.length(),
-            thickness: SNOWBALL_RADIUS,
-        };
+        let thrower = ball.thrower;
         // Somebody else's ball also bursts on this player, whose fate the thrower decides.
-        let own_body = own.iter().next().filter(|_| !mine);
-        let on_me = own_body.and_then(|own| sight.world.first(path, &|entity| entity == own));
-        let strike = sight
-            .first(round, path, Some(ball.thrower))
-            .filter(|strike| {
-                let ground = strike.normal.y > 0.996;
-                !(ball.age <= SNOWBALL_START && ground)
-            });
-        let way = match (&on_me, &strike) {
-            (Some(own), Some(other)) => own.distance.min(other.distance),
-            (Some(own), None) => own.distance,
-            (None, Some(other)) => other.distance,
-            (None, None) => {
-                transform.translation += step;
-                continue;
+        let own_body = own.iter().next().filter(|_| thrower != online.me());
+        let first = |path| {
+            let strike = sight.first(round, path, Some(thrower));
+            let on_me = own_body.and_then(|own| sight.world.first(path, &|entity| entity == own));
+            match (on_me, strike) {
+                (Some(me), Some(other)) if me.distance < other.distance => {
+                    Some((None, me.distance))
+                }
+                (Some(me), None) => Some((None, me.distance)),
+                (_, strike) => strike.map(|strike| (Some(strike), strike.distance)),
             }
         };
-        let place = path.from + path.direction * way;
-        if let Some(strike) = strike.filter(|_| mine) {
+        let mut place = transform.translation;
+        let flight = ball.fly(&mut place, seconds, first);
+        transform.translation = place;
+        let Flight::Bursts(strike) = flight else {
+            continue;
+        };
+        if let Some(strike) = strike.filter(|_| thrower == online.me()) {
             report(&mut online, &ball, &strike, &crabs, &mut cues);
         }
         cues.write(CombatCue::Burst { place });
@@ -431,4 +506,103 @@ fn report(
 fn snowball_damage(round: &Round, target: PlayerId, strike: &Strike, factor: f32) -> Option<i32> {
     let kind = crate::net::items::item(SNOWBALL)?;
     round.hit_damage(target, &kind, strike.distance, factor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STEP: f32 = 0.02;
+
+    fn ground() -> Entity {
+        Entity::from_bits(1)
+    }
+
+    fn wall() -> Entity {
+        Entity::from_bits(2)
+    }
+
+    /// Level ground at height 0 and a wall at x = 6.
+    fn meets(path: Path) -> Option<(Option<Strike>, f32)> {
+        let plane = |entity, normal: Vec3, gap: f32| {
+            let speed = -path.direction.dot(normal);
+            let distance = (gap - path.thickness).max(0.0) / speed;
+            (speed > 0.0 && distance <= path.length).then_some(Strike {
+                distance,
+                place: Vec3::ZERO,
+                normal,
+                target: Target::Wall(entity),
+            })
+        };
+        let strikes = [
+            plane(ground(), Vec3::Y, path.from.y),
+            plane(wall(), Vec3::NEG_X, 6.0 - path.from.x),
+        ];
+        let first = strikes
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.distance.total_cmp(&b.distance));
+        first.map(|strike| (Some(strike), strike.distance))
+    }
+
+    /// Where a ball bursts, in which step, and on what.
+    fn throw(place: Vec3, direction: Vec3) -> (Vec3, usize, Option<Entity>) {
+        let mut ball = Snowball {
+            thrower: 1,
+            object: 0,
+            velocity: direction.normalize() * SNOWBALL_SPEED,
+            age: 0.0,
+            ground: None,
+        };
+        let mut place = place;
+        for step in 1..500 {
+            ball.age += STEP;
+            ball.velocity.y -= SNOWBALL_FALL * STEP;
+            if let Flight::Bursts(strike) = ball.fly(&mut place, STEP, meets) {
+                let on = strike.map(|strike| match strike.target {
+                    Target::Wall(wall) => wall,
+                    Target::Player(..) => unreachable!("nobody is there"),
+                });
+                return (place, step, on);
+            }
+        }
+        (place, 500, None)
+    }
+
+    #[test]
+    fn a_snowball_bursts_on_what_it_meets() {
+        let (place, _, on) = throw(Vec3::Y * 2.0, Vec3::X);
+        assert_eq!(on, Some(wall()));
+        assert!((place.x - (6.0 - SNOWBALL_RADIUS)).abs() < 1e-3, "{place}");
+        let (_, step, on) = throw(Vec3::Y * 4.0, Vec3::new(0.5, -1.0, 0.0));
+        assert_eq!((step, on), (3, Some(ground())));
+    }
+
+    #[test]
+    fn a_snowball_at_the_own_feet_slides_on() {
+        for start in [1.5, SNOWBALL_RADIUS, 0.1] {
+            let (place, step, on) = throw(Vec3::Y * start, Vec3::new(0.5, -1.0, 0.0));
+            assert_eq!(on, Some(wall()), "from {start}");
+            assert!(step > 3, "from {start}: {step}");
+            assert!((0.0..0.6).contains(&place.y), "from {start}: {place}");
+        }
+    }
+
+    #[test]
+    fn a_blow_goes_with_the_weapon() {
+        let bat = HeldItem {
+            item: 4,
+            object: 20,
+            ammo: 0,
+        };
+        let swung = |in_hand| {
+            let mut swing = Swing(Some((bat, 0.1)));
+            swing.follow(in_hand);
+            (swing.advance(0.05), swing.advance(0.06))
+        };
+        assert_eq!(swung(Some(bat)), (None, Some(bat)));
+        assert_eq!(swung(None), (None, None));
+        let another = HeldItem { object: 21, ..bat };
+        assert_eq!(swung(Some(another)), (None, None));
+    }
 }
