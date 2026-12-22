@@ -1,0 +1,619 @@
+//! The real network: a Steam lobby and `SteamNetworkingMessages`, used the way
+//! `SteamManager` and `SteamPacketManager` use them.
+//!
+//! Steam calls back while [`Client::run_callbacks`] holds its locks, so the callbacks here
+//! only put a [`Notice`] into a queue and [`Steam::poll`] acts on it afterwards.
+
+use super::lobby::{self, LobbyInfo, Search, key};
+use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId};
+use super::transport::{Connection, Incoming, Link};
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use steamworks::networking_messages::{NetworkingMessages, SessionRequest};
+use steamworks::networking_types::{NetworkingConnectionState, NetworkingIdentity, SendFlags};
+use steamworks::{
+    Callback, CallbackHandle, ChatRoomEnterResponse, Client, ComparisonFilter, DistanceFilter,
+    FriendFlags, GameLobbyJoinRequested, LobbyDataUpdate, LobbyEnter, LobbyId, LobbyKey,
+    LobbyListFilter, LobbyType, NumberFilter, SteamId, StringFilter, StringFilterKind, sys,
+};
+
+/// `SendRateMin` and `SendRateMax` in bytes per second (`SteamManager.Start` `0x114F5F0`).
+const SEND_RATE: i32 = 250_000;
+
+/// The original's voice chat channels. This client has no voice chat, but Steam would keep
+/// every unread message, so they are emptied.
+const VOICE_CHANNELS: [u32; 2] = [144_984_105, 144_984_106];
+
+/// Messages taken from Steam at once, as in `SteamPacketManager.CheckForPackets` `0x9B2FF0`.
+const BATCH: usize = 70;
+/// Most messages handled in one frame, so that a flood cannot freeze the game.
+const MOST_PER_POLL: usize = 4096;
+
+/// How long a stranger's request may wait for Steam to report that they joined the lobby.
+const STRANGER_PATIENCE: Duration = Duration::from_secs(10);
+/// How long entering a lobby may take before it counts as failed.
+const ENTER_PATIENCE: Duration = Duration::from_secs(25);
+/// Steam reports every change, so this only repairs a missed report.
+const MEMBER_REFRESH: Duration = Duration::from_secs(5);
+
+/// What happened on Steam since the last [`Steam::poll`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteamEvent {
+    /// The answer to [`Steam::search`]; `None` when Steam could not be reached.
+    Found(Option<Vec<LobbyInfo>>),
+    /// This player is in the lobby now, also after creating one.
+    Entered(LobbyInfo),
+    /// The lobby could not be created or entered; the text is for the player.
+    NotEntered(String),
+    /// The player accepted an invite or pressed "Join Game" in Steam's friend list.
+    Invited { lobby: u64 },
+}
+
+enum Notice {
+    Found(Option<Vec<LobbyId>>),
+    Created(Result<LobbyId, String>),
+    Entered(LobbyEnter),
+    JoinFailed,
+    LobbyChanged(u64),
+    Invited(u64),
+    SessionRequest(SessionRequest),
+}
+
+/// `LobbyChatUpdate_t`. The crate's own type panics when Steam sets two reasons at once.
+struct MembersChanged(u64);
+
+unsafe impl Callback for MembersChanged {
+    const ID: i32 = sys::LobbyChatUpdate_t_k_iCallback as i32;
+
+    unsafe fn from_raw(raw: *mut c_void) -> Self {
+        // SAFETY: Steam passes a `LobbyChatUpdate_t` for this callback number.
+        let update = unsafe { raw.cast::<sys::LobbyChatUpdate_t>().read_unaligned() };
+        Self(update.m_ulSteamIDLobby)
+    }
+}
+
+type Notices = Arc<Mutex<VecDeque<Notice>>>;
+
+fn notify(notices: &Notices, notice: Notice) {
+    let mut queue = notices.lock().unwrap_or_else(PoisonError::into_inner);
+    queue.push_back(notice);
+}
+
+/// The lobby this player is in.
+struct Joined {
+    id: LobbyId,
+    owner: PlayerId,
+    members: Vec<PlayerId>,
+    refresh_at: Instant,
+}
+
+/// What a new lobby gets once Steam has created it.
+struct Opening {
+    settings: Vec<(&'static str, String)>,
+}
+
+/// The connection to the running Steam client.
+pub struct Steam {
+    client: Client,
+    messages: NetworkingMessages,
+    notices: Notices,
+    /// Removes the callbacks when dropped.
+    _callbacks: [CallbackHandle; 4],
+    me: PlayerId,
+    lobby: Option<Joined>,
+    opening: Option<Opening>,
+    /// The lobby that is being entered and when to give up.
+    entering: Option<(Option<LobbyId>, Instant)>,
+    to_self: VecDeque<Incoming>,
+    strangers: Vec<(SessionRequest, Instant)>,
+}
+
+impl Steam {
+    /// Connects to the running Steam client as Crab Game, which the player must own.
+    pub fn start() -> Result<Self, String> {
+        if !library_present() {
+            return Err("steam_api64.dll is missing next to the game".into());
+        }
+        let client = Client::init_app(lobby::APP_ID).map_err(|error| error.to_string())?;
+        set_send_rate();
+        let messages = client.networking_messages();
+        let notices = Notices::default();
+
+        let queue = notices.clone();
+        messages.session_request_callback(move |request| {
+            notify(&queue, Notice::SessionRequest(request));
+        });
+        let queue = notices.clone();
+        let entered = client.register_callback(move |entered: LobbyEnter| {
+            notify(&queue, Notice::Entered(entered));
+        });
+        let queue = notices.clone();
+        let members = client.register_callback(move |MembersChanged(lobby)| {
+            notify(&queue, Notice::LobbyChanged(lobby));
+        });
+        let queue = notices.clone();
+        let data = client.register_callback(move |update: LobbyDataUpdate| {
+            notify(&queue, Notice::LobbyChanged(update.lobby.raw()));
+        });
+        let queue = notices.clone();
+        let invited = client.register_callback(move |invite: GameLobbyJoinRequested| {
+            notify(&queue, Notice::Invited(invite.lobby_steam_id.raw()));
+        });
+
+        Ok(Self {
+            me: client.user().steam_id().raw(),
+            client,
+            messages,
+            notices,
+            _callbacks: [entered, members, data, invited],
+            lobby: None,
+            opening: None,
+            entering: None,
+            to_self: VecDeque::new(),
+            strangers: Vec::new(),
+        })
+    }
+
+    /// The player's own Steam name.
+    pub fn my_name(&self) -> String {
+        self.client.friends().name()
+    }
+
+    /// Runs Steam's callbacks; call it once in every frame.
+    pub fn poll(&mut self) -> Vec<SteamEvent> {
+        self.client.run_callbacks();
+        let notices: Vec<Notice> = {
+            let mut queue = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.drain(..).collect()
+        };
+        let mut events = Vec::new();
+        let mut join_failed = false;
+        for notice in notices {
+            match notice {
+                Notice::Found(lobbies) => events.push(SteamEvent::Found(
+                    lobbies.map(|found| found.into_iter().map(|id| self.info(id)).collect()),
+                )),
+                Notice::Created(Ok(id)) => self.publish(id),
+                Notice::Created(Err(reason)) => {
+                    self.opening = None;
+                    self.entering = None;
+                    events.push(SteamEvent::NotEntered(reason));
+                }
+                Notice::Entered(entered) => events.extend(self.entered(&entered)),
+                Notice::JoinFailed => join_failed = true,
+                Notice::LobbyChanged(id) => {
+                    if self.lobby.as_ref().is_some_and(|l| l.id.raw() == id) {
+                        self.refresh_members();
+                    }
+                }
+                Notice::Invited(lobby) => events.push(SteamEvent::Invited { lobby }),
+                Notice::SessionRequest(request) => {
+                    self.strangers.push((request, Instant::now()));
+                }
+            }
+        }
+        // `Entered` carries the reason, so the bare failure counts only without it.
+        let timed_out = matches!(self.entering, Some((_, until)) if Instant::now() > until);
+        if self.entering.is_some() && (join_failed || timed_out) {
+            self.entering = None;
+            events.push(SteamEvent::NotEntered("Steam did not answer".into()));
+        }
+        if matches!(&self.lobby, Some(l) if Instant::now() > l.refresh_at) {
+            self.refresh_members();
+        }
+        self.answer_requests();
+        events
+    }
+
+    /// Asks Steam for open lobbies; the answer is a [`SteamEvent::Found`].
+    pub fn search(&self, search: &Search) {
+        let matchmaking = self.client.matchmaking();
+        let strings = search
+            .required_settings()
+            .into_iter()
+            .map(|(key, value)| StringFilter(LobbyKey::new(key), value, StringFilterKind::Equal))
+            .collect();
+        let numbers = search.busy.then(|| {
+            vec![NumberFilter(
+                LobbyKey::new(key::PLAYERS),
+                lobby::BUSY_PLAYERS as i32 - 1,
+                ComparisonFilter::GreaterThan,
+            )]
+        });
+        matchmaking.set_lobby_list_filter(LobbyListFilter {
+            string: Some(strings),
+            number: numbers,
+            open_slots: Some(lobby::FREE_PLACES),
+            distance: (!search.nearby).then_some(DistanceFilter::Worldwide),
+            ..Default::default()
+        });
+        let queue = self.notices.clone();
+        matchmaking.request_lobby_list(move |found| {
+            notify(&queue, Notice::Found(found.ok()));
+        });
+    }
+
+    /// Enters a lobby; the answer is [`SteamEvent::Entered`] or [`SteamEvent::NotEntered`].
+    pub fn join(&mut self, lobby: u64) {
+        self.leave();
+        let id = LobbyId::from_raw(lobby);
+        self.entering = Some((Some(id), Instant::now() + ENTER_PATIENCE));
+        let queue = self.notices.clone();
+        self.client.matchmaking().join_lobby(id, move |result| {
+            if result.is_err() {
+                notify(&queue, Notice::JoinFailed);
+            }
+        });
+    }
+
+    /// Opens a lobby with this player as the host. The answer is the same as for
+    /// [`join`](Self::join).
+    pub fn create(
+        &mut self,
+        visibility: Visibility,
+        max_players: u32,
+        settings: Vec<(&'static str, String)>,
+    ) {
+        self.leave();
+        self.opening = Some(Opening { settings });
+        self.entering = Some((None, Instant::now() + ENTER_PATIENCE));
+        let queue = self.notices.clone();
+        let kind = match visibility {
+            Visibility::Public => LobbyType::Public,
+            Visibility::Friends => LobbyType::FriendsOnly,
+            Visibility::Private => LobbyType::Private,
+        };
+        let places = max_players.clamp(2, lobby::MAX_PLAYERS);
+        self.client
+            .matchmaking()
+            .create_lobby(kind, places, move |result| {
+                let result = result.map_err(|error| error.to_string());
+                notify(&queue, Notice::Created(result));
+            });
+    }
+
+    /// Leaves the lobby and ends every connection (`SteamManager.LeaveLobby` `0x114E900`).
+    pub fn leave(&mut self) {
+        let left = self.lobby.take();
+        self.entering = None;
+        self.opening = None;
+        self.strangers.clear();
+        self.to_self.clear();
+        let Some(left) = left else { return };
+        for player in left.members {
+            if player != self.me {
+                close_session(player);
+            }
+        }
+        self.client.matchmaking().leave_lobby(left.id);
+        // Late messages of the old lobby must not reach the next one.
+        for channel in [CHANNEL_FROM_HOST, CHANNEL_TO_HOST] {
+            while !self
+                .messages
+                .receive_messages_on_channel(channel, BATCH)
+                .is_empty()
+            {}
+        }
+    }
+
+    pub fn lobby_id(&self) -> Option<u64> {
+        self.lobby.as_ref().map(|lobby| lobby.id.raw())
+    }
+
+    /// Changes one setting of a lobby that this player hosts.
+    pub fn set_lobby_data(&self, key: &str, value: &str) {
+        if let Some(lobby) = &self.lobby {
+            self.client
+                .matchmaking()
+                .set_lobby_data(lobby.id, key, value);
+        }
+    }
+
+    /// Friends who are online, with their names.
+    pub fn friends(&self) -> Vec<(PlayerId, String)> {
+        let mut friends: Vec<(PlayerId, String)> = self
+            .client
+            .friends()
+            .get_friends(FriendFlags::IMMEDIATE)
+            .into_iter()
+            .filter(|friend| friend.state() != steamworks::FriendState::Offline)
+            .map(|friend| (friend.id().raw(), friend.name()))
+            .collect();
+        friends.sort_by_key(|(_, name)| name.to_lowercase());
+        friends
+    }
+
+    /// Sends a friend Steam's invite to the current lobby.
+    pub fn invite(&self, friend: PlayerId) -> bool {
+        let Some(lobby) = &self.lobby else {
+            return false;
+        };
+        // SAFETY: Steam is initialised as long as `self.client` exists.
+        unsafe {
+            sys::SteamAPI_ISteamMatchmaking_InviteUserToLobby(
+                sys::SteamAPI_SteamMatchmaking_v009(),
+                lobby.id.raw(),
+                friend,
+            )
+        }
+    }
+
+    fn info(&self, id: LobbyId) -> LobbyInfo {
+        let matchmaking = self.client.matchmaking();
+        LobbyInfo::read(
+            id.raw(),
+            matchmaking.lobby_member_count(id) as u32,
+            matchmaking.lobby_member_limit(id).unwrap_or(0) as u32,
+            |key| matchmaking.lobby_data(id, key),
+        )
+    }
+
+    /// Writes the settings of a lobby this player has just created.
+    fn publish(&mut self, id: LobbyId) {
+        let Some(opening) = self.opening.take() else {
+            // The player gave up while Steam was creating it.
+            self.client.matchmaking().leave_lobby(id);
+            return;
+        };
+        let matchmaking = self.client.matchmaking();
+        for (key, value) in &opening.settings {
+            matchmaking.set_lobby_data(id, key, value);
+        }
+        matchmaking.set_lobby_joinable(id, true);
+    }
+
+    fn entered(&mut self, entered: &LobbyEnter) -> Option<SteamEvent> {
+        let expected = match self.entering {
+            Some((Some(id), _)) => id == entered.lobby,
+            // A created lobby is entered at once and its number was not known before.
+            Some((None, _)) => true,
+            None => false,
+        };
+        if !expected {
+            if self.lobby_id() != Some(entered.lobby.raw()) {
+                self.client.matchmaking().leave_lobby(entered.lobby);
+            }
+            return None;
+        }
+        self.entering = None;
+        if entered.chat_room_enter_response != ChatRoomEnterResponse::Success {
+            return Some(SteamEvent::NotEntered(
+                refusal_text(entered.chat_room_enter_response).into(),
+            ));
+        }
+        self.lobby = Some(Joined {
+            id: entered.lobby,
+            owner: 0,
+            members: Vec::new(),
+            refresh_at: Instant::now(),
+        });
+        self.refresh_members();
+        Some(SteamEvent::Entered(self.info(entered.lobby)))
+    }
+
+    fn refresh_members(&mut self) {
+        let Some(lobby) = &mut self.lobby else { return };
+        let matchmaking = self.client.matchmaking();
+        lobby.members = matchmaking
+            .lobby_members(lobby.id)
+            .into_iter()
+            .map(|member| member.raw())
+            .collect();
+        lobby.owner = matchmaking.lobby_owner(lobby.id).raw();
+        lobby.refresh_at = Instant::now() + MEMBER_REFRESH;
+    }
+
+    /// Accepts connections from lobby members. Anybody else is refused, but only after a
+    /// while, because a request can arrive before the news that its sender has joined.
+    fn answer_requests(&mut self) {
+        for (request, since) in std::mem::take(&mut self.strangers) {
+            let from = request.remote().steam_id().map(|id| id.raw());
+            let member = from.is_some_and(|id| self.is_member(id));
+            if member {
+                request.accept();
+            } else if since.elapsed() < STRANGER_PATIENCE {
+                self.strangers.push((request, since));
+            }
+            // Dropping a request closes it.
+        }
+    }
+
+    fn is_member(&self, player: PlayerId) -> bool {
+        matches!(&self.lobby, Some(lobby) if lobby.members.contains(&player))
+    }
+}
+
+impl Link for Steam {
+    fn me(&self) -> PlayerId {
+        self.me
+    }
+
+    fn members(&self) -> Vec<PlayerId> {
+        self.lobby
+            .as_ref()
+            .map(|lobby| lobby.members.clone())
+            .unwrap_or_default()
+    }
+
+    fn owner(&self) -> PlayerId {
+        self.lobby.as_ref().map_or(0, |lobby| lobby.owner)
+    }
+
+    fn name(&self, player: PlayerId) -> String {
+        let friends = self.client.friends();
+        if player == self.me {
+            return friends.name();
+        }
+        let name = friends.get_friend(SteamId::from_raw(player)).name();
+        if name == "[unknown]" {
+            String::new()
+        } else {
+            name
+        }
+    }
+
+    fn lobby_data(&self, key: &str) -> Option<String> {
+        let lobby = self.lobby.as_ref()?;
+        let value = self.client.matchmaking().lobby_data(lobby.id, key)?;
+        (!value.is_empty()).then_some(value)
+    }
+
+    fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {
+        if to == self.me {
+            self.to_self.push_back(Incoming {
+                from: self.me,
+                channel,
+                bytes: message.to_vec(),
+            });
+            return;
+        }
+        if !self.is_member(to) {
+            return;
+        }
+        let flags = match delivery {
+            Delivery::Reliable => SendFlags::RELIABLE,
+            Delivery::Unreliable => SendFlags::UNRELIABLE,
+        };
+        let identity = NetworkingIdentity::new_steam_id(SteamId::from_raw(to));
+        // A broken connection shows up in `connection`, which the session checks.
+        let _ = self
+            .messages
+            .send_message_to_user(identity, flags, message, channel);
+    }
+
+    fn receive(&mut self) -> Vec<Incoming> {
+        let mut received: Vec<Incoming> = self.to_self.drain(..).collect();
+        for channel in [CHANNEL_FROM_HOST, CHANNEL_TO_HOST] {
+            let limit = received.len() + MOST_PER_POLL / 2;
+            while received.len() < limit {
+                let batch = self.messages.receive_messages_on_channel(channel, BATCH);
+                let count = batch.len();
+                received.extend(batch.iter().filter_map(|message| {
+                    Some(Incoming {
+                        from: message.identity_peer().steam_id()?.raw(),
+                        channel,
+                        bytes: message.data().to_vec(),
+                    })
+                }));
+                if count < BATCH {
+                    break;
+                }
+            }
+        }
+        for channel in VOICE_CHANNELS {
+            drop(self.messages.receive_messages_on_channel(channel, BATCH));
+        }
+        received
+    }
+
+    fn connection(&self, player: PlayerId) -> Connection {
+        let identity = NetworkingIdentity::new_steam_id(SteamId::from_raw(player));
+        match self.messages.get_session_connection_info(&identity).0 {
+            NetworkingConnectionState::Connected => Connection::Open,
+            NetworkingConnectionState::Connecting | NetworkingConnectionState::FindingRoute => {
+                Connection::Opening
+            }
+            _ => Connection::Closed,
+        }
+    }
+
+    fn accept(&mut self, player: PlayerId) {
+        // Requests of members are accepted when they arrive; this covers one that Steam
+        // still holds. Sending a message accepts as well.
+        let identity = raw_identity(player);
+        // SAFETY: Steam is initialised and the identity lives through the call.
+        unsafe {
+            sys::SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(
+                sys::SteamAPI_SteamNetworkingMessages_SteamAPI_v002(),
+                &identity,
+            );
+        }
+    }
+
+    fn close(&mut self, player: PlayerId) {
+        close_session(player);
+    }
+}
+
+impl Drop for Steam {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+/// Who can find a lobby that this player opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Visibility {
+    Public,
+    Friends,
+    /// Only invited players.
+    #[default]
+    Private,
+}
+
+/// The game starts without Steam's library (see `build.rs`), so it must be looked for before
+/// the first call into it: a missing library would end the program.
+fn library_present() -> bool {
+    if cfg!(not(windows)) {
+        return true;
+    }
+    let beside_program = std::env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.join("steam_api64.dll")));
+    beside_program.is_some_and(|library| library.exists())
+}
+
+fn set_send_rate() {
+    // SAFETY: called right after Steam was initialised.
+    unsafe {
+        let utils = sys::SteamAPI_SteamNetworkingUtils_SteamAPI_v004();
+        for setting in [
+            sys::ESteamNetworkingConfigValue::k_ESteamNetworkingConfig_SendRateMin,
+            sys::ESteamNetworkingConfigValue::k_ESteamNetworkingConfig_SendRateMax,
+        ] {
+            sys::SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(
+                utils, setting, SEND_RATE,
+            );
+        }
+    }
+}
+
+fn raw_identity(player: PlayerId) -> sys::SteamNetworkingIdentity {
+    // SAFETY: the structure is plain data and `Clear` gives it a valid empty value.
+    unsafe {
+        let mut identity: sys::SteamNetworkingIdentity = std::mem::zeroed();
+        sys::SteamAPI_SteamNetworkingIdentity_Clear(&mut identity);
+        sys::SteamAPI_SteamNetworkingIdentity_SetSteamID64(&mut identity, player);
+        identity
+    }
+}
+
+fn close_session(player: PlayerId) {
+    let identity = raw_identity(player);
+    // SAFETY: Steam is initialised and the identity lives through the call.
+    unsafe {
+        sys::SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser(
+            sys::SteamAPI_SteamNetworkingMessages_SteamAPI_v002(),
+            &identity,
+        );
+    }
+}
+
+fn refusal_text(response: ChatRoomEnterResponse) -> &'static str {
+    match response {
+        ChatRoomEnterResponse::Success => "",
+        ChatRoomEnterResponse::DoesntExist => "This lobby no longer exists",
+        ChatRoomEnterResponse::NotAllowed => "This lobby is private",
+        ChatRoomEnterResponse::Full => "This lobby is full",
+        ChatRoomEnterResponse::Banned => "You are banned from this lobby",
+        ChatRoomEnterResponse::Limited => "Limited Steam accounts cannot join",
+        ChatRoomEnterResponse::ClanDisabled => "This Steam group is locked",
+        ChatRoomEnterResponse::CommunityBan => "Your Steam account has a community ban",
+        ChatRoomEnterResponse::MemberBlockedYou => "A player in this lobby has blocked you",
+        ChatRoomEnterResponse::YouBlockedMember => "You have blocked a player in this lobby",
+        ChatRoomEnterResponse::RatelimitExceeded => "Too many attempts, wait a moment",
+        ChatRoomEnterResponse::Error => "Steam could not enter the lobby",
+    }
+}

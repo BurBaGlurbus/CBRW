@@ -8,6 +8,8 @@
 pub mod convert;
 pub mod lobby;
 pub mod packet;
+#[cfg(feature = "steam")]
+pub mod steam;
 pub mod tables;
 pub mod transport;
 pub mod wire;

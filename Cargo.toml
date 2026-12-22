@@ -12,6 +12,11 @@ path = "source/lib.rs"
 name = "CBRW"
 path = "source/main.rs"
 
+[features]
+default = ["steam"]
+# Steam lobbies and player-to-player messages for online play (`net::steam`).
+steam = ["dep:steamworks"]
+
 [dependencies]
 avian3d = { version = "0.8.0", default-features = false, features = [
     "3d",
@@ -55,6 +60,7 @@ rodio = { version = "0.22.2", default-features = false }
 fastrand = "2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+steamworks = { version = "0.13.1", features = ["raw-bindings"], optional = true }
 
 [profile.release]
 opt-level = 3
