@@ -1,0 +1,10 @@
+//! Crab Game 1.362's network protocol, so this client can play in real Steam lobbies.
+//!
+//! The original uses Steam for everything: a Steam lobby holds the players and the room
+//! settings, and `SteamNetworkingMessages` carries packets. The lobby owner is the host and
+//! decides who spawns, what is picked up and who is hit, but every player sends their own
+//! position and view direction straight to every other player.
+
+pub mod packet;
+pub mod tables;
+pub mod wire;

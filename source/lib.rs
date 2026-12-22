@@ -1,5 +1,6 @@
-//! Core reusable Crab Game player controller, camera shake, and settings library.
+//! Core reusable Crab Game player controller, camera shake, settings, and network library.
 
+pub mod net;
 pub mod player;
 
 #[path = "settings/config.rs"]
