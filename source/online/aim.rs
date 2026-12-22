@@ -102,12 +102,7 @@ impl Sight<'_, '_> {
             normal: wall.normal,
             target: Target::Wall(wall.entity),
         });
-        let body = self
-            .bodies
-            .iter()
-            .filter(|(_, other, _)| other.0 != attacker)
-            .filter_map(|(_, other, body)| hit_body(round, other.0, body.translation, path))
-            .min_by(|a, b| a.distance.total_cmp(&b.distance));
+        let body = self.first_part(round, path, attacker);
         let me = round.me();
         let own_body = self.own.iter().next().filter(|_| attacker != me);
         let own = own_body.and_then(|own| {
@@ -122,6 +117,16 @@ impl Sight<'_, '_> {
         [body, own, wall]
             .into_iter()
             .flatten()
+            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
+
+    /// The first part of a living player's body on the way, also behind walls. It is neither
+    /// the attacker's nor this player's own.
+    pub fn first_part(&self, round: &Round, path: Path, attacker: PlayerId) -> Option<Strike> {
+        self.bodies
+            .iter()
+            .filter(|(_, other, _)| other.0 != attacker)
+            .filter_map(|(_, other, body)| hit_body(round, other.0, body.translation, path))
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
 

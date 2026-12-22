@@ -26,7 +26,8 @@ use fps_controller::{
     controller::{FpsCamera, FpsController, FpsLook, MovementEvents, Stance},
     net::{
         convert::{rotation, vector},
-        items::{HeldItem, PISTOL, REVOLVER, Slot, item},
+        hands::Grip,
+        items::{PISTOL, REVOLVER, Slot, item},
     },
     online::{
         Online,
@@ -260,11 +261,11 @@ struct Shelf<'w, 's> {
 
 impl Shelf<'_, '_> {
     /// Hangs an item on the camera. It is seen as soon as it has a place.
-    fn take(&mut self, held: HeldItem, models: &Models, camera: Entity) -> Option<Entity> {
-        let item = models.items.get(usize::try_from(held.item).ok()?)?;
+    fn take(&mut self, number: i32, models: &Models, camera: Entity) -> Option<Entity> {
+        let item = models.items.get(usize::try_from(number).ok()?)?;
         let hung = (
             Joint,
-            ItemModel(held.item),
+            ItemModel(number),
             Visibility::Hidden,
             ChildOf(camera),
         );
@@ -309,7 +310,7 @@ fn rehearse(workshop: Res<Workshop>, stages: Query<Entity, Added<Backstage>>, mu
 #[derive(Debug, Default)]
 struct Hand {
     camera: Option<Entity>,
-    held: Option<HeldItem>,
+    grip: Option<Grip>,
     shown: Option<Entity>,
     sway: Sway,
     swing: Option<Swing>,
@@ -360,18 +361,20 @@ fn carry(
         return;
     };
     let hand = &mut *hand;
-    let held = online.client().hands().held();
-    let number = |held: Option<HeldItem>| held.map(|held| (held.item, held.object));
-    if number(held) != number(hand.held) {
-        if let Some(shown) = hand.shown.take() {
-            shelf.commands.entity(shown).try_despawn();
+    let grip = online.client().hands().grip();
+    if grip != hand.grip {
+        let thing = |grip: Option<Grip>| grip.map(|grip| (grip.item, grip.object));
+        // The same item only comes up again.
+        if thing(grip) != thing(hand.grip) {
+            if let Some(shown) = hand.shown.take() {
+                shelf.commands.entity(shown).try_despawn();
+            }
+            hand.shown = grip.and_then(|grip| shelf.take(grip.item, models, camera));
         }
-        hand.held = held;
-        hand.swing = None;
-        if let Some(held) = held {
-            hand.shown = shelf.take(held, models, camera);
+        if grip.is_some() {
             hand.sway.kick.away += LOWERED;
         }
+        (hand.grip, hand.swing) = (grip, None);
     }
     for cue in cues.read() {
         let number = match *cue {
@@ -395,13 +398,13 @@ fn carry(
         hand.swing = None;
     }
 
-    let (Some(shown), Some(held)) = (hand.shown, hand.held) else {
+    let (Some(shown), Some(grip)) = (hand.shown, hand.grip) else {
         return;
     };
     let Ok((mut place, mut visibility)) = places.get_mut(shown) else {
         return;
     };
-    let item = &models.items[held.item as usize];
+    let item = &models.items[grip.item as usize];
     *place = hand.sway.pose()
         * Transform::from_translation(vector(OFFSET))
         * swing.unwrap_or_default()

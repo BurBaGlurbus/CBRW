@@ -8,10 +8,12 @@ use bevy::prelude::*;
 use common::*;
 use fps_controller::controller::*;
 use fps_controller::net::convert::vector;
-use fps_controller::net::items::{BAT, SNOWBALL};
-use fps_controller::net::packet::ModeState;
+use fps_controller::net::items::{BAT, PISTOL, REVOLVER, SNOWBALL};
+use fps_controller::net::packet::{CHANNEL_FROM_HOST, HostPacket, ModeState};
 use fps_controller::net::round::FULL_HEALTH;
 use fps_controller::net::tables::ModeKind;
+use fps_controller::net::transport::Incoming;
+use fps_controller::online::MapCue;
 use fps_controller::online::Online;
 use fps_controller::online::combat::{CombatCue, Snowball};
 use fps_controller::online::things::DroppedItem;
@@ -313,6 +315,99 @@ fn a_bat_hits_after_a_moment_and_not_through_walls() {
         game.cues().last(),
         Some(CombatCue::Struck { item: BAT, .. })
     ));
+}
+
+#[test]
+fn a_blow_is_lost_when_the_weapon_is_taken_anew() {
+    let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
+    game.bots[0].go_to(Vec3::new(0.0, STANDING, 3.0));
+    game.run(1.0);
+    game.stand_at(0.0, 0.0);
+    game.click(MouseButton::Left);
+    game.run(0.1);
+    assert_eq!(game.cues().len(), 1, "the bat is on its way");
+    game.tap(KeyCode::Digit3);
+    game.run(0.3);
+    assert_eq!(game.cues().len(), 1);
+    assert!(game.bots[0].pushes().is_empty());
+    game.click(MouseButton::Left);
+    game.run(0.1);
+    assert_eq!(game.cues().len(), 1, "it cannot be used yet");
+    game.run(0.2);
+    game.click(MouseButton::Left);
+    game.run(0.3);
+    assert_eq!(game.bots[0].pushes().len(), 1);
+}
+
+/// A weapon in the hand that the host of the tests never gives away.
+fn arm(game: &mut Game, item: i32) {
+    let weapon = Incoming {
+        from: ME,
+        channel: CHANNEL_FROM_HOST,
+        bytes: HostPacket::ForceGiveItem { item, object: 900 }.encode(),
+    };
+    game.lobby.inject(ME, weapon);
+    game.run(0.1);
+    let held = game.online().client().hands().held();
+    assert_eq!(held.map(|held| held.item), Some(item));
+    game.run(0.6);
+}
+
+#[test]
+fn an_empty_weapon_clicks_no_faster_than_it_shoots() {
+    let mut game = Game::practice(&[FRIEND]);
+    game.wait_for_everybody();
+    arm(&mut game, PISTOL);
+    let clicks = |game: &mut Game| {
+        game.forget_cues();
+        let start = game.now;
+        for _ in 0..30 {
+            game.click(MouseButton::Left);
+            game.run(0.02);
+        }
+        // 400 shots in a minute.
+        let most = ((game.now - start) / 0.15).ceil() as usize;
+        let cues = game.cues().to_vec();
+        assert!((most / 2..=most).contains(&cues.len()), "{most}: {cues:?}");
+        cues
+    };
+    let is_shot = |cue: &&CombatCue| matches!(cue, CombatCue::Used { item: PISTOL, .. });
+    let mut shots = 0;
+    while shots < 12 {
+        shots += clicks(&mut game).iter().filter(is_shot).count();
+    }
+    assert_eq!(shots, 12);
+    let cues = clicks(&mut game);
+    assert!(cues.iter().all(|cue| *cue == CombatCue::Empty), "{cues:?}");
+}
+
+#[test]
+fn a_revolver_hits_beside_the_aim_and_throws_the_shooter_back() {
+    let mut game = Game::practice(&[FRIEND, STRANGER]);
+    game.wait_for_everybody();
+    // The outermost part of a body is 0.7 m from its middle.
+    game.bots[0].go_to(Vec3::new(1.1, STANDING, 10.0));
+    game.bots[1].go_to(Vec3::new(-1.7, STANDING, 10.0));
+    arm(&mut game, REVOLVER);
+    game.stand_at(0.0, 0.0);
+    game.run(0.5);
+    game.stand_at(0.0, 0.0);
+    game.forget_cues();
+    game.click(MouseButton::Left);
+    game.frame();
+    let hits: Vec<Vec3> = game
+        .cues()
+        .iter()
+        .filter_map(|cue| match cue {
+            CombatCue::Hurt { place, .. } => Some(*place),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hits.len(), 1, "{:?}", game.cues());
+    assert!(hits[0].x > 0.2 && hits[0].z < -9.0, "{hits:?}");
+    assert!(matches!(game.map_cues(), [MapCue::Bounced { .. }]));
+    let velocity = game.get::<LinearVelocity>().0;
+    assert!((velocity.z - 8.0).abs() < 1.0, "{velocity}");
 }
 
 #[test]

@@ -274,9 +274,14 @@ impl Client {
             .filter(|(held, _)| self.can_act() && !(snowball_flies && held.item == SNOWBALL))
     }
 
-    /// Whether the item in the hand could attack now if it had ammunition.
-    pub fn is_out_of_ammo(&self) -> bool {
-        self.can_act() && self.hands.is_out_of_ammo(self.now)
+    /// The item in the hand clicks if it could attack now and only lacks ammunition. That
+    /// takes as long as a shot (`ItemGun.TryUse` `0x118C560`).
+    pub fn click_empty(&mut self) -> bool {
+        let clicks = self.can_act() && self.hands.is_out_of_ammo(self.now);
+        if clicks {
+            self.hands.rest(self.now);
+        }
+        clicks
     }
 
     /// Uses the item in the hand. `aim` is the view direction for melee weapons, and the

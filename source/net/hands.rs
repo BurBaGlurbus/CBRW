@@ -10,6 +10,16 @@ const READY: f64 = 0.5;
 /// The number that stands for empty hands.
 const NOTHING: i32 = -1;
 
+/// An item in the hand, from the moment on when it was taken. Whoever chooses the same slot
+/// again takes it anew (`EquipItem` `0x1019530` makes another object then).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grip {
+    pub item: i32,
+    /// The host's number for this one object.
+    pub object: i32,
+    pub since: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Hands {
     inventory: Inventory,
@@ -53,6 +63,16 @@ impl Hands {
     /// The item in the hand.
     pub fn held(&self) -> Option<HeldItem> {
         self.inventory.get(self.slot)
+    }
+
+    pub fn grip(&self) -> Option<Grip> {
+        let HeldItem { item, object, .. } = self.held()?;
+        let since = self.chosen_at;
+        Some(Grip {
+            item,
+            object,
+            since,
+        })
     }
 
     /// How much of the time is over that an item needs after it was taken in the hand. From
@@ -135,15 +155,22 @@ impl Hands {
         self.choose(0, now)
     }
 
-    /// The item has been used and rests for a moment.
+    /// The item in the hand rests for a moment, as it does after every try.
+    pub(super) fn rest(&mut self, now: f64) {
+        if let Some(kind) = self.held().and_then(|held| item(held.item)) {
+            self.ready_at = now + kind.period();
+        }
+    }
+
+    /// The item has been used.
     pub(super) fn used(&mut self, now: f64) {
+        self.rest(now);
         let Some(held) = self.held() else {
             return;
         };
         let Some(kind) = item(held.item) else {
             return;
         };
-        self.ready_at = now + kind.period();
         // A snowball stays in the hand until the host has let it fly.
         if kind.ammo > 0 && kind.slot != Slot::Throwable {
             let ammo = held.ammo - 1;
@@ -186,6 +213,20 @@ mod tests {
         assert_eq!(hands.pick_up(held(BAT, 9, 0), 1.0), None);
         assert_eq!(hands.held(), None);
         assert_eq!(hands.choose(1, 1.0), None, "still nothing in the hand");
+    }
+
+    #[test]
+    fn whoever_chooses_the_same_slot_takes_its_item_anew() {
+        let mut hands = Hands::default();
+        assert_eq!(hands.grip(), None);
+        hands.receive(held(PISTOL, 7, 2), 1.0);
+        let first = hands.grip();
+        assert!(first.is_some());
+        hands.used(2.0);
+        assert_eq!(hands.grip(), first, "one shot less, but the same grip");
+        assert_eq!(hands.choose(1, 3.0), None, "nobody has to hear of it");
+        assert!(hands.grip().is_some() && hands.grip() != first);
+        assert!(hands.ready(3.4).is_none() && hands.ready(3.5).is_some());
     }
 
     #[test]
@@ -237,6 +278,8 @@ mod tests {
         hands.used(10.66);
         assert!(!hands.is_out_of_ammo(10.7), "it does not even click yet");
         assert!(hands.is_out_of_ammo(20.0) && hands.ready(20.0).is_none());
+        hands.rest(20.0);
+        assert!(!hands.is_out_of_ammo(20.1) && hands.is_out_of_ammo(20.2));
         assert_eq!(hands.held(), Some(held(PISTOL, 1, 0)));
     }
 }

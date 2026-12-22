@@ -6,14 +6,15 @@ use super::aim::{Eyes, Sight, Strike, Target};
 use super::controls::Controls;
 use super::map::Path;
 use super::own::Absent;
-use super::{Online, OnlineNews, SceneThing};
-use crate::controller::{FpsCamera, FpsController, gun_shake, push_shake};
+use super::{MapCue, Online, OnlineNews, SceneThing};
+use crate::controller::{FpsCamera, FpsController, gun_shake, push_player, push_shake};
 use crate::net::client::News;
 use crate::net::convert::{rotation, vector};
-use crate::net::items::{HeldItem, Item, SNOWBALL, Slot};
+use crate::net::hands::Grip;
+use crate::net::items::{HeldItem, Item, SNOWBALL, Slot, item};
 use crate::net::packet::PlayerId;
 use crate::net::round::{Effect, Round};
-use avian3d::prelude::TransformInterpolation;
+use avian3d::prelude::{LinearVelocity, Position, TransformInterpolation};
 use bevy::prelude::*;
 
 /// `PunchPlayers.Punch` `0xCEB020`: a ray, then a ball.
@@ -47,9 +48,6 @@ const SNOWBALL_LIFE: f32 = 10.0;
 /// sent for everybody else (the snowball's `gunTip` in the two prefabs).
 pub const OWN_HAND: Vec3 = Vec3::new(0.34, -0.44, -0.98);
 pub const OTHER_HAND: Vec3 = Vec3::new(0.337, 0.803, -0.478);
-/// `GunComponent.cameraShake`.
-const WEAPON_SHAKE: f32 = 1.0;
-const SNOWBALL_SHAKE: f32 = 1.4;
 
 /// Where the item in this player's hand ends, seen from the camera. Snowballs and bullets
 /// start there. Whoever draws the hand moves it.
@@ -115,6 +113,8 @@ pub(super) struct Recoil {
     /// The gun of the last shot, and how far it is on the curve.
     gun: i32,
     heat: f32,
+    /// What the last shot gives this player's velocity.
+    push: Vec3,
 }
 
 impl Recoil {
@@ -168,23 +168,31 @@ pub(super) fn recoil(
 }
 
 /// A blade on its way.
+#[derive(Debug, Clone, Copy)]
+struct Blow {
+    held: HeldItem,
+    grip: Grip,
+    /// Seconds until it arrives.
+    left: f32,
+}
+
 #[derive(Resource, Debug, Default)]
-pub(super) struct Swing(Option<(HeldItem, f32)>);
+pub(super) struct Swing(Option<Blow>);
 
 impl Swing {
     /// The blow goes with the weapon, because it is an `Invoke` of the weapon's own object.
-    fn follow(&mut self, in_hand: Option<HeldItem>) {
-        let number = |held: HeldItem| (held.item, held.object);
-        if self.0.map(|(held, _)| number(held)) != in_hand.map(number) {
+    /// It is another object when somebody takes the same weapon anew.
+    fn follow(&mut self, in_hand: Option<Grip>) {
+        if self.0.map(|blow| blow.grip) != in_hand {
             self.0 = None;
         }
     }
 
     /// The weapon that arrives in this frame.
     fn advance(&mut self, seconds: f32) -> Option<HeldItem> {
-        let (held, left) = self.0.as_mut()?;
-        *left -= seconds;
-        let arrived = (*left <= 0.0).then_some(*held);
+        let blow = self.0.as_mut()?;
+        blow.left -= seconds;
+        let arrived = (blow.left <= 0.0).then_some(blow.held);
         if arrived.is_some() {
             self.0 = None;
         }
@@ -206,7 +214,8 @@ pub(super) fn attack(
         swing.0 = None;
         return;
     };
-    swing.follow(online.client().hands().held());
+    let grip = online.client().hands().grip();
+    swing.follow(grip);
     let mut attacker = Attacker {
         eyes,
         aim,
@@ -221,21 +230,22 @@ pub(super) fn attack(
     if !controls.hit(controls.keys().left_click) {
         return;
     }
-    let client = attacker.online.client();
-    if client.hands().held().is_none() {
-        attacker.punch();
-    } else if client.is_out_of_ammo() {
+    let Some(grip) = grip else {
+        return attacker.punch();
+    };
+    if attacker.online.act(|client, _| client.click_empty()) {
         attacker.cues.write(CombatCue::Empty);
-    } else if let Some((held, kind)) = client.ready_item() {
+    } else if let Some((held, kind)) = attacker.online.client().ready_item() {
         match kind.slot {
             Slot::Melee if attacker.swing() => {
-                let period = kind.period() as f32;
-                swing.0 = Some((held, period * SWING_SHARE));
+                let left = kind.period() as f32 * SWING_SHARE;
+                swing.0 = Some(Blow { held, grip, left });
             }
             Slot::Throwable => attacker.throw(),
             Slot::Primary | Slot::Secondary => {
                 if attacker.shoot(held, kind) {
                     recoil.shoot(held, kind);
+                    recoil.push = aim.back() * kind.push_self;
                 }
             }
             Slot::Melee | Slot::Other => {}
@@ -294,7 +304,7 @@ impl Attacker<'_, '_, '_, '_> {
 
     /// The blade arrives (`0x141BD20`).
     fn strike(&mut self, held: HeldItem) {
-        let Some(kind) = crate::net::items::item(held.item) else {
+        let Some(kind) = item(held.item) else {
             return;
         };
         let strike = self
@@ -314,10 +324,30 @@ impl Attacker<'_, '_, '_, '_> {
         }
     }
 
+    /// What a bullet meets first (`ItemGun.LocalUse` `0x118B830`). If that is nobody, a wide
+    /// one looks for the first body next to its way, up to the next wall.
+    fn met_by_bullet(&self, kind: Item) -> Option<Strike> {
+        let straight = self.first(kind.reach(), 0.0);
+        let length = match straight.map(|strike| (strike.target, strike.distance)) {
+            Some((Target::Player(..), _)) => return straight,
+            Some((Target::Wall(_), distance)) => distance,
+            None => AIM_REACH,
+        };
+        if kind.width <= 0.0 {
+            return straight;
+        }
+        let around = Path {
+            is_body: true,
+            ..path(&self.aim, length, kind.width)
+        };
+        self.sight
+            .first_part(self.online.round()?, around, self.online.me())
+    }
+
     /// `ItemGun.TryUse` `0x118C560`: the hit is reported before the shot.
     fn shoot(&mut self, held: HeldItem, kind: Item) -> bool {
         let aim = self.aimed_at();
-        if let Some(strike) = self.first(kind.reach(), 0.0) {
+        if let Some(strike) = self.met_by_bullet(kind) {
             self.hit(&strike, held, kind, strike.normal);
         }
         let is_shot = self.use_item(aim);
@@ -462,25 +492,37 @@ fn path(from: &Transform, length: f32, thickness: f32) -> Path {
     }
 }
 
-/// The camera shakes with this player's own attacks.
+type OwnBody<'a> = (&'a Position, &'a mut LinearVelocity, &'a mut FpsController);
+
+/// The camera shakes with this player's own attacks, and some guns throw back whoever shoots.
 pub(super) fn shake(
     online: Res<Online>,
+    mut recoil: ResMut<Recoil>,
     mut cues: MessageReader<CombatCue>,
-    mut players: Query<&mut FpsController, Without<Absent>>,
+    mut players: Query<OwnBody, Without<Absent>>,
+    mut pushes: MessageWriter<MapCue>,
 ) {
     let me = online.me();
-    for cue in cues.read() {
-        for mut controller in &mut players {
-            match *cue {
-                CombatCue::Punched => push_shake(&mut controller),
-                CombatCue::Used { player, .. } if player == me => {
-                    gun_shake(&mut controller, WEAPON_SHAKE);
+    let push = std::mem::take(&mut recoil.push);
+    let uses: Vec<CombatCue> = cues.read().copied().collect();
+    for (position, mut velocity, mut controller) in &mut players {
+        for cue in &uses {
+            let number = match *cue {
+                CombatCue::Punched => {
+                    push_shake(&mut controller);
+                    continue;
                 }
-                CombatCue::Thrown { player, .. } if player == me => {
-                    gun_shake(&mut controller, SNOWBALL_SHAKE);
-                }
-                _ => {}
+                CombatCue::Used { player, item, .. } if player == me => item,
+                CombatCue::Thrown { player, .. } if player == me => SNOWBALL,
+                _ => continue,
+            };
+            if let Some(kind) = item(number) {
+                gun_shake(&mut controller, kind.shake);
             }
+        }
+        if push != Vec3::ZERO {
+            push_player(&mut velocity, &mut controller, push);
+            pushes.write(MapCue::Bounced { place: position.0 });
         }
     }
 }
@@ -686,7 +728,7 @@ fn report(
 }
 
 fn snowball_damage(round: &Round, target: PlayerId, strike: &Strike, factor: f32) -> Option<i32> {
-    let kind = crate::net::items::item(SNOWBALL)?;
+    let kind = item(SNOWBALL)?;
     round.hit_damage(target, &kind, strike.distance, factor)
 }
 
@@ -800,19 +842,27 @@ mod tests {
 
     #[test]
     fn a_blow_goes_with_the_weapon() {
-        let bat = HeldItem {
+        let held = HeldItem {
             item: 4,
             object: 20,
             ammo: 0,
         };
+        let grip = Grip {
+            item: 4,
+            object: 20,
+            since: 7.0,
+        };
         let swung = |in_hand| {
-            let mut swing = Swing(Some((bat, 0.1)));
+            let left = 0.1;
+            let mut swing = Swing(Some(Blow { held, grip, left }));
             swing.follow(in_hand);
             (swing.advance(0.05), swing.advance(0.06))
         };
-        assert_eq!(swung(Some(bat)), (None, Some(bat)));
+        assert_eq!(swung(Some(grip)), (None, Some(held)));
         assert_eq!(swung(None), (None, None));
-        let another = HeldItem { object: 21, ..bat };
+        let another = Grip { object: 21, ..grip };
         assert_eq!(swung(Some(another)), (None, None));
+        let taken_anew = Grip { since: 7.1, ..grip };
+        assert_eq!(swung(Some(taken_anew)), (None, None));
     }
 }

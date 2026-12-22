@@ -43,6 +43,12 @@ pub struct Item {
     pub uses_per_minute: f32,
     /// Degrees that a shot throws the view up.
     pub recoil: f32,
+    /// `cameraShake`: how strongly the camera shakes with every use.
+    pub shake: f32,
+    /// `pushSelfForce`: the speed that a shot gives its shooter. Only guns do that.
+    pub push_self: f32,
+    /// `sphereRadius`: how far from its way a bullet still finds a body.
+    pub width: f32,
 }
 
 impl Item {
@@ -143,6 +149,9 @@ const fn item_data(name: &'static str, slot: Slot, ammo: i32, uses_per_minute: f
         falloff: [0.0; 2],
         uses_per_minute,
         recoil: 0.0,
+        shake: 1.0,
+        push_self: 0.0,
+        width: 0.0,
     }
 }
 
@@ -161,6 +170,18 @@ impl Item {
     const fn kicks(self, recoil: f32) -> Self {
         Self { recoil, ..self }
     }
+
+    const fn shakes(self, shake: f32) -> Self {
+        Self { shake, ..self }
+    }
+
+    const fn throws_back(self, push_self: f32) -> Self {
+        Self { push_self, ..self }
+    }
+
+    const fn wide(self, width: f32) -> Self {
+        Self { width, ..self }
+    }
 }
 
 /// Every item, indexed by its network number.
@@ -173,16 +194,23 @@ pub const ITEMS: [Item; 14] = [
         .kicks(6.0),
     item_data("Revolver", Slot::Secondary, 6, 200.0)
         .hits([0, 0], 8.0, [999.0, 999.0])
-        .kicks(40.0),
+        .kicks(40.0)
+        .shakes(7.0)
+        .throws_back(8.0)
+        .wide(0.7),
     item_data("Double Barrel", Slot::Primary, 2, 150.0)
         .hits([100, 0], 10.0, [3.0, 15.0])
-        .kicks(35.0),
+        .kicks(35.0)
+        .shakes(4.0)
+        .throws_back(100.0),
     item_data("Bat", Slot::Melee, 0, 60.0).hits([12, 12], 41.0, [3.0, 3.0]),
     item_data("Bomb", Slot::Melee, 0, 80.0).hits([0, 0], 20.0, [2.0, 2.0]),
     item_data("Katana", Slot::Melee, 0, 80.0).hits([18, 18], 15.0, [4.0, 4.0]),
     item_data("Knife", Slot::Melee, 0, 80.0).hits([12, 12], 10.0, [2.0, 2.0]),
     item_data("Pipe", Slot::Melee, 0, 50.0).hits([20, 20], 25.0, [4.0, 4.0]),
-    item_data("Snowball", Slot::Throwable, 1, 60.0).hits([13, 13], 10.0, [3.0, 3.0]),
+    item_data("Snowball", Slot::Throwable, 1, 60.0)
+        .hits([13, 13], 10.0, [3.0, 3.0])
+        .shakes(1.4),
     item_data("Stick", Slot::Melee, 0, 90.0).hits([0, 0], 20.0, [3.0, 3.0]),
     // These have no `GunComponent`: nobody can be hit with them.
     item_data("Milk", Slot::Other, 0, 60.0),
