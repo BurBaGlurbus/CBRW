@@ -1,13 +1,17 @@
 //! Materials, textures and meshes as the importers write them. Maps and figures share them.
 
-use super::shield::ShieldMaterial;
+use super::{
+    glass::{GlassMaterial, OwnNormals},
+    shield::ShieldMaterial,
+};
+use crate::ui::copies::with_smaller_copies;
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
-    render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
+    render::render_resource::{Face, TextureFormat},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -32,6 +36,8 @@ pub struct Paint {
     edge: Option<[f32; 3]>,
     texture: Option<(String, u32, u32)>,
     normal: Option<(String, u32, u32)>,
+    /// How much of the relief in `normal` there is.
+    bump: f32,
 }
 
 /// What a surface does with the colours of its corners, and with what is behind it.
@@ -72,6 +78,7 @@ impl Cover {
 #[derive(Debug, Clone)]
 pub enum Coat {
     Plain(Handle<StandardMaterial>),
+    Glass(Handle<GlassMaterial>),
     Light(Handle<ShieldMaterial>),
 }
 
@@ -79,6 +86,7 @@ impl Coat {
     pub fn put_on(&self, mesh: &mut EntityCommands) {
         match self {
             Self::Plain(material) => mesh.insert(MeshMaterial3d(material.clone())),
+            Self::Glass(material) => mesh.insert(MeshMaterial3d(material.clone())),
             Self::Light(material) => mesh.insert(MeshMaterial3d(material.clone())),
         };
     }
@@ -94,6 +102,7 @@ pub struct Surface {
 #[derive(SystemParam)]
 pub struct Paints<'w> {
     pub plain: ResMut<'w, Assets<StandardMaterial>>,
+    glass: ResMut<'w, Assets<GlassMaterial>>,
     light: ResMut<'w, Assets<ShieldMaterial>>,
 }
 
@@ -107,11 +116,34 @@ pub struct Look {
     normal: Option<usize>,
 }
 
+/// What the pixels of a texture say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Content {
+    Color,
+    Numbers,
+    /// Where a surface looks, with the bits of its [`Paint::bump`].
+    Relief(u32),
+}
+
+/// Unity only keeps how far a surface leans to the right (in the alpha, while the red is 1) and
+/// upwards (in the green). Bevy wants the whole direction. `UnpackScaleNormal` of Unity's
+/// shaders does the same for every pixel on the screen.
+fn unpack_relief(pixels: &mut [u8], strength: f32) {
+    for pixel in pixels.as_chunks_mut().0 {
+        let [red, green, _, alpha] = pixel.map(|part| f32::from(part) / 255.0);
+        let lean = (Vec2::new(red * alpha, green) * 2.0 - 1.0) * strength;
+        let ahead = (1.0 - lean.length_squared()).max(0.0).sqrt();
+        let way = (lean.extend(ahead).normalize() + 1.0) * 127.5;
+        let [x, y, z] = way.round().to_array().map(|part| part as u8);
+        *pixel = [x, y, z, 255];
+    }
+}
+
 /// Reads textures. Several surfaces share them.
 pub struct Textures {
     root: PathBuf,
     pub images: Vec<Image>,
-    known: HashMap<(String, bool), Option<usize>>,
+    known: HashMap<(String, Content), Option<usize>>,
 }
 
 impl Textures {
@@ -123,27 +155,27 @@ impl Textures {
         }
     }
 
-    fn read(&mut self, of: &(String, u32, u32), is_color: bool) -> Option<usize> {
+    fn read(&mut self, of: &(String, u32, u32), content: Content) -> Option<usize> {
         let (name, width, height) = of;
         let (root, images) = (&self.root, &mut self.images);
-        let entry = self.known.entry((name.clone(), is_color));
+        let entry = self.known.entry((name.clone(), content));
         *entry.or_insert_with(|| {
-            let pixels = fs::read(root.join(format!("{name}.rgba"))).ok()?;
-            let size = Extent3d {
-                width: *width,
-                height: *height,
-                depth_or_array_layers: 1,
-            };
+            let mut pixels = fs::read(root.join(format!("{name}.rgba"))).ok()?;
             if pixels.len() != 4 * (*width as usize) * (*height as usize) {
                 return None;
             }
-            let format = if is_color {
+            if let Content::Relief(strength) = content {
+                unpack_relief(&mut pixels, f32::from_bits(strength));
+            }
+            let format = if content == Content::Color {
                 TextureFormat::Rgba8UnormSrgb
             } else {
                 TextureFormat::Rgba8Unorm
             };
-            let usage = RenderAssetUsages::RENDER_WORLD;
-            let mut image = Image::new(size, TextureDimension::D2, pixels, format, usage);
+            // The original has smaller copies of these textures too. Its quality level "Very Low"
+            // switches anisotropic filters off.
+            let mut image = with_smaller_copies(pixels, *width, *height);
+            image.texture_descriptor.format = format;
             image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,
@@ -167,17 +199,22 @@ impl Look {
             _ => (AlphaMode::Opaque, Cover::Lit),
         };
         let is_opaque = alpha_mode == AlphaMode::Opaque;
-        let mut read = |of: &Option<_>, is_color| {
+        let mut read = |of: &Option<_>, content| {
             let of = of.as_ref()?;
-            textures.read(of, is_color)
+            textures.read(of, content)
         };
         let shield = paint.edge.map(|[r, g, b]| {
             let color = Vec4::new(red, green, blue, 1.0);
             [color, Vec4::new(r, g, b, 1.0)]
         });
+        let content = if shield.is_some() {
+            Content::Numbers
+        } else {
+            Content::Color
+        };
         Self {
-            texture: read(&paint.texture, shield.is_none()),
-            normal: read(&paint.normal, false),
+            texture: read(&paint.texture, content),
+            normal: read(&paint.normal, Content::Relief(paint.bump.to_bits())),
             cover: if paint.unlit { cover } else { Cover::Lit },
             shield,
             material: StandardMaterial {
@@ -213,11 +250,19 @@ impl Look {
                 pattern: texture,
             }));
         }
-        Coat::Plain(paints.plain.add(StandardMaterial {
+        let material = StandardMaterial {
             base_color_texture: texture,
             normal_map_texture: image(self.normal),
             ..self.material
-        }))
+        };
+        let is_translucent = matches!(material.alpha_mode, AlphaMode::Blend | AlphaMode::Add);
+        if is_translucent && !material.unlit {
+            return Coat::Glass(paints.glass.add(GlassMaterial {
+                base: material,
+                extension: OwnNormals {},
+            }));
+        }
+        Coat::Plain(paints.plain.add(material))
     }
 }
 
@@ -284,5 +329,43 @@ mod tests {
         }
         assert_eq!(Cover::Lit.tint(Vec4::ZERO), [1.0; 4]);
         assert_eq!(Cover::Add.tint(Vec4::ONE), [1.0; 4]);
+    }
+
+    #[test]
+    fn a_relief_becomes_directions() {
+        // As the game keeps them: flat, leaning to the right, leaning up, and a steep one.
+        let packed = [
+            [255, 128, 128, 128],
+            [255, 128, 128, 204],
+            [255, 204, 204, 128],
+            [255, 255, 255, 255],
+        ];
+        let directions = |strength| {
+            let mut pixels = packed.as_flattened().to_vec();
+            unpack_relief(&mut pixels, strength);
+            let (pixels, _) = pixels.as_chunks::<4>();
+            let way = |&[x, y, z, _]: &[u8; 4]| Vec3::from([x, y, z].map(f32::from)) / 127.5 - 1.0;
+            pixels.iter().map(way).collect::<Vec<_>>()
+        };
+        let slope = Vec2::splat(0.5f32.sqrt());
+        for (strength, expected) in [
+            (
+                1.0,
+                [
+                    Vec3::Z,
+                    Vec3::new(0.6, 0.0, 0.8),
+                    Vec3::new(0.0, 0.6, 0.8),
+                    slope.extend(0.0),
+                ],
+            ),
+            (0.0, [Vec3::Z; 4]),
+        ] {
+            for (found, expected) in directions(strength).into_iter().zip(expected) {
+                assert!(
+                    found.distance(expected) < 0.01,
+                    "{found} instead of {expected}"
+                );
+            }
+        }
     }
 }
