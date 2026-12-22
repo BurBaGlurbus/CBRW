@@ -2,7 +2,7 @@
 
 use super::{
     sounds::{
-        self, EMPTY, EXPLOSION, FUSE, HIT_MARKER, HIT_PLAYER, HURT, PICKUP, PUNCH, SNOWBALL_BURSTS,
+        self, EMPTY, EXPLOSION, FUSE, HIT_MARKER, HIT_PLAYER, HURT, PICKUP, SNOWBALL_BURSTS,
         SNOWBALL_FLIES, SNOWBALL_MARKER, Speaker,
     },
     sparks::Sparks,
@@ -20,6 +20,7 @@ use fps_controller::{
     controller::FpsCamera,
     net::{
         client::{HURT_BY_WORLD, News},
+        hands::Grip,
         items::{BOMB, SNOWBALL, Slot, item},
         packet::PlayerId,
         round::{Effect, Remains},
@@ -62,9 +63,7 @@ fn hear(
 ) {
     for cue in cues.read() {
         match *cue {
-            CombatCue::Punched => {
-                speaker.play(PUNCH);
-            }
+            CombatCue::Punched => speaker.punch(),
             CombatCue::Used { player, item, .. } => {
                 let is_gun = matches!(slot_of(item), Some(Slot::Primary | Slot::Secondary));
                 let hand = hand_of(player, online.me(), &cameras, &others);
@@ -123,9 +122,7 @@ fn hear_news(
     };
     for OnlineNews(item) in news.read() {
         match *item {
-            News::Round(Effect::Punched) => {
-                speaker.play(PUNCH);
-            }
+            News::Round(Effect::Pushed { .. }) => speaker.punch(),
             // `PlayerStatus.DamagePlayer` `0x103B3B0`: a fall or a deadly place.
             News::Round(Effect::Hurt {
                 item: HURT_BY_WORLD,
@@ -150,12 +147,11 @@ fn hear_news(
 }
 
 /// Every item sounds when it comes into the hand (`PlayerInventory.EquipItem` `0x1019530`).
-fn take(online: Res<Online>, mut last: Local<Option<(i32, i32)>>, mut speaker: Speaker) {
-    let held = online.client().hands().held();
-    let held = held.map(|held| (held.item, held.object));
-    if *last != held {
-        *last = held;
-        if let Some(sound) = held.and_then(|(item, _)| sounds::equip(item)) {
+fn take(online: Res<Online>, mut last: Local<Option<Grip>>, mut speaker: Speaker) {
+    let grip = online.client().hands().grip();
+    if *last != grip {
+        *last = grip;
+        if let Some(sound) = grip.and_then(|grip| sounds::equip(grip.item)) {
             speaker.play(sound);
         }
     }

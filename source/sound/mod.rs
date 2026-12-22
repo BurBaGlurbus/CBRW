@@ -3,7 +3,7 @@
 pub mod placed;
 
 use bevy::{
-    audio::{AddAudioSource, Volume},
+    audio::{AddAudioSource, PlaybackMode, Volume},
     prelude::*,
 };
 use rodio::{Source, buffer::SamplesBuffer};
@@ -42,10 +42,40 @@ impl UiSfxCooldown {
     }
 }
 
+/// Seconds that a sound may wait until it begins.
+const PATIENCE: f32 = 10.0;
+
+/// How long a sound has been waiting to begin.
+#[derive(Component)]
+struct Waiting(f32);
+
+/// Bevy removes a sound at its end. Without a sound device none ever begins, and they would
+/// pile up.
+fn drop_unplayed(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut sounds: Query<(Entity, &PlaybackSettings, Option<&mut Waiting>), Without<AudioSink>>,
+) {
+    for (entity, settings, waiting) in &mut sounds {
+        if !matches!(settings.mode, PlaybackMode::Despawn) {
+            continue;
+        }
+        let Some(mut waiting) = waiting else {
+            commands.entity(entity).try_insert(Waiting(0.0));
+            continue;
+        };
+        waiting.0 += time.delta_secs();
+        if waiting.0 > PATIENCE {
+            commands.entity(entity).try_despawn();
+        }
+    }
+}
+
 /// Register the shared `PcmClip` audio source type and UI SFX cooldown state once.
 pub fn install(app: &mut App) {
     app.add_audio_source::<PcmClip>()
-        .init_resource::<UiSfxCooldown>();
+        .init_resource::<UiSfxCooldown>()
+        .add_systems(Update, drop_unplayed);
     placed::install(app);
 }
 
@@ -176,4 +206,31 @@ pub fn play_scroll_sfx(
         AudioPlayer(handles.btn_hover.clone()),
         PlaybackSettings::DESPAWN.with_volume(Volume::Linear(0.26)),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    #[test]
+    fn sounds_do_not_pile_up_without_a_sound_device() {
+        let step = Duration::from_secs(4);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step))
+            .add_systems(Update, drop_unplayed);
+        let sounds = [PlaybackSettings::DESPAWN, PlaybackSettings::LOOP]
+            .map(|settings| app.world_mut().spawn(settings).id());
+        let are_there = |app: &App| sounds.map(|sound| app.world().get_entity(sound).is_ok());
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(are_there(&app), [true, true]);
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(are_there(&app), [false, true]);
+    }
 }

@@ -14,7 +14,6 @@ use crate::{AppMode, ui::menu::unit};
 use bevy::{picking::Pickable, prelude::*};
 
 pub use panels::countdown;
-pub use status::ClockTurned;
 
 /// Above the map and below every window.
 const LAYER: i32 = 5;

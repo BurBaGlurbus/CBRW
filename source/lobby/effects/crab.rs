@@ -23,10 +23,15 @@ use fps_controller::{
     },
 };
 
-/// All sounds of the crab itself come out of its hips.
-fn hum(hips: Query<Entity, Added<CrabHips>>, mut speaker: Speaker) {
+/// All sounds of the crab itself come out of its hips. When it appears, every one of its
+/// sources plays at once (`PlayOnAwake`).
+fn appear(hips: Query<Entity, Added<CrabHips>>, mut speaker: Speaker) {
     for hips in &hips {
-        speaker.begin(Lasting::Crab, Spot::With(hips, Vec3::ZERO));
+        let itself = Spot::With(hips, Vec3::ZERO);
+        speaker.begin(Lasting::Crab, itself);
+        for sound in [CRAB_JUMPS, CRAB_SLAMS, CRAB_RAINS, CRAB_DIES] {
+            speaker.play_from(sound, itself);
+        }
     }
 }
 
@@ -95,5 +100,5 @@ fn spread(rings: Query<Entity, Added<Ring>>, mut sparks: Sparks) {
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Update, (hum, attack, spread).run_if(is_online));
+    app.add_systems(Update, (appear, attack, spread).run_if(is_online));
 }

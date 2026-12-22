@@ -23,6 +23,8 @@ pub struct Sound {
     blend: f32,
     doppler: f32,
     loops: bool,
+    /// It ends together with the thing that it comes from.
+    is_bound: bool,
 }
 
 impl Sound {
@@ -36,6 +38,7 @@ impl Sound {
             blend: 1.0,
             doppler: 1.0,
             loops: false,
+            is_bound: false,
         }
     }
 
@@ -60,6 +63,13 @@ impl Sound {
     pub const fn looping(self) -> Self {
         Self {
             loops: true,
+            ..self
+        }
+    }
+
+    const fn bound(self) -> Self {
+        Self {
+            is_bound: true,
             ..self
         }
     }
@@ -156,7 +166,7 @@ pub const TAG: Sound = Sound::placed(&["Tag"], 0.6, falling(5.0, 500.0)).pitched
 pub const STEP: Sound = Sound::placed(&[], 0.5, curve(50.0, &ITEM_CURVE)).pitched(0.8, 1.1);
 /// Its clip is that of a hard landing offline.
 pub const HURT: Sound = Sound::flat(&[], 0.65).pitched(0.9, 1.1);
-pub const PUNCH: Sound = Sound::flat(&["Punch1", "Punch2"], 0.5).pitched(0.9, 1.15);
+const PUNCH: Sound = Sound::flat(&["Punch1", "Punch2"], 0.5).pitched(0.9, 1.15);
 pub const HIT_MARKER: Sound = Sound::flat(&["Hitmarker"], 0.8);
 pub const SNOWBALL_MARKER: Sound = Sound::flat(&["Hitmarker"], 0.9);
 pub const EXPLOSION: Sound =
@@ -177,7 +187,7 @@ pub const FUSE: Sound = Sound::placed(&["BombFuse"], 0.35, falling(4.0, 500.0))
     .looping();
 pub const HIT_PLAYER: Sound =
     Sound::placed(&["PlayerHit_Bullet"], 0.8, curve(80.0, &HIT_CURVE)).pitched(0.8, 1.2);
-pub const SNOWBALL_FLIES: Sound = SWING.with(&["Swing"]);
+pub const SNOWBALL_FLIES: Sound = SWING.with(&["Swing"]).bound();
 pub const SNOWBALL_BURSTS: Sound = Sound::placed(&["SnowballHit"], 1.0, curve(70.0, &SNOW_CURVE));
 
 // Things of the maps
@@ -317,9 +327,11 @@ pub fn hit(item: i32) -> Option<Sound> {
 #[derive(Component)]
 pub struct OfScene;
 
-/// Sounds that go on until something ends. There is only one of each.
+/// Sources of which there is only one, so that whatever they play cuts off the last sound.
+/// All but the fist go on until something ends.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lasting {
+    Fist,
     Riser,
     Hat,
     Hill,
@@ -332,6 +344,7 @@ pub enum Lasting {
 impl Lasting {
     fn sound(self) -> Sound {
         match self {
+            Self::Fist => PUNCH,
             Self::Riser => RISER,
             Self::Hat => HAT,
             Self::Hill => HILL,
@@ -366,6 +379,12 @@ impl Speaker<'_, '_> {
     /// Plays a sound that goes with something.
     pub fn play_with(&mut self, sound: Sound, thing: Entity) -> Option<EntityCommands<'_>> {
         self.play_from(sound, Spot::With(thing, Vec3::ZERO))
+    }
+
+    /// `PunchPlayers.sfx` sounds with this player's punches and with everything that pushes
+    /// this player (`PlayerMovement.PushPlayer` `0x17C07F0`).
+    pub fn punch(&mut self) {
+        self.begin(Lasting::Fist, Spot::At(Vec3::ZERO));
     }
 
     /// Begins a lasting sound anew.
@@ -419,10 +438,16 @@ impl Speaker<'_, '_> {
             blend: sound.blend,
             doppler: sound.doppler,
         };
-        let (voice, track) = Voice::new(clip, sound.loops, tone, spot);
+        let (mut voice, track) = Voice::new(clip, sound.loops, tone, spot);
+        voice.is_bound |= sound.is_bound;
         let track = AudioPlayer(self.tracks.add(track));
-        let voice = (voice, track, PlaybackSettings::DESPAWN, OfScene);
-        Some(self.commands.spawn(voice))
+        // Nobody but the game itself ends what loops.
+        let settings = if sound.loops {
+            PlaybackSettings::ONCE
+        } else {
+            PlaybackSettings::DESPAWN
+        };
+        Some(self.commands.spawn((voice, track, settings, OfScene)))
     }
 
     pub fn stop(&mut self, voice: Entity) {

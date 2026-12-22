@@ -178,6 +178,7 @@ pub(in super::super) fn strike(
     mut online: ResMut<Online>,
     mut blasts: Query<(Entity, &mut Blast)>,
     mut players: Query<OwnBody, Without<Absent>>,
+    mut cues: MessageWriter<MapCue>,
 ) {
     for (entity, mut blast) in &mut blasts {
         let mut is_over = blast.left <= 0.0;
@@ -188,6 +189,7 @@ pub(in super::super) fn strike(
             }
             if let Some((push, damage)) = blast.meets(position.0) {
                 push_player(&mut velocity, &mut controller, push);
+                cues.write(MapCue::Bounced { place: position.0 });
                 report(&mut online, vec![(damage, false)]);
                 is_over = true;
             }

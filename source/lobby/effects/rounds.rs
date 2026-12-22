@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     effect::particles::Cloud,
-    lobby::{figures::Fx, hud::ClockTurned, is_online},
+    lobby::{figures::Fx, is_online},
     sound::placed::Spot,
 };
 use bevy::prelude::*;
@@ -31,41 +31,51 @@ const LAST_SECONDS: i32 = 5;
 const READY_PITCH: f32 = 1.1;
 const UNREADY_PITCH: f32 = 0.7;
 
-/// `GameAudio.PlayerClockTick` `0x122ED20`.
-fn tick(
-    online: Res<Online>,
-    mut clock: MessageReader<ClockTurned>,
-    mut news: MessageReader<OnlineNews>,
-    mut has_risen: Local<bool>,
-    mut speaker: Speaker,
-) {
-    if news.read().any(|news| news.0 == News::EnterMap) {
-        *has_risen = false;
-    }
-    let phase = online.round().map(|round| round.phase());
-    let runs = matches!(phase, Some(ModeState::Freeze | ModeState::Playing));
-    for &ClockTurned(seconds) in clock.read() {
-        if !runs || !(1..=LAST_SECONDS).contains(&seconds) {
-            continue;
-        }
-        if !*has_risen {
-            *has_risen = true;
-            speaker.keep(Lasting::Riser, true);
-        }
-        let passed = 1.0 - seconds as f32 / LAST_SECONDS as f32;
-        speaker.play(TICK.louder(passed * 0.5 + 0.5));
-    }
+/// The number on the clock, as long as each new one ticks (`GameMode.Update` `0x105D330`).
+fn last_seconds(round: &Round) -> Option<i32> {
+    let has_clock = !matches!(round.mode.kind, ModeKind::Waiting | ModeKind::Practice);
+    let runs = matches!(round.phase(), ModeState::Freeze | ModeState::Playing);
+    let seconds = round.seconds_left().filter(|_| has_clock && runs)?;
+    let seconds = seconds.ceil() as i32;
+    (1..=LAST_SECONDS).contains(&seconds).then_some(seconds)
 }
 
-/// Who gets the shower of confetti: the new tagged player, seeker or bomber, but in Hat King
-/// the one who has lost the hat.
+/// `GameAudio.PlayerClockTick` `0x122ED20`. The clock on the screen only follows once in a
+/// second.
+fn tick(
+    online: Res<Online>,
+    mut news: MessageReader<OnlineNews>,
+    (mut last, mut has_risen): (Local<Option<i32>>, Local<bool>),
+    mut speaker: Speaker,
+) {
+    for OnlineNews(item) in news.read() {
+        match item {
+            News::EnterMap => (*last, *has_risen) = (None, false),
+            News::Round(Effect::Phase(_)) => *last = None,
+            _ => {}
+        }
+    }
+    let Some(seconds) = online.round().and_then(last_seconds) else {
+        return;
+    };
+    if last.is_some_and(|last| last <= seconds) {
+        return;
+    }
+    *last = Some(seconds);
+    if !*has_risen {
+        *has_risen = true;
+        speaker.keep(Lasting::Riser, true);
+    }
+    let passed = 1.0 - seconds as f32 / LAST_SECONDS as f32;
+    speaker.play(TICK.louder(passed * 0.5 + 0.5));
+}
+
+/// Who gets the shower of confetti: the new tagged player or bomber, whoever becomes a seeker
+/// or is none any more, but in Hat King the one who has lost the hat.
 fn celebrated(packet: &HostPacket) -> Option<PlayerId> {
     match *packet {
         HostPacket::TagPlayer { tagged, .. } => Some(tagged),
-        HostPacket::MakeSeeker {
-            player,
-            seeker: true,
-        } => Some(player),
+        HostPacket::MakeSeeker { player, .. } => Some(player),
         HostPacket::SetBomber { to, .. } => Some(to),
         HostPacket::GiveHat { from, .. } => Some(from),
         _ => None,
@@ -133,16 +143,21 @@ fn holds_hill(round: &Round) -> bool {
 
 /// What is heard as long as something is so.
 fn keep_on(online: Res<Online>, mut was_dark: Local<bool>, mut speaker: Speaker) {
-    let Some(round) = online.round() else { return };
+    let Some(round) = online.round() else {
+        *was_dark = false;
+        return;
+    };
     let (facts, me) = (round.facts(), round.me());
     let is_playing = round.phase() == ModeState::Playing && round.is_alive();
     let has_hat = round.mode.kind == ModeKind::HatKing && facts.marked.contains(&me);
     speaker.keep(Lasting::Hat, is_playing && has_hat);
     speaker.keep(Lasting::Hill, holds_hill(round));
-    // `GameModeLights.ToggleLights` `0xD69280`.
+    // `GameModeLights.ToggleLights` `0xD69280`. A new round begins with light in silence.
     if *was_dark != facts.dark {
         *was_dark = facts.dark;
-        speaker.play(LIGHTS);
+        if round.phase() != ModeState::Freeze {
+            speaker.play(LIGHTS);
+        }
     }
 }
 
@@ -183,6 +198,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fps_controller::net::{round::LobbyRules, tables::WAITING_ROOM};
 
     #[test]
     fn confetti_is_for_the_new_one_but_for_the_old_owner_of_a_hat() {
@@ -196,15 +212,32 @@ mod tests {
                 player: 2,
                 seeker: true,
             },
+            HostPacket::MakeSeeker {
+                player: 2,
+                seeker: false,
+            },
             HostPacket::GiveHat { to: 1, from: 2 },
         ];
         for packet in packets {
             assert_eq!(celebrated(&packet), Some(2));
         }
-        let is_no_seeker = HostPacket::MakeSeeker {
-            player: 2,
-            seeker: false,
+    }
+
+    #[test]
+    fn the_clock_ticks_with_each_of_the_last_seconds() {
+        const TAG_MODE: i32 = 4;
+        let ticks = |mode| {
+            let mut round = Round::new(1, mode, 2, LobbyRules::default());
+            let mut ticks = Vec::new();
+            // The time before the round and its first second.
+            for _ in 0..200 {
+                round.update(0.1);
+                ticks.extend(last_seconds(&round));
+            }
+            ticks.dedup();
+            ticks
         };
-        assert_eq!(celebrated(&is_no_seeker), None);
+        assert_eq!(ticks(TAG_MODE), [5, 4, 3, 2, 1]);
+        assert!(ticks(WAITING_ROOM).is_empty());
     }
 }

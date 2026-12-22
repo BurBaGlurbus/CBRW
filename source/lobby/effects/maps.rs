@@ -19,8 +19,8 @@ use fps_controller::{
     net::{
         client::News,
         facts::ButtonState,
-        packet::{HostPacket, ModeState},
-        round::Effect,
+        packet::HostPacket,
+        round::{Effect, NO_KILLER},
         tables::ModeKind,
     },
     online::{
@@ -54,25 +54,23 @@ fn platforms_of(map: u32) -> [Fx; 2] {
     }
 }
 
-/// A block has one source for all of its sounds, and each sound cuts off the last one.
+/// The thing whose only source this is, so that each of its sounds cuts off the last one.
 #[derive(Component)]
-struct OfBlock(Entity);
+struct SaidBy(Entity);
+
+type Voices<'w, 's> = Query<'w, 's, (Entity, &'static SaidBy)>;
 
 /// The endless hum of the statue.
 #[derive(Component)]
 struct Hum;
 
-fn say_as_block(
-    speaker: &mut Speaker,
-    voices: &Query<(Entity, &OfBlock)>,
-    block: Entity,
-    sound: Sound,
-) {
-    for (voice, _) in voices.iter().filter(|(_, of)| of.0 == block) {
+/// `point` is where the source is, seen from the thing.
+fn say_as(thing: Entity, point: Vec3, sound: Sound, voices: &Voices, speaker: &mut Speaker) {
+    for (voice, _) in voices.iter().filter(|(_, by)| by.0 == thing) {
         speaker.stop(voice);
     }
-    if let Some(mut voice) = speaker.play_from(sound, Spot::With(block, ABOVE_A_BLOCK)) {
-        voice.insert(OfBlock(block));
+    if let Some(mut voice) = speaker.play_from(sound, Spot::With(thing, point)) {
+        voice.insert(SaidBy(thing));
     }
 }
 
@@ -81,14 +79,16 @@ fn turn_statue(
     red: bool,
     parts: &Parts,
     hums: &mut Query<&mut Voice, With<Hum>>,
+    voices: &Voices,
     speaker: &mut Speaker,
 ) {
     for mut hum in hums {
         hum.pauses = red;
     }
-    let Some(head) = statue(parts) else { return };
+    let Some(statue) = statue(parts) else { return };
+    let head = Spot::With(statue, HEAD);
     speaker.play_from(if red { STATUE_RED } else { STATUE_GREEN }, head);
-    speaker.play_from(STATUE_TURNS, head);
+    say_as(statue, HEAD, STATUE_TURNS, voices, speaker);
     if red {
         speaker.begin(Lasting::Scan, head);
     } else {
@@ -96,16 +96,16 @@ fn turn_statue(
     }
 }
 
-fn statue(parts: &Parts) -> Option<Spot> {
+fn statue(parts: &Parts) -> Option<Entity> {
     let part = parts.find(|kind| kind == PartKind::Statue)?;
-    Some(Spot::With(parts.entity(part)?, HEAD))
+    parts.entity(part)
 }
 
 fn hear(
     mut cues: MessageReader<MapCue>,
     (map, parts): (Res<ActiveMap>, Res<Parts>),
     buttons: Query<&GlobalTransform, With<StageButton>>,
-    blocks: Query<(Entity, &OfBlock)>,
+    voices: Voices,
     mut hums: Query<&mut Voice, With<Hum>>,
     (mut speaker, mut sparks): (Speaker, Sparks),
 ) {
@@ -144,13 +144,13 @@ fn hear(
                 sparks.play(Fx::SlabLands, Spot::At(place));
             }
             MapCue::BlockGrows { block } => {
-                say_as_block(&mut speaker, &blocks, block, BLOCK_GROWS);
+                say_as(block, ABOVE_A_BLOCK, BLOCK_GROWS, &voices, &mut speaker);
             }
             MapCue::BlockFalls { block } => {
-                say_as_block(&mut speaker, &blocks, block, BLOCK_FALLS);
+                say_as(block, ABOVE_A_BLOCK, BLOCK_FALLS, &voices, &mut speaker);
             }
             MapCue::BlockLands { block, place } => {
-                say_as_block(&mut speaker, &blocks, block, BLOCK_LANDS);
+                say_as(block, ABOVE_A_BLOCK, BLOCK_LANDS, &voices, &mut speaker);
                 sparks.play(Fx::BlockLands, Spot::At(place));
             }
             MapCue::ButtonPressed { place } => {
@@ -163,10 +163,9 @@ fn hear(
                 }
             }
             MapCue::StatueTurns { red } => {
-                turn_statue(red, &parts, &mut hums, &mut speaker);
+                turn_statue(red, &parts, &mut hums, &voices, &mut speaker);
             }
-            // The original has no sound for it but that of the push.
-            MapCue::Bounced { .. } => {}
+            MapCue::Bounced { .. } => speaker.punch(),
             MapCue::Splashed { place, is_lava } => {
                 let (sound, drops) = if is_lava {
                     (LAVA_SPLASHES, Fx::LavaSplash)
@@ -180,17 +179,20 @@ fn hear(
     }
 }
 
-/// `StageController` and `GameModeButtons`; the alarm of the statue is only heard by the host
-/// (`GameModeRedLight.OnRoundOver` `0x1180200`).
+/// `StageController` and `GameModeButtons`; the alarm of the statue is only heard by the host,
+/// for everybody who moves or does not arrive in time (`GameModeRedLight`: `CheckMovement`
+/// `0x117FA50` and `OnRoundOver` `0x1180200`).
 fn hear_news(
     online: Res<Online>,
     parts: Res<Parts>,
+    voices: Voices,
     mut news: MessageReader<OnlineNews>,
     mut speaker: Speaker,
 ) {
     let Some(round) = online.round() else {
         return news.clear();
     };
+    let mut is_caught = false;
     for OnlineNews(item) in news.read() {
         let News::Round(effect) = item else { continue };
         match effect {
@@ -208,17 +210,19 @@ fn hear_news(
                 speaker.begin(Lasting::StageClock, Spot::At(Vec3::ZERO));
             }
             // `GameModeButtons.PlayerDied` `0x11C7C30`.
-            Effect::Died { .. } => {
+            Effect::Died {
+                killer, direction, ..
+            } => {
                 speaker.end(Lasting::StageClock);
-                let is_caught = round.mode.kind == ModeKind::RedLightGreenLight
-                    && round.phase() == ModeState::Ended
-                    && online.is_host();
-                if let Some(head) = statue(&parts).filter(|_| is_caught) {
-                    speaker.play_from(STATUE_ALARM, head);
-                }
+                // Whoever falls dies with a direction.
+                is_caught |= *killer == NO_KILLER && *direction == Vec3::ZERO;
             }
             _ => {}
         }
+    }
+    let is_watched = round.mode.kind == ModeKind::RedLightGreenLight && online.is_host();
+    if let Some(statue) = statue(&parts).filter(|_| is_caught && is_watched) {
+        say_as(statue, HEAD, STATUE_ALARM, &voices, &mut speaker);
     }
 }
 

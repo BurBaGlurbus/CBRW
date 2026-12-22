@@ -49,7 +49,7 @@ pub struct Music {
     level: f32,
     goal: f32,
     speed: f32,
-    /// Seconds of the round that it belongs to.
+    /// Seconds that the round was planned with.
     round: f32,
     /// How much higher it gets until the end of the round.
     rise: f32,
@@ -147,7 +147,7 @@ fn follow(
         };
         if let Some((song, rise)) = starts {
             music.begin(song, 0.0, &mut speaker);
-            (music.round, music.rise) = (left, rise);
+            (music.round, music.rise) = (round.length(), rise);
         }
     }
     let is_bomb_near = round.mode.kind == ModeKind::BombTag && left <= BEFORE_THE_BOMB;

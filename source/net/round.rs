@@ -111,8 +111,6 @@ pub enum Effect {
     Pushed {
         velocity: Vec3,
     },
-    /// The push came from a fist.
-    Punched,
     /// This player lost health; `item` is negative when the world did it.
     Hurt {
         damage: i32,
@@ -426,6 +424,12 @@ impl Round {
         self.timer.running.then_some(self.timer.left)
     }
 
+    /// Seconds of play that were planned at the start (`totalRoundTime`). The host can give
+    /// more time later, which does not count here.
+    pub fn length(&self) -> f32 {
+        self.length
+    }
+
     /// What the clocks in the map show: always the same for a mode until the round begins,
     /// then the time that is left (`GameModeTimer.SlowUpdate` `0x10432D0`).
     pub fn round_seconds(&self) -> f32 {
@@ -697,7 +701,6 @@ impl Round {
                     effects.push(Effect::Pushed {
                         velocity: direction.clamp_length_max(LONGEST_DIRECTION) * PUNCH_PUSH,
                     });
-                    effects.push(Effect::Punched);
                 }
                 self.swing(puncher, PUNCH_SWING, &mut effects);
             }
@@ -1486,7 +1489,6 @@ mod tests {
                 Effect::Pushed {
                     velocity: Vec3::new(10.0, 0.0, 0.0)
                 },
-                Effect::Punched,
                 Effect::Swung {
                     player: ANN,
                     speed: 1.6

@@ -29,10 +29,6 @@ const RING: f32 = 85.0;
 /// `HollowCircle`: the ring is 51 of the 500 pixels wide.
 const RING_WIDTH: f32 = RING * 51.0 / 500.0;
 
-/// The clock at the top right shows another second.
-#[derive(Message, Debug, Clone, Copy)]
-pub struct ClockTurned(pub i32);
-
 /// The edges of the screen are red after a hit and as long as little health is left
 /// (`VignetteController` `0xCD97A0`).
 #[derive(Component)]
@@ -304,7 +300,6 @@ fn show_hat_glow(online: Res<Online>, mut glows: Query<&mut Visibility, With<Hat
 fn turn_clock(
     time: Res<Time<Real>>,
     online: Res<Online>,
-    mut turned: MessageWriter<ClockTurned>,
     mut clocks: Query<(&mut Clock, &mut Caption)>,
 ) {
     let Some(round) = online.round() else { return };
@@ -321,7 +316,6 @@ fn turn_clock(
         if clock.shown != Some(seconds) {
             clock.shown = Some(seconds);
             Caption::set(&mut caption, &seconds.to_string(), Color::WHITE);
-            turned.write(ClockTurned(seconds));
         }
     }
 }
@@ -369,7 +363,7 @@ fn count_sides(
 }
 
 pub fn install(app: &mut App) {
-    app.add_message::<ClockTurned>().add_systems(
+    app.add_systems(
         Update,
         (
             show_ready_bar,

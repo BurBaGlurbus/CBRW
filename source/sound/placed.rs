@@ -230,15 +230,15 @@ impl Source for Needle {
     }
 }
 
-/// Something that is heard. It ends with its clip. If that loops, it ends with the thing that
-/// it comes from.
+/// Something that is heard. It ends with its clip.
 #[derive(Component, Debug)]
 pub struct Voice {
     pub tone: Tone,
     pub spot: Spot,
     /// It waits where it is until this is over.
     pub pauses: bool,
-    loops: bool,
+    /// It ends together with the thing that it comes from, as everything does that loops.
+    pub is_bound: bool,
     dial: Arc<Dial>,
     place: Option<Vec3>,
 }
@@ -256,7 +256,7 @@ impl Voice {
             tone,
             spot,
             pauses: false,
-            loops,
+            is_bound: loops,
             dial,
             place: None,
         };
@@ -335,11 +335,10 @@ fn tune(
                 thing.map(|thing| thing.transform_point(point))
             }
         };
-        if place.is_none() && voice.loops {
+        // The thing can be gone before anybody has heard where it is.
+        let last = voice.place.filter(|_| !voice.is_bound);
+        let Some(place) = place.or(last) else {
             commands.entity(entity).despawn();
-            continue;
-        }
-        let Some(place) = place.or(voice.place) else {
             continue;
         };
         let velocity = velocity(voice.place, place, seconds);
@@ -421,6 +420,31 @@ mod tests {
         assert!(heard(Vec3::NEG_Z * 34.3) < 1.0);
         assert_eq!(heard(Vec3::X * 34.3), 1.0);
         assert_eq!(velocity(Some(Vec3::ZERO), Vec3::X * 90.0, 0.01), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_sound_outlives_its_thing_unless_it_is_bound_to_it() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<GlobalVolume>()
+            .add_systems(Update, tune);
+        let thing = app.world_mut().spawn(GlobalTransform::default()).id();
+        let speak = |app: &mut App, loops, is_bound| {
+            let spot = Spot::With(thing, Vec3::ZERO);
+            let (mut voice, _) = Voice::new(&clip(vec![0.0; 9]), loops, tone(NEAR), spot);
+            voice.is_bound |= is_bound;
+            app.world_mut().spawn(voice).id()
+        };
+        let shot = speak(&mut app, false, false);
+        let fire = speak(&mut app, true, false);
+        let snowball = speak(&mut app, false, true);
+        app.update();
+        app.world_mut().despawn(thing);
+        let too_late = speak(&mut app, false, false);
+        app.update();
+        let voices = [shot, fire, snowball, too_late];
+        let are_there = voices.map(|voice| app.world().get_entity(voice).is_ok());
+        assert_eq!(are_there, [true, false, false, false]);
     }
 
     #[test]
