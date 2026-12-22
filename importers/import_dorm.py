@@ -12,6 +12,9 @@ from UnityPy.helpers.MeshHelper import MeshHandler
 
 from unity_assets import BankLoader, Scene, Scripts, mat_quat, turn_of
 
+# `FORMAT` in `source/world/dorm/mod.rs`: older files are imported again.
+FORMAT = 1
+
 source, dest = map(Path, sys.argv[1:])
 dest.mkdir(exist_ok=True, parents=True)
 
@@ -303,7 +306,7 @@ for bank, key, expected, filename in [
     (dest / f"{filename}.rgba").write_bytes(texture.image.convert("RGBA").tobytes())
 print("Dorm",len(groups),"materials",len(scene["boxes"]),"primitive colliders",len(scene["triangles"]),"mesh colliders")
 tmp = dest / "scene.tmp"
-tmp.write_text(json.dumps(scene, allow_nan=False))
+tmp.write_text(json.dumps({"format": FORMAT, **scene}, allow_nan=False))
 tmp.replace(dest / "scene.json")
 
 

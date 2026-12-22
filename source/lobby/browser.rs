@@ -488,10 +488,13 @@ fn spawn_names<'a>(info: &mut ChildSpawnerCommands, names: impl Iterator<Item = 
 }
 
 fn show_missing_maps(art: Res<Art>, mut lines: Query<&mut Caption, With<MissingMaps>>) {
-    let missing = art.missing_maps();
-    let text = match missing {
-        0 => String::new(),
-        _ => format!(
+    let text = match (art.missing_maps(), art.unreadable_maps()) {
+        (0, 0) => String::new(),
+        (0, unreadable) => format!(
+            "{unreadable} of Crab Game's maps cannot be read, so rounds on them cannot be \
+             played. The console says why."
+        ),
+        (missing, _) => format!(
             "Reading Crab Game's maps for the first time: {missing} left. Rounds on them start \
              late until then."
         ),

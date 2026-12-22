@@ -34,6 +34,9 @@ pub(super) struct Resting {
     bodies: HashMap<Entity, f64>,
 }
 
+/// What the colliders of moving things hang on.
+type Carrier = Or<(With<Piece>, With<Crab>)>;
+
 type OwnBody<'a> = (
     Entity,
     &'a Position,
@@ -67,7 +70,7 @@ pub(super) fn touch_bodies(
     mut online: Option<ResMut<Online>>,
     collisions: Collisions,
     things: Query<(Option<&Bounce>, Has<Deadly>, Option<&ColliderOf>)>,
-    poses: Query<&Transform, Or<(With<Piece>, With<Crab>)>>,
+    poses: Query<&Transform, Carrier>,
     mut resting: ResMut<Resting>,
     mut touched: Local<Vec<Entity>>,
     mut players: Query<OwnBody, Without<Absent>>,
@@ -79,6 +82,9 @@ pub(super) fn touch_bodies(
     let mut still_touched = Vec::new();
     let mut hurts = Vec::new();
     for (player, position, mut velocity, mut controller) in &mut players {
+        if controller.noclip {
+            continue;
+        }
         for pair in collisions.collisions_with(player) {
             if !pair.is_touching() || pair.manifolds.is_empty() {
                 continue;
@@ -143,6 +149,9 @@ pub(super) fn touch_zones(
     let mut still_inside = Vec::new();
     let mut hurts = Vec::new();
     for (_, position, mut velocity, mut controller) in &mut players {
+        if controller.noclip {
+            continue;
+        }
         for (number, zone) in facts.zones.iter().enumerate() {
             let rest = match zone.kind {
                 ZoneKind::Bounce(bounce) => bounce.rest,

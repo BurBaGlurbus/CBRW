@@ -99,8 +99,15 @@ pub struct Art {
     modes: Vec<ModeText>,
     items: Vec<String>,
     chat_words: Vec<String>,
-    /// How many of the maps can be loaded without reading the original's files first.
-    ready_maps: Arc<AtomicUsize>,
+    maps: Arc<MapCount>,
+}
+
+/// How many of the maps can be loaded without reading the original's files first, and how
+/// many cannot be read at all.
+#[derive(Default)]
+struct MapCount {
+    ready: AtomicUsize,
+    unreadable: AtomicUsize,
 }
 
 impl Art {
@@ -110,8 +117,8 @@ impl Art {
             return;
         }
         self.reading = Reading::Running(thread::spawn(read));
-        let ready_maps = self.ready_maps.clone();
-        thread::spawn(move || prepare_maps(&ready_maps));
+        let maps = self.maps.clone();
+        thread::spawn(move || prepare_maps(&maps));
     }
 
     pub fn picture(&self, name: &str) -> Option<&Handle<Image>> {
@@ -139,7 +146,12 @@ impl Art {
 
     /// A round starts late on maps that are not ready.
     pub fn missing_maps(&self) -> usize {
-        MAPS.len() - self.ready_maps.load(Ordering::Relaxed).min(MAPS.len())
+        let ready = self.maps.ready.load(Ordering::Relaxed);
+        MAPS.len().saturating_sub(ready + self.unreadable_maps())
+    }
+
+    pub fn unreadable_maps(&self) -> usize {
+        self.maps.unreadable.load(Ordering::Relaxed)
     }
 }
 
@@ -191,24 +203,27 @@ fn read() -> io::Result<Read> {
 
 /// Reads all maps from the original's files, one after the other. That takes a few minutes,
 /// but only once.
-fn prepare_maps(ready: &AtomicUsize) {
-    // A game that is nearly over can be joined, too.
-    if let Err(error) = ensure_map_imported(PLAYGROUND) {
-        warn!("The win screen cannot be prepared: {error}");
-    }
+fn prepare_maps(maps: &MapCount) {
     let missing: Vec<u32> = MAPS
         .iter()
         .map(|map| map.scene)
         .filter(|&scene| !is_map_imported(scene))
         .collect();
-    ready.store(MAPS.len() - missing.len(), Ordering::Relaxed);
+    maps.ready
+        .store(MAPS.len() - missing.len(), Ordering::Relaxed);
+    // A game that is nearly over can be joined, too.
+    if let Err(error) = ensure_map_imported(PLAYGROUND) {
+        warn!("The win screen cannot be prepared: {error}");
+    }
     for scene in missing {
-        match ensure_map_imported(scene) {
-            Ok(_) => {
-                ready.fetch_add(1, Ordering::Relaxed);
+        let count = match ensure_map_imported(scene) {
+            Ok(_) => &maps.ready,
+            Err(error) => {
+                warn!("level{scene} cannot be prepared: {error}");
+                &maps.unreadable
             }
-            Err(error) => warn!("level{scene} cannot be prepared: {error}"),
-        }
+        };
+        count.fetch_add(1, Ordering::Relaxed);
     }
 }
 

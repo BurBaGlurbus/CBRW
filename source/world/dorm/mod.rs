@@ -2,7 +2,7 @@ pub mod board;
 mod button;
 mod hud;
 mod round;
-use crate::{lobby::is_online, ui::writing::WritingSystems};
+use crate::{lobby::is_online, map::import::has_format, ui::writing::WritingSystems};
 use avian3d::prelude::*;
 use bevy::{
     asset::RenderAssetUsages,
@@ -59,6 +59,9 @@ impl MaterialExtension for Relief {
     }
 }
 type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Relief>;
+
+/// `FORMAT` in the importer.
+const FORMAT: u32 = 1;
 
 /// A snow pile or the ready button.
 #[derive(Deserialize)]
@@ -139,6 +142,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .metadata()
         .and_then(|m| m.modified())
         .is_ok_and(|t| t >= changed)
+        || !has_format(&manifest, FORMAT)
         || [
             "vertices.bin",
             "portrait.rgba",

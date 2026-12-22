@@ -7,7 +7,7 @@ use avian3d::prelude::*;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 use common::*;
-use fps_controller::controller::FpsLook;
+use fps_controller::controller::{FpsController, FpsLook};
 use fps_controller::net::convert::vector;
 use fps_controller::net::host::World as _;
 use fps_controller::net::items::SNOWBALL;
@@ -177,6 +177,16 @@ fn jump_pads_and_trigger_bounces_work() {
         game.get::<LinearVelocity>().0.y > 20.0
     });
     assert!(matches!(game.map_cues(), [MapCue::Bounced { .. }]));
+
+    // Whoever flies through the walls to look at a map feels nothing.
+    game.stand_at(0.0, 0.0);
+    game.forget_cues();
+    let own = game.own();
+    let mut controller = game.app.world_mut().get_mut::<FpsController>(own).unwrap();
+    controller.noclip = true;
+    game.set(Position(Vec3::new(10.0, STANDING, 0.0)));
+    game.run(0.5);
+    assert_eq!(game.map_cues(), []);
 }
 
 fn stone(index: i32, x: f32) -> Value {
