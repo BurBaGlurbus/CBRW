@@ -1,5 +1,8 @@
+pub mod board;
+mod button;
 mod hud;
-use crate::lobby::is_online;
+mod round;
+use crate::{lobby::is_online, ui::writing::WritingSystems};
 use avian3d::prelude::*;
 use bevy::{
     asset::RenderAssetUsages,
@@ -16,13 +19,24 @@ use bevy::{
     render::render_resource::AsBindGroup,
     shader::ShaderRef,
 };
-use fps_controller::controller::*;
+use board::Board;
+use button::Depth;
+use fps_controller::{
+    controller::*,
+    online::{
+        Online,
+        things::{Target, Usable},
+    },
+};
+use round::Role;
 use serde::Deserialize;
 use std::{fs, io, path::PathBuf, process::Command};
 
 pub const SPAWN: Vec3 = Vec3::new(-25., -17.8, 14.57);
 pub const YAW: f32 = -59.6;
 pub const PITCH: f32 = -0.86;
+/// Brightness of the ambient light.
+const AMBIENT: f32 = 445.;
 
 /// Marker for all entities owned by the winter Dorm scene so `OnExit(AppMode::Dorm)` cleans up cleanly.
 #[derive(Component)]
@@ -35,6 +49,9 @@ struct Relief {
     height: Handle<Image>,
     #[uniform(102)]
     params: Vec4,
+    /// How much light the lamps throw on the walls next to them, `0..=1`.
+    #[uniform(102)]
+    spill: f32,
 }
 impl MaterialExtension for Relief {
     fn fragment_shader() -> ShaderRef {
@@ -43,9 +60,20 @@ impl MaterialExtension for Relief {
 }
 type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Relief>;
 
+/// A snow pile or the ready button.
+#[derive(Deserialize)]
+struct Object {
+    /// The number that all computers of an online game know.
+    id: i32,
+    position: Vec3,
+    rotation: Quat,
+}
 #[derive(Deserialize)]
 struct Batch {
     name: String,
+    role: Role,
+    /// Vertices of an object are seen from its own place.
+    object: Option<Object>,
     color: [f32; 3],
     glow: [f32; 3],
     count: usize,
@@ -63,6 +91,7 @@ struct Batch {
 #[derive(Deserialize)]
 struct Shape {
     name: String,
+    role: Role,
     center: [f32; 3],
     axes: [[f32; 3]; 3],
     size: [f32; 3],
@@ -71,6 +100,7 @@ struct Shape {
 #[derive(Deserialize)]
 struct Solid {
     name: String,
+    role: Role,
     vertices: Vec<[f32; 3]>,
     indices: Vec<[u32; 3]>,
 }
@@ -161,9 +191,28 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .insert_resource(Dorm(dest, scene, vertices))
         .add_systems(
             OnEnter(crate::AppMode::Dorm),
-            (hud::spawn.run_if(not(is_online)), spawn, props).chain(),
+            (
+                hud::spawn.run_if(not(is_online)),
+                spawn,
+                props,
+                board::spawn,
+            )
+                .chain(),
         )
         .add_systems(OnExit(crate::AppMode::Dorm), despawn_dorm)
+        .add_systems(
+            Update,
+            (round::dress, round::darken, button::press, button::spring)
+                .run_if(in_state(crate::AppMode::Dorm)),
+        )
+        .add_systems(
+            PostUpdate,
+            board::show
+                .after(MovementEvents)
+                .before(WritingSystems)
+                .run_if(in_state(crate::AppMode::Dorm))
+                .run_if(resource_exists_and_changed::<Board>),
+        )
         .add_systems(
             Update,
             respawn
@@ -194,6 +243,15 @@ pub fn install(app: &mut App) -> io::Result<()> {
 
 fn collision(commands: &mut Commands, scene: &Scene) {
     for s in &scene.boxes {
+        // Everybody walks through the snow (the layer "Interact" meets no player).
+        if s.name.starts_with("SnowballPile") {
+            commands.spawn((
+                DormEntity,
+                Pile,
+                Transform::from_translation(s.center.into()),
+            ));
+            continue;
+        }
         let [x, y, z] = s.size;
         let collider = if s.sphere {
             Collider::sphere(x * 0.5)
@@ -203,15 +261,13 @@ fn collision(commands: &mut Commands, scene: &Scene) {
         let axes = Mat3::from_cols_array_2d(&s.axes);
         let mut entity = commands.spawn((
             DormEntity,
+            s.role,
             Name::new(s.name.clone()),
             RigidBody::Static,
             collider,
             Transform::from_translation(s.center.into())
                 .with_rotation(Quat::from_mat3(&axes).normalize()),
         ));
-        if s.name.starts_with("SnowballPile") {
-            entity.insert(Pile);
-        }
         if s.name == "Ladder" {
             entity.insert((Sensor, Ladder));
         }
@@ -223,6 +279,7 @@ fn collision(commands: &mut Commands, scene: &Scene) {
         {
             commands.spawn((
                 DormEntity,
+                s.role,
                 Name::new(s.name.clone()),
                 RigidBody::Static,
                 Transform::default(),
@@ -267,10 +324,12 @@ fn spawn(
             }
             shades.push([light, light, light, 1.]);
         }
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
-        );
+        // The outline of a thing is made out of its mesh.
+        let usage = match b.object {
+            Some(_) => RenderAssetUsages::default(),
+            None => RenderAssetUsages::RENDER_WORLD,
+        };
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
         mesh.insert_indices(bevy::mesh::Indices::U32((0..b.count as u32).collect()));
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
@@ -378,6 +437,7 @@ fn spawn(
         };
         let mut entity = commands.spawn((
             DormEntity,
+            b.role,
             Name::new(b.name.clone()),
             Mesh3d(meshes.add(mesh)),
         ));
@@ -390,6 +450,7 @@ fn spawn(
                     f32::from(b.name == "Tiles"),
                     f32::from(b.name == "MarblesBlack") - f32::from(b.name == "Brick3"),
                 ),
+                spill: 1.,
             };
             entity.insert(MeshMaterial3d(surfaces.add(ExtendedMaterial {
                 base: mat,
@@ -401,13 +462,24 @@ fn spawn(
         if b.name == "Tiles" || b.name == "Brick3" {
             entity.insert(bevy::light::NotShadowCaster);
         }
+        if let Some(object) = &b.object {
+            entity.insert((
+                Usable(Target::Object(object.id)),
+                Transform::from_translation(object.position)
+                    .with_rotation(object.rotation.normalize()),
+            ));
+            if b.role == Role::Button {
+                entity.insert(Depth::default());
+            }
+        }
     }
     commands.insert_resource(GlobalAmbientLight {
-        brightness: 445.,
+        brightness: AMBIENT,
         ..default()
     });
     commands.spawn((
         DormEntity,
+        Role::Lamp,
         fps_controller::settings::NoDynamicShadow,
         DirectionalLight {
             illuminance: 1680.,
@@ -419,6 +491,7 @@ fn spawn(
     ));
     commands.spawn((
         DormEntity,
+        Role::Lamp,
         PointLight {
             intensity: 1_900_000.,
             range: 150.,
@@ -470,13 +543,13 @@ fn preview(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     props: Res<Props>,
-    mut board: Single<&mut MeshMaterial3d<StandardMaterial>, With<Board>>,
+    mut board: ResMut<Board>,
     thrown: Query<&Snowball>,
     mut exit: MessageWriter<AppExit>,
 ) {
     *frame += 1;
     if *frame == 292 || *frame == 322 {
-        board.0 = props.signs[usize::from(*frame == 292)].clone();
+        *board = Board::alone(*frame == 292);
     }
     // Preview-only viewpoints fitted to the supplied 7.5, 12.5, 18.5 and
     // 19.5 second frames. Allow the renderer to settle between captures.
@@ -648,84 +721,24 @@ struct Snowball(Vec3);
 #[derive(Component)]
 struct Held;
 
-#[derive(Component)]
-struct Board;
 #[derive(Resource)]
 struct Props {
     ball: Handle<Mesh>,
     snow: Handle<StandardMaterial>,
-    signs: [Handle<StandardMaterial>; 2],
     ready: bool,
     carrying: bool,
-}
-
-// Compact 5x7 glyphs for the physical LED sign.
-fn sign(ready: bool) -> Image {
-    let letters = [
-        [30, 17, 17, 30, 20, 18, 17],
-        [31, 16, 16, 30, 16, 16, 31],
-        [14, 17, 17, 31, 17, 17, 17],
-        [30, 17, 17, 17, 17, 17, 30],
-        [17, 17, 10, 4, 4, 4, 4],
-        [17, 17, 17, 17, 17, 17, 14],
-        [17, 25, 25, 21, 19, 19, 17],
-    ];
-    let word: &[usize] = if ready {
-        &[0, 1, 2, 3, 4]
-    } else {
-        &[5, 6, 0, 1, 2, 3, 4]
-    };
-    let bg = if ready {
-        [112u8, 255, 20, 255]
-    } else {
-        [255, 120, 83, 255]
-    };
-    let mut data = bg.repeat(64 * 13);
-    for (i, &glyph) in word.iter().enumerate() {
-        for y in 0..7 {
-            for x in 0..5 {
-                if letters[glyph][y] & (16 >> x) != 0 {
-                    let index = ((3 + y) * 64 + 32 - word.len() * 3 + i * 6 + x) * 4;
-                    data[index..index + 3].fill(10);
-                }
-            }
-        }
-    }
-    let mut img = Image::new(
-        Extent3d {
-            width: 64,
-            height: 13,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
-    );
-    img.sampler = ImageSampler::nearest();
-    img
 }
 
 fn props(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
+    online: Option<Res<Online>>,
 ) {
-    let signs = [false, true].map(|ready| {
-        mats.add(StandardMaterial {
-            base_color_texture: Some(images.add(sign(ready))),
-            unlit: true,
-            ..default()
-        })
+    commands.insert_resource(match online {
+        Some(_) => Board::default(),
+        None => Board::alone(false),
     });
-    commands.spawn((
-        DormEntity,
-        Board,
-        Mesh3d(meshes.add(Rectangle::new(3.8, 0.78))),
-        MeshMaterial3d(signs[0].clone()),
-        Transform::from_xyz(0., 3.85, -30.24),
-    ));
     let ball = meshes.add(Sphere::new(0.21).mesh().ico(1).unwrap());
     let snow = mats.add(Color::srgb(1., 0.99, 0.96));
     commands.spawn((
@@ -740,12 +753,12 @@ fn props(
     commands.insert_resource(Props {
         ball,
         snow,
-        signs,
         ready: false,
         carrying: false,
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn interact(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
@@ -755,7 +768,8 @@ fn interact(
     player: Single<&Position, With<FpsController>>,
     piles: Query<&Transform, (With<Pile>, Without<Held>)>,
     mut props: ResMut<Props>,
-    mut board: Single<&mut MeshMaterial3d<StandardMaterial>, With<Board>>,
+    mut board: ResMut<Board>,
+    mut buttons: Query<&mut Depth>,
     mut hand: Single<(&mut Transform, &mut Visibility), (With<Held>, Without<FpsCamera>)>,
 ) {
     if !settings.ui_open {
@@ -765,7 +779,8 @@ fn interact(
         if settings.keys.interact.just_pressed(&keys, &mouse) {
             if player.0.distance(Vec3::new(1., -18., -13.86)) < 4.5 {
                 props.ready = !props.ready;
-                board.0 = props.signs[props.ready as usize].clone();
+                *board = Board::alone(props.ready);
+                buttons.iter_mut().for_each(|mut depth| depth.press());
             } else if piles.iter().any(|p| player.0.distance(p.translation) < 4.5) {
                 props.carrying = true;
             }

@@ -10,6 +10,8 @@ import UnityPy
 from PIL import Image
 from UnityPy.helpers.MeshHelper import MeshHandler
 
+from unity_assets import BankLoader, Scene, Scripts, mat_quat, turn_of
+
 source, dest = map(Path, sys.argv[1:])
 dest.mkdir(exist_ok=True, parents=True)
 
@@ -21,6 +23,9 @@ def objects(name):
 level = objects("level2")
 files = {0: level, 2: objects("sharedassets2.assets"), 3: objects("sharedassets0.assets")}
 mirror = np.diag([1., 1., -1., 1.])
+# Players meet Ground, Object and DetectPlayer (`SOLID_LAYERS` of `import_map.py`). They walk
+# through the snow piles, which are on the layer Interact.
+SOLID_LAYERS = (6, 7, 14)
 
 
 def components(kind):
@@ -35,6 +40,39 @@ def owner(obj):
     return obj.m_GameObject.path_id
 
 
+def switched_objects(dorm, scripts):
+    """What the rounds in the dorm switch on and off: the lamps, which all go out in Lights Out
+    (`LightsManager.lights`), the ready button, which is away there (`Dorm.button`), and the
+    clock, which is only there (`Dorm.lightsObjects`). Everything else belongs to the room."""
+    roles = {}
+
+    def mark(role, pointers):
+        for _, key in pointers:
+            roles.update(dict.fromkeys(dorm.family(key), role))
+
+    for _, _, fields in scripts.of("LightsManager"):
+        mark("lamp", fields.pointers())
+    for _, _, fields in scripts.of("Dorm"):
+        fields.pointers()  # `lobbyObjects`: the board and the button are on in the file.
+        mark("clock", fields.pointers())
+        mark("button", [fields.pointer()])
+    return roles
+
+
+def usable_objects(scripts):
+    """The snow piles and the ready button have numbers that all computers know."""
+    return {
+        key: fields.int()
+        for name in ("LobbyReadyInteract", "SnowballPile")
+        for _, key, fields in scripts.of(name)
+    }
+
+
+loader = BankLoader(source)
+dorm = Scene(loader, loader.load_file(source / "level2"))
+scripts = Scripts(dorm)
+roles = switched_objects(dorm, scripts)
+numbers = usable_objects(scripts)
 transforms = {owner(t): t for t in components("Transform")}
 filters = {owner(f): f.m_Mesh for f in components("MeshFilter")}
 
@@ -56,6 +94,15 @@ def world(key):
         mat = parent @ mat
         active &= enabled
     return mat, active
+
+
+def pose(key):
+    """Where an object stands in Bevy's axes, without its size."""
+    matrix = mirror @ world(key)[0]
+    rigid = np.eye(4)
+    rigid[:3,:3] = turn_of(matrix)
+    rigid[:3,3] = matrix[:3,3]
+    return rigid
 
 
 @cache
@@ -104,10 +151,15 @@ def export_map(bank, key):
 groups = defaultdict(list)
 for r in components("MeshRenderer") + components("SkinnedMeshRenderer"):
     matrix, active = world(owner(r))
-    if not active or not r.m_Enabled:
+    role = roles.get(owner(r), "room")
+    if not (active or role == "clock") or not r.m_Enabled:
         continue
     batch = r.m_StaticBatchInfo
     mat = mirror if batch.subMeshCount else mirror @ matrix
+    # What players can use moves and gets an outline, so it is drawn on its own.
+    usable = owner(r) if owner(r) in numbers else None
+    if usable:
+        mat = np.linalg.inv(pose(usable)) @ mat
     ref = filters.get(owner(r)) or r.m_Mesh
     mesh, parts = geometry(ref.file_id, ref.path_id)
     for idx, ptr in enumerate(r.m_Materials):
@@ -121,7 +173,7 @@ for r in components("MeshRenderer") + components("SkinnedMeshRenderer"):
         norm /= np.maximum(np.linalg.norm(norm, axis=1, keepdims=True), 1e-8)
         uv = np.asarray(mesh.m_UV0)[inds,:2] * material(*fid)[1] if mesh.m_UV0 is not None and len(mesh.m_UV0) else np.zeros((len(inds),2))
         uv[:,1] = 1 - uv[:,1]
-        groups[fid].append(np.hstack([pos,norm,uv]))
+        groups[fid, role, usable].append(np.hstack([pos,norm,uv]))
 
 def shade_room(vertices, key):
     """Subdivide long planar faces for soft indirect shading, leaving collision meshes untouched."""
@@ -190,11 +242,14 @@ def shade_room(vertices, key):
 
 scene = dict(batches=[], boxes=[], triangles=[])
 with (dest / "vertices.bin").open("wb") as out:
-    for fid, chunks in groups.items():
+    for (fid, role, usable), chunks in groups.items():
         verts = shade_room(np.concatenate(chunks),fid).astype("<f4")
         verts.tofile(out)
-        info = material(*fid)[0]
-        info["count"] = len(verts)
+        info = dict(material(*fid)[0], count=len(verts), role=role)
+        if usable:
+            place = pose(usable)
+            info["object"] = dict(id=numbers[usable], position=place[:3,3].tolist(),
+                                  rotation=mat_quat(place[:3,:3]))
         # Winter Dorm surface materials in sharedassets2 reference local maps
         # and snow maps in sharedassets0 (external file slot 5).
         if fid[0] == 2 and 28 <= fid[1] <= 33:
@@ -212,20 +267,24 @@ for r in components("MeshCollider") + components("BoxCollider") + components("Sp
     name = level[owner(r)].peek_name()
     if not active or not r.m_Enabled or (r.m_IsTrigger and name != "Ladder"):
         continue
+    is_pile = name.startswith("SnowballPile")
+    if level[owner(r)].read().m_Layer not in SOLID_LAYERS and not is_pile:
+        continue
     mat = mirror @ matrix
+    role = roles.get(owner(r), "room")
     if hasattr(r, "m_Mesh"):
         mesh, parts = geometry(r.m_Mesh.file_id, r.m_Mesh.path_id)
         verts = positions(mat, mesh.m_Vertices)
         tris = np.concatenate(parts)
         if np.linalg.det(mat[:3,:3]) < 0:
             tris = tris[:,::-1]
-        scene["triangles"].append(dict(name=name, vertices=verts.tolist(), indices=tris.tolist()))
+        scene["triangles"].append(dict(name=name, role=role, vertices=verts.tolist(), indices=tris.tolist()))
     else:
         basis = (mat @ mirror)[:3,:3]
         scales = np.linalg.norm(basis, axis=0)
         sphere = hasattr(r, "m_Radius")
         size = np.repeat(2*r.m_Radius*max(scales),3) if sphere else xyz(r.m_Size)*scales
-        scene["boxes"].append(dict(name=name, center=positions(mat, xyz(r.m_Center)).tolist(),
+        scene["boxes"].append(dict(name=name, role=role, center=positions(mat, xyz(r.m_Center)).tolist(),
                                    axes=(basis/scales).T.tolist(), size=size.tolist(), sphere=sphere))
 
 if sum(b["name"]=="Ladder" for b in scene["boxes"]) != 39 or not any(t["name"]=="Map" for t in scene["triangles"]):

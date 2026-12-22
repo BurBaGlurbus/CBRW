@@ -6,8 +6,13 @@ import bevy_pbr::render::{
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var height_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var height_sampler: sampler;
-// Height scale, snow, tile and masonry (+1 dark marble, -1 brick).
-@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> params: vec4<f32>;
+struct Relief {
+    // Height scale, snow, tile and masonry (+1 dark marble, -1 brick).
+    params: vec4<f32>,
+    // Light from the door and the ceiling lamps: 1, or 0 while they are out.
+    spill: f32,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> relief: Relief;
 
 // Squared distance to a finite luminous strip, in world space.
 fn strip(delta: vec3<f32>, half_extent: vec3<f32>) -> f32 {
@@ -17,6 +22,7 @@ fn strip(delta: vec3<f32>, half_extent: vec3<f32>) -> f32 {
 
 @fragment
 fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
+    let params = relief.params;
     var surface = vertex;
     let basis = calculate_tbn_mikktspace(vertex.world_normal,vertex.world_tangent);
     let eye = transpose(basis) * calculate_view(vertex.world_position,false);
@@ -34,7 +40,7 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) front: bool) -> Fragmen
     let header = strip(p - vec3(0.0,-4.75,-46.0), vec3(5.5,0.0,0.0));
     let jamb = strip(mirrored - vec3(6.75,-11.0,-46.0), vec3(0.0,5.0,0.0));
     let ceiling = strip(mirrored - vec3(9.6,29.0,1.5), vec3(0.0,0.0,6.5));
-    let spill = 0.21*exp(-min(header,jamb)/8.0) + params.z*0.17*exp(-ceiling/40.0);
+    let spill = relief.spill * (0.21*exp(-min(header,jamb)/8.0) + params.z*0.17*exp(-ceiling/40.0));
     input.material.emissive += vec4(vec3(0.82,0.97,1.0)*spill,0.0);
     // The side ramps sit directly underneath the recessed arch.
     let wing = max(params.w,0.0) * smoothstep(7.9,8.1,abs(p.x)) * (1.0-smoothstep(-30.0,-29.0,p.z));
