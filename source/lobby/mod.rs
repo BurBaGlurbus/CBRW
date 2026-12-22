@@ -7,6 +7,7 @@ mod browser;
 mod chat;
 mod demo;
 mod field;
+mod figures;
 mod hosting;
 mod hud;
 mod journey;
@@ -109,6 +110,7 @@ pub fn install(app: &mut App) {
     chat::install(app);
     hud::install(app);
     signs::install(app);
+    figures::install(app);
     if is_automatic() {
         preview::install(app);
     }

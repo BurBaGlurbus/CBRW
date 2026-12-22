@@ -1,0 +1,708 @@
+//! The figures and items of the original as `importers/import_models.py` writes them. A
+//! thread reads them when online play begins.
+
+use super::{
+    human::{Avatar, Pose},
+    moves::Motion,
+};
+use crate::map::{
+    import::{has_format, python},
+    paint::{Look, Paint, Textures, build_mesh, read_vectors},
+};
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
+    ecs::system::SystemParam,
+    mesh::{
+        VertexAttributeValues,
+        skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
+    },
+    prelude::*,
+};
+use fps_controller::net::{convert::rotation, tables::ModeKind};
+use serde::Deserialize;
+use std::{
+    array,
+    collections::HashMap,
+    fs, io, mem,
+    ops::Range,
+    path::PathBuf,
+    thread::{self, JoinHandle},
+};
+
+/// `FORMAT` in the importer.
+const FORMAT: u32 = 3;
+
+/// One material of a mesh: the first of its vertices and corners in the files, and how many
+/// there are.
+#[derive(Deserialize)]
+struct PartData {
+    vertices: [usize; 2],
+    corners: [usize; 2],
+    material: usize,
+}
+
+#[derive(Deserialize)]
+struct NodeData {
+    name: String,
+    parent: Option<usize>,
+    position: Vec3,
+    rotation: Quat,
+    scale: Vec3,
+}
+
+#[derive(Deserialize)]
+struct SkinData {
+    name: String,
+    joints: Vec<usize>,
+    poses: Vec<Mat4>,
+    parts: Vec<PartData>,
+}
+
+#[derive(Deserialize)]
+struct ThingData {
+    name: String,
+    node: usize,
+    parts: Vec<PartData>,
+}
+
+#[derive(Deserialize)]
+struct HumanClipData {
+    seconds: f32,
+    loops: bool,
+    frames: usize,
+    first: usize,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum TrackKind {
+    Move,
+    Turn,
+    Stretch,
+}
+
+#[derive(Deserialize)]
+struct TrackData {
+    node: usize,
+    kind: TrackKind,
+    first: usize,
+}
+
+#[derive(Deserialize)]
+struct NodeClipData {
+    name: String,
+    seconds: f32,
+    loops: bool,
+    frames: usize,
+    tracks: Vec<TrackData>,
+}
+
+#[derive(Deserialize)]
+struct FigureData {
+    nodes: Vec<NodeData>,
+    skins: Vec<SkinData>,
+    things: Vec<ThingData>,
+    avatar: Option<Avatar>,
+    human_clips: Vec<HumanClipData>,
+    node_clips: Vec<NodeClipData>,
+}
+
+#[derive(Deserialize)]
+struct FiguresData {
+    player: FigureData,
+    crab: FigureData,
+}
+
+#[derive(Deserialize)]
+struct ItemData {
+    parts: Vec<PartData>,
+    offset: Vec3,
+    others_offset: Vec3,
+    /// Unity's angles in degrees.
+    angles: Vec3,
+    right_grip: Option<Vec3>,
+    left_grip: Option<Vec3>,
+    tip: Option<Vec3>,
+}
+
+/// The numbers of two materials for every team: sweater and trousers.
+type TeamClothes = Vec<[usize; 2]>;
+
+#[derive(Deserialize)]
+struct Clothes {
+    tile_drive: TeamClothes,
+    dodgeball: TeamClothes,
+}
+
+#[derive(Deserialize)]
+struct Contents {
+    figures: FiguresData,
+    clothes: Clothes,
+    items: Vec<ItemData>,
+    snowball: Vec<PartData>,
+    swing: NodeClipData,
+    materials: Vec<Paint>,
+}
+
+/// A mesh with one material.
+struct Part {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+/// Where the parts of something are in the list of all parts.
+pub type Parts = Range<usize>;
+
+pub struct Node {
+    pub name: String,
+    pub parent: Option<usize>,
+    /// How it stands without any motion.
+    pub place: Transform,
+}
+
+/// A mesh that bends with the skeleton.
+pub struct Skin {
+    pub name: String,
+    joints: Vec<usize>,
+    /// Its place in [`Models::bind_poses`].
+    poses: usize,
+    pub parts: Parts,
+}
+
+/// Something stiff that hangs on a node.
+pub struct Thing {
+    pub name: String,
+    pub node: usize,
+    pub parts: Parts,
+}
+
+/// What a motion does with one node, frame by frame.
+enum Track {
+    Move(usize, Vec<Vec3>),
+    Turn(usize, Vec<Quat>),
+    Stretch(usize, Vec<Vec3>),
+}
+
+/// A motion that turns the nodes of a skeleton itself.
+pub struct NodeMotion {
+    pub seconds: f32,
+    loops: bool,
+    tracks: Vec<Track>,
+}
+
+/// A skeleton with everything that hangs on it, and its motions.
+pub struct Figure {
+    pub nodes: Vec<Node>,
+    pub skins: Vec<Skin>,
+    pub things: Vec<Thing>,
+    pub avatar: Option<Avatar>,
+    /// Motions of a human, in the order of `moves::Clip`.
+    pub motions: Vec<Motion>,
+    pub node_motions: HashMap<String, NodeMotion>,
+}
+
+/// An item and how it lies in the hands.
+pub struct Item {
+    pub parts: Parts,
+    /// From the point that holds the items of this player, and that of other players.
+    pub offset: Vec3,
+    pub others_offset: Vec3,
+    pub turn: Quat,
+    /// Where the hands hold it.
+    pub right_grip: Option<Vec3>,
+    pub left_grip: Option<Vec3>,
+    /// Where bullets leave it.
+    pub tip: Option<Vec3>,
+}
+
+/// Everything that is ready to be shown.
+pub struct Models {
+    parts: Vec<Part>,
+    materials: Vec<Handle<StandardMaterial>>,
+    clothes: Clothes,
+    bind_poses: Vec<Handle<SkinnedMeshInverseBindposes>>,
+    pub player: Figure,
+    pub crab: Figure,
+    pub items: Vec<Item>,
+    pub snowball: Parts,
+    /// How the item in the own hand moves during a swing.
+    pub swing: NodeMotion,
+}
+
+/// What the thread has read. Meshes know their material by its number.
+struct Read {
+    meshes: Vec<(Mesh, usize)>,
+    bind_poses: Vec<Vec<Mat4>>,
+    looks: Vec<Look>,
+    clothes: Clothes,
+    images: Vec<Image>,
+    player: Figure,
+    crab: Figure,
+    items: Vec<Item>,
+    snowball: Parts,
+    swing: NodeMotion,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    NotAsked,
+    Running(JoinHandle<io::Result<Read>>),
+    Over(Option<Box<Models>>),
+}
+
+#[derive(Resource, Default)]
+pub struct Workshop(State);
+
+impl Workshop {
+    /// Starts to read everything, unless that has happened before.
+    pub fn ask(&mut self) {
+        if matches!(self.0, State::NotAsked) {
+            self.0 = State::Running(thread::spawn(read));
+        }
+    }
+
+    pub fn models(&self) -> Option<&Models> {
+        match &self.0 {
+            State::Over(models) => models.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// One vertex of a skin: position, normal and place in the texture as in other meshes, then
+/// four joints and four weights.
+type SkinVertex = [u8; 56];
+
+/// The binary files of the importer, and what has been taken out of them.
+struct Reader {
+    vertices: Vec<[f32; 8]>,
+    skinned: Vec<SkinVertex>,
+    corners: Vec<u32>,
+    clips: Vec<f32>,
+    meshes: Vec<(Mesh, usize)>,
+    bind_poses: Vec<Vec<Mat4>>,
+}
+
+fn folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/models")
+}
+
+/// Runs the importer if that has not happened yet, and reads its files.
+fn read() -> io::Result<Read> {
+    let folder = folder();
+    let list = folder.join("scene.json");
+    if !has_format(&list, FORMAT) {
+        let status = python("import_models.py")
+            .arg(crate::effect::game_data())
+            .arg(&folder)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other("import_models.py failed"));
+        }
+    }
+    let contents: Contents = serde_json::from_slice(&fs::read(list)?)?;
+    let words = |name: &str| -> io::Result<Vec<[u8; 4]>> {
+        Ok(fs::read(folder.join(name))?.as_chunks().0.to_vec())
+    };
+    let corners = words("corners.bin")?.into_iter();
+    let clips = words("clips.bin")?.into_iter();
+    let mut reader = Reader {
+        vertices: read_vectors(&folder.join("vertices.bin"))?,
+        skinned: fs::read(folder.join("skinned.bin"))?.as_chunks().0.to_vec(),
+        corners: corners.map(u32::from_le_bytes).collect(),
+        clips: clips.map(f32::from_le_bytes).collect(),
+        meshes: Vec::new(),
+        bind_poses: Vec::new(),
+    };
+    let player = reader.figure(contents.figures.player)?;
+    let crab = reader.figure(contents.figures.crab)?;
+    let items = contents.items.iter().map(|item| reader.item(item));
+    let items = items.collect::<io::Result<_>>()?;
+    let snowball = reader.parts(&contents.snowball)?;
+    let swing = reader.node_motion(&contents.swing)?;
+
+    let mut textures = Textures::new(folder.join("textures"));
+    let materials = contents.materials.iter();
+    Ok(Read {
+        looks: materials
+            .map(|paint| Look::new(paint, &mut textures))
+            .collect(),
+        clothes: contents.clothes,
+        images: textures.images,
+        meshes: reader.meshes,
+        bind_poses: reader.bind_poses,
+        player,
+        crab,
+        items,
+        snowball,
+        swing,
+    })
+}
+
+fn slice<T>(values: &[T], first: usize, count: usize) -> io::Result<&[T]> {
+    let error = || io::Error::other("the files of the models do not belong together");
+    values.get(first..first + count).ok_or_else(error)
+}
+
+impl Reader {
+    fn corners(&self, part: &PartData) -> io::Result<Vec<u32>> {
+        let [first, count] = part.corners;
+        Ok(slice(&self.corners, first, count)?.to_vec())
+    }
+
+    fn parts(&mut self, parts: &[PartData]) -> io::Result<Parts> {
+        let first = self.meshes.len();
+        for part in parts {
+            let vertices = slice(&self.vertices, part.vertices[0], part.vertices[1])?;
+            let mesh = build_mesh(vertices, self.corners(part)?, false);
+            self.meshes.push((mesh, part.material));
+        }
+        Ok(first..self.meshes.len())
+    }
+
+    fn skinned_parts(&mut self, parts: &[PartData]) -> io::Result<Parts> {
+        let first = self.meshes.len();
+        for part in parts {
+            let vertices = slice(&self.skinned, part.vertices[0], part.vertices[1])?;
+            let mesh = build_skin(vertices, self.corners(part)?);
+            self.meshes.push((mesh, part.material));
+        }
+        Ok(first..self.meshes.len())
+    }
+
+    fn figure(&mut self, data: FigureData) -> io::Result<Figure> {
+        let nodes = data.nodes.into_iter().map(|node| Node {
+            name: node.name,
+            parent: node.parent,
+            place: Transform {
+                translation: node.position,
+                rotation: node.rotation.normalize(),
+                scale: node.scale,
+            },
+        });
+        let mut skins = Vec::new();
+        for skin in data.skins {
+            self.bind_poses.push(skin.poses);
+            skins.push(Skin {
+                name: skin.name,
+                joints: skin.joints,
+                poses: self.bind_poses.len() - 1,
+                parts: self.skinned_parts(&skin.parts)?,
+            });
+        }
+        let mut things = Vec::new();
+        for thing in data.things {
+            things.push(Thing {
+                name: thing.name,
+                node: thing.node,
+                parts: self.parts(&thing.parts)?,
+            });
+        }
+        let motions = data.human_clips.iter().map(|clip| self.motion(clip));
+        let node_motions = data.node_clips.iter();
+        let node_motions =
+            node_motions.map(|clip| Ok((clip.name.clone(), self.node_motion(clip)?)));
+        Ok(Figure {
+            nodes: nodes.collect(),
+            skins,
+            things,
+            avatar: data.avatar,
+            motions: motions.collect::<io::Result<_>>()?,
+            node_motions: node_motions.collect::<io::Result<_>>()?,
+        })
+    }
+
+    fn motion(&self, clip: &HumanClipData) -> io::Result<Motion> {
+        let numbers = slice(&self.clips, clip.first, clip.frames * Pose::LENGTH)?;
+        let frames: &[[f32; Pose::LENGTH]] = numbers.as_chunks().0;
+        Ok(Motion {
+            seconds: clip.seconds,
+            loops: clip.loops,
+            poses: frames.iter().map(Pose::read).collect(),
+        })
+    }
+
+    fn node_motion(&self, clip: &NodeClipData) -> io::Result<NodeMotion> {
+        let mut tracks = Vec::new();
+        for track in &clip.tracks {
+            let vectors = || -> io::Result<Vec<Vec3>> {
+                let numbers = slice(&self.clips, track.first, clip.frames * 3)?;
+                let vectors: &[[f32; 3]] = numbers.as_chunks().0;
+                Ok(vectors.iter().copied().map(Vec3::from_array).collect())
+            };
+            tracks.push(match track.kind {
+                TrackKind::Move => Track::Move(track.node, vectors()?),
+                TrackKind::Stretch => Track::Stretch(track.node, vectors()?),
+                TrackKind::Turn => {
+                    let numbers = slice(&self.clips, track.first, clip.frames * 4)?;
+                    let turns: &[[f32; 4]] = numbers.as_chunks().0;
+                    let turns = turns.iter().copied().map(Quat::from_array);
+                    Track::Turn(track.node, turns.collect())
+                }
+            });
+        }
+        Ok(NodeMotion {
+            seconds: clip.seconds,
+            loops: clip.loops,
+            tracks,
+        })
+    }
+
+    fn item(&mut self, item: &ItemData) -> io::Result<Item> {
+        let [x, y, z] = item.angles.to_array().map(f32::to_radians);
+        let parts = self.parts(&item.parts)?;
+        // The outline is made out of these.
+        for (mesh, _) in &mut self.meshes[parts.clone()] {
+            mesh.asset_usage = RenderAssetUsages::default();
+        }
+        Ok(Item {
+            parts,
+            offset: item.offset,
+            others_offset: item.others_offset,
+            // Unity turns about z first, then about x, then about y.
+            turn: rotation(Quat::from_euler(EulerRot::YXZ, y, x, z)),
+            right_grip: item.right_grip,
+            left_grip: item.left_grip,
+            tip: item.tip,
+        })
+    }
+}
+
+fn build_skin(vertices: &[SkinVertex], corners: Vec<u32>) -> Mesh {
+    let float = |vertex: &SkinVertex, at: usize| {
+        f32::from_le_bytes([vertex[at], vertex[at + 1], vertex[at + 2], vertex[at + 3]])
+    };
+    let joint = |vertex: &SkinVertex, at: usize| u16::from_le_bytes([vertex[at], vertex[at + 1]]);
+    let mut plain: Vec<[f32; 8]> = Vec::with_capacity(vertices.len());
+    let mut joints: Vec<[u16; 4]> = Vec::with_capacity(vertices.len());
+    let mut weights: Vec<[f32; 4]> = Vec::with_capacity(vertices.len());
+    for vertex in vertices {
+        plain.push(array::from_fn(|number| float(vertex, 4 * number)));
+        joints.push(array::from_fn(|number| joint(vertex, 32 + 2 * number)));
+        weights.push(array::from_fn(|number| float(vertex, 40 + 4 * number)));
+    }
+    build_mesh(&plain, corners, false)
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(joints),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, weights)
+}
+
+impl NodeMotion {
+    /// Puts the nodes where the motion has them after so many seconds.
+    pub fn show(&self, seconds: f32, nodes: &mut [Transform]) {
+        let share = seconds / self.seconds.max(1e-3);
+        let share = if self.loops {
+            share.rem_euclid(1.0)
+        } else {
+            share.clamp(0.0, 1.0)
+        };
+        let between = |count: usize| {
+            let at = share * count.saturating_sub(1) as f32;
+            let before = (at as usize).min(count.saturating_sub(1));
+            (before, (before + 1).min(count - 1), at - before as f32)
+        };
+        for track in &self.tracks {
+            match track {
+                Track::Move(node, places) => {
+                    let (before, after, part) = between(places.len());
+                    nodes[*node].translation = places[before].lerp(places[after], part);
+                }
+                Track::Stretch(node, scales) => {
+                    let (before, after, part) = between(scales.len());
+                    nodes[*node].scale = scales[before].lerp(scales[after], part);
+                }
+                Track::Turn(node, turns) => {
+                    let (before, after, part) = between(turns.len());
+                    nodes[*node].rotation = turns[before].lerp(turns[after], part);
+                }
+            }
+        }
+    }
+}
+
+impl Figure {
+    /// The number of a node.
+    pub fn node(&self, name: &str) -> Option<usize> {
+        self.nodes.iter().position(|node| node.name == name)
+    }
+
+    pub fn skin(&self, name: &str) -> Option<&Skin> {
+        self.skins.iter().find(|skin| skin.name == name)
+    }
+}
+
+/// A bone of a figure in the world, or something else that is put in its place every frame.
+#[derive(Component)]
+#[require(Transform, Visibility)]
+pub struct Joint;
+
+/// A figure in the world.
+#[derive(Debug, Clone)]
+pub struct Puppet {
+    /// One entity for every node of the figure.
+    pub nodes: Vec<Entity>,
+}
+
+impl Models {
+    /// The meshes of something and their usual materials.
+    pub fn looks(
+        &self,
+        parts: &Parts,
+    ) -> impl Iterator<Item = (&Handle<Mesh>, &Handle<StandardMaterial>)> {
+        let parts = self.parts[parts.clone()].iter();
+        parts.map(|part| (&part.mesh, &part.material))
+    }
+
+    /// Hangs parts on an entity.
+    pub fn hang(&self, parts: &Parts, commands: &mut Commands, parent: Entity) -> Vec<Entity> {
+        let parts = self.parts[parts.clone()].iter();
+        let meshes = parts.map(|part| {
+            let mesh = commands.spawn((
+                Mesh3d(part.mesh.clone()),
+                MeshMaterial3d(part.material.clone()),
+                ChildOf(parent),
+            ));
+            mesh.id()
+        });
+        meshes.collect()
+    }
+
+    /// Puts a skeleton below an entity, without skins.
+    pub fn build(&self, figure: &Figure, commands: &mut Commands, parent: Entity) -> Puppet {
+        let mut nodes: Vec<Entity> = Vec::with_capacity(figure.nodes.len());
+        for node in &figure.nodes {
+            let parent = node.parent.map_or(parent, |parent| nodes[parent]);
+            nodes.push(commands.spawn((Joint, node.place, ChildOf(parent))).id());
+        }
+        Puppet { nodes }
+    }
+
+    /// Puts a skin on a skeleton. Every mesh of it becomes an entity with the bundle that
+    /// `look` makes out of the usual material.
+    pub fn dress<B: Bundle>(
+        &self,
+        skin: &Skin,
+        puppet: &Puppet,
+        commands: &mut Commands,
+        look: impl Fn(Handle<StandardMaterial>) -> B,
+    ) -> Vec<Entity> {
+        let joints: Vec<Entity> = skin.joints.iter().map(|&node| puppet.nodes[node]).collect();
+        let parts = self.parts[skin.parts.clone()].iter();
+        let meshes = parts.map(|part| {
+            let mesh = commands.spawn((
+                Mesh3d(part.mesh.clone()),
+                look(part.material.clone()),
+                SkinnedMesh {
+                    inverse_bindposes: self.bind_poses[skin.poses].clone(),
+                    joints: joints.clone(),
+                },
+                // The bones carry it away from where it hangs.
+                NoFrustumCulling,
+                ChildOf(puppet.nodes[0]),
+            ));
+            mesh.id()
+        });
+        meshes.collect()
+    }
+
+    /// Sweater and trousers of a team, if the mode has such.
+    pub fn clothes(&self, mode: ModeKind, team: usize) -> Option<[Handle<StandardMaterial>; 2]> {
+        let clothes = match mode {
+            ModeKind::TileDrive => &self.clothes.tile_drive,
+            ModeKind::DodgeBall => &self.clothes.dodgeball,
+            _ => return None,
+        };
+        let numbers = clothes.get(team)?;
+        Some(numbers.map(|number| self.materials[number].clone()))
+    }
+}
+
+#[derive(SystemParam)]
+struct Stores<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    images: ResMut<'w, Assets<Image>>,
+    bind_poses: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
+}
+
+impl Stores<'_> {
+    fn take(&mut self, read: Read) -> Models {
+        let images = read.images.into_iter();
+        let images: Vec<_> = images.map(|image| self.images.add(image)).collect();
+        let looks = read.looks.into_iter();
+        let materials: Vec<_> = looks
+            .map(|look| look.add(&images, &mut self.materials))
+            .collect();
+        let meshes = read.meshes.into_iter().map(|(mesh, material)| Part {
+            mesh: self.meshes.add(mesh),
+            material: materials[material].clone(),
+        });
+        let bind_poses = read.bind_poses.into_iter();
+        let parts = meshes.collect();
+        Models {
+            parts,
+            materials,
+            clothes: read.clothes,
+            bind_poses: bind_poses
+                .map(|poses| {
+                    self.bind_poses
+                        .add(SkinnedMeshInverseBindposes::from(poses))
+                })
+                .collect(),
+            player: read.player,
+            crab: read.crab,
+            items: read.items,
+            snowball: read.snowball,
+            swing: read.swing,
+        }
+    }
+}
+
+fn finish_reading(mut workshop: ResMut<Workshop>, mut stores: Stores) {
+    if !matches!(&workshop.0, State::Running(thread) if thread.is_finished()) {
+        return;
+    }
+    let State::Running(thread) = mem::replace(&mut workshop.0, State::Over(None)) else {
+        return;
+    };
+    match thread.join() {
+        Ok(Ok(read)) => workshop.0 = State::Over(Some(Box::new(stores.take(read)))),
+        Ok(Err(error)) => error!("Other players and items cannot be drawn: {error}"),
+        Err(_) => error!("Other players and items cannot be drawn"),
+    }
+}
+
+pub fn install(app: &mut App) {
+    app.init_resource::<Workshop>()
+        .add_systems(Update, finish_reading);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::human::tests::check_stored_body, *};
+
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn the_figures_can_be_read() {
+        let read = read().unwrap();
+        assert_eq!(read.items.len(), 14);
+        assert_eq!(read.player.motions.len(), 25);
+        assert_eq!(read.crab.node_motions.len(), 10);
+        let mut swing = [Transform::IDENTITY];
+        read.swing.show(20.0 / 60.0, &mut swing);
+        let place = Vec3::new(-0.847, 0.0, -0.709);
+        assert!(swing[0].translation.distance(place) < 1e-2, "{swing:?}");
+        let avatar = read.player.avatar.as_ref().unwrap();
+        check_stored_body(avatar);
+
+        // Whoever stands still has the soles on the ground, 1.9 m below the middle that the
+        // others send.
+        let idle = &read.player.motions[0].poses[0];
+        let stand = avatar.stand(idle);
+        assert!((stand.hips.translation.y + 0.85).abs() < 0.15, "{stand:?}");
+    }
+}
