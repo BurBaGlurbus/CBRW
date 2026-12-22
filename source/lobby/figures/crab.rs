@@ -134,7 +134,8 @@ fn pose(
 
     for mut crab in &mut crabs {
         let camera = cameras.iter().next().map(GlobalTransform::translation);
-        let players = round.players().filter(|(_, player)| player.alive);
+        // The dead count as well, where they have died.
+        let players = round.players();
         let players = players.map(|(id, player)| (id, vector(player.body.position)));
         crab.eyes
             .choose(time.delta_secs(), boss.place().translation, camera, players);

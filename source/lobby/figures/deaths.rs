@@ -328,7 +328,8 @@ fn vanish(mut commands: Commands, time: Res<Time>, mut swept: Query<(Entity, &mu
 
 pub fn install(app: &mut App) {
     app.add_systems(Update, leave_remains.run_if(is_online))
-        .add_systems(FixedUpdate, (sweep, tire, vanish));
+        // A body must not be swept away once more after it has vanished.
+        .add_systems(FixedUpdate, (sweep, tire, vanish).chain());
 }
 
 #[cfg(test)]
@@ -358,7 +359,7 @@ mod tests {
             FRAME,
         )))
         .insert_resource(Time::<Fixed>::from_hz(50.0));
-        app.add_systems(FixedUpdate, (sweep, tire, vanish));
+        app.add_systems(FixedUpdate, (sweep, tire, vanish).chain());
         app.finish();
         app.cleanup();
         app.world_mut().spawn((

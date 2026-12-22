@@ -17,6 +17,7 @@ use fps_controller::{
     controller::{FpsCamera, FpsController},
     net::{
         client::News,
+        convert::vector,
         items::{Slot, item},
         packet::PlayerId,
         round::{Effect, Player, Round},
@@ -311,6 +312,11 @@ fn pose_dolls(
         if let Ok((body, _)) = bodies.get(above.parent()) {
             faces.insert(model.0, (body.translation, doll.face));
         }
+    }
+    // The dead still draw the eyes of others to the place where they have died.
+    for (id, player) in round.players().filter(|(_, player)| !player.alive) {
+        let place = vector(player.body.position);
+        faces.insert(id, (place, place + OWN_FACE));
     }
     let node = |name: &str| models.player.node(name);
     let (head, mouth, crest) = (node("Head"), node("Jaw_upper"), node("NamePosition"));
