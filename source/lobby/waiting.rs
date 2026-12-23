@@ -124,14 +124,15 @@ mod tests {
             }
             (seen, (middle.x.atan2(-middle.y) / TAU).rem_euclid(1.0))
         };
-        assert_eq!(look(0).0, 0.0);
-        let mut last = 0.0;
-        for number in 1..PICTURES {
-            let (seen, way) = look(number);
-            assert!(seen > 1.0 && way >= last, "{seen}, {way} in {number}");
-            last = way;
-        }
-        assert!(look(18).0 > 1000.0 && (0.35..0.65).contains(&look(18).1));
-        assert!(last > 0.99);
+        let looks: Vec<(f32, f32)> = (0..PICTURES).map(look).collect();
+        let (begin, end) = looks.split_at(20);
+        assert_eq!(begin[0].0, 0.0);
+        assert!(begin.is_sorted_by(|before, after| before.0 < after.0));
+        assert!(end.is_sorted_by(|before, after| before.0 > after.0));
+        assert!(looks[1..].is_sorted_by(|before, after| before.1 < after.1));
+        // It is longest at the bottom.
+        let (seen, way) = begin[19];
+        assert!(seen > 780.0 && (0.49..0.51).contains(&way), "{seen}, {way}");
+        assert!(end[17].1 > 0.99);
     }
 }
