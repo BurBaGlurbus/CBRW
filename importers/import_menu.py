@@ -13,6 +13,7 @@ import UnityPy
 from PIL import Image
 from UnityPy.helpers.MeshHelper import MeshHandler
 
+from menu_snow import read_snow
 from unity_fonts import read_font
 
 source, dest = map(Path, sys.argv[1:])
@@ -390,13 +391,12 @@ with (dest / "vertices.bin").open("wb") as out:
             target_list.append(info)
 
 
-# 3. Export UI textures and snow circle sprite
+# 3. Export UI textures
 for bank, key, expected, filename in [
     (sa0, 340, "Logo_Full_Glow", "logo"),
     (sa0, 267, "GradientLeftLong", "gradient_left"),
     (sa0, 307, "vignette", "vignette"),
     (sa0, 222, "SquareShadow", "square_shadow"),
-    (sa0, 261, "Circle", "snow_circle"),
     (sa0, 403, "Roboto-Bold SDF Atlas", "roboto_bold"),
     (sa0, 405, "Roboto-Italic SDF Atlas", "roboto_italic"),
 ]:
@@ -434,6 +434,9 @@ for key, expected in [(581, "BtnPress"), (591, "Lobby"), (597, "MainTheme")]:
 tmp_audio = dest / "audio.tmp"
 tmp_audio.write_bytes(audio_data)
 tmp_audio.replace(dest / "audio.bin")
+
+# 6. The snow
+scene["snow"] = read_snow(source, dest)
 
 tmp_scene = dest / "scene.tmp"
 tmp_scene.write_text(json.dumps(scene, allow_nan=False))
