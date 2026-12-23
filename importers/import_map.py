@@ -18,7 +18,7 @@ from map_sounds import map_sounds
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, tiled, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 14
+FORMAT = 15
 
 
 def build_catalog(source: Path):

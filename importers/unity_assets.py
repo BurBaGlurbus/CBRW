@@ -394,10 +394,12 @@ class Assets:
             return verts, norms @ np.linalg.inv(matrix[:3, :3]), uvs, parts
         weights, indices, poses = binding
         bones = np.array(bones) @ poses[: len(bones)]
-        weights = weights / np.maximum(weights.sum(axis=1, keepdims=True), 1e-8)
-        blended = np.einsum("nk,nkij->nij", weights, bones[np.clip(indices, 0, len(bones) - 1)])
-        verts = np.einsum("nij,nj->ni", blended[:, :3, :3], verts) + blended[:, :3, 3]
-        norms = np.einsum("nij,nj->ni", blended[:, :3, :3], norms)
+        # The game runs with the quality level "Very Low", which mixes no bones: every corner
+        # follows its strongest one.
+        strongest = indices[np.arange(len(indices)), weights.argmax(axis=1)]
+        moves = bones[np.clip(strongest, 0, len(bones) - 1)]
+        verts = np.einsum("nij,nj->ni", moves[:, :3, :3], verts) + moves[:, :3, 3]
+        norms = np.einsum("nij,nj->ni", moves[:, :3, :3], norms)
         return verts, norms, uvs, parts
 
 
