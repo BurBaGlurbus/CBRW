@@ -26,8 +26,8 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    fs,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -572,25 +572,28 @@ impl GameSettings {
 
     pub fn load_or_default() -> Self {
         let path = Self::settings_path();
-        let Ok(text) = fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        Self::read(&text).unwrap_or_else(|error| {
-            // The next change would overwrite it.
-            let copy = path.with_extension("unreadable.json");
-            let kept = match fs::copy(&path, &copy) {
-                Ok(_) => format!("A copy is in {}", copy.display()),
-                Err(error) => format!("It cannot be copied: {error}"),
-            };
-            warn!("{} cannot be read ({error}). {kept}", path.display());
-            Self::default()
-        })
+        let saved = Self::read_file(&path).unwrap_or_else(|error| {
+            warn!("{} cannot be read: {error}", path.display());
+            None
+        });
+        saved.unwrap_or_default()
+    }
+
+    /// `None`: there is no such file.
+    fn read_file(path: &Path) -> io::Result<Option<Self>> {
+        match fs::read(path) {
+            Ok(text) => Ok(Some(Self::read(&text)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Reads what [`save`](Self::save) has written. A key with an unknown name only costs its
     /// own place, which gets its first key again.
-    fn read(text: &str) -> serde_json::Result<Self> {
-        let mut saved: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+    fn read(text: &[u8]) -> serde_json::Result<Self> {
+        const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+        let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
+        let mut saved: Value = serde_json::from_slice(text)?;
         if let Some(Value::Object(keys)) = saved.get_mut("keys") {
             keys.retain(|_, key| InputBind::deserialize(&*key).is_ok());
         }
@@ -608,12 +611,23 @@ impl GameSettings {
         let Some(path) = self.file() else {
             return;
         };
+        if let Err(error) = self.write(&path) {
+            warn!("{} cannot be written: {error}", path.display());
+        }
+    }
+
+    /// Somebody may have written into the old file by hand. If it cannot be read, a copy stays
+    /// beside the new one.
+    fn write(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, json);
+        if Self::read_file(path).is_err() {
+            let copy = path.with_extension("unreadable.json");
+            fs::copy(path, &copy)?;
+            warn!("What could not be read is in {} now", copy.display());
         }
+        fs::write(path, serde_json::to_string_pretty(self)?)
     }
 
     pub fn reset_to_defaults(&mut self) {
@@ -1043,12 +1057,43 @@ mod tests {
         settings.keys.drop = InputBind::Mouse(MouseButton::Other(7));
         let text = serde_json::to_string_pretty(&settings).unwrap();
         settings.keys.crouch = KeyBindings::default().crouch;
-        let read = |text: &str| GameSettings::read(text).ok();
+        let read = |text: &str| GameSettings::read(text.as_bytes()).ok();
         assert_eq!(read(&format!("\u{feff}{text}")), Some(settings.clone()));
         // A file from before there was a key for the microphone.
         let text = text.replace("voip_key", "of_old");
         assert_eq!(read(&text), Some(settings));
         assert_eq!(read("{}"), Some(GameSettings::default()));
         assert_eq!(read("{ \"fov\": 90"), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_kept() {
+        let folder = GameSettings::settings_path()
+            .with_file_name("tmp")
+            .join("settings");
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("settings.json");
+        let copy = folder.join("settings.unreadable.json");
+        let settings = GameSettings {
+            fov: 100,
+            ..default()
+        };
+        let load = || GameSettings::read_file(&path).map_err(|error| error.kind());
+        assert_eq!(load(), Ok(None));
+        settings.write(&path).unwrap();
+        assert_eq!(load(), Ok(Some(settings.clone())));
+        settings.write(&path).unwrap();
+        assert!(!copy.exists());
+
+        // The shell of Windows writes UTF-16 into files.
+        let text = "\u{feff}{ \"fov\": 90 }".encode_utf16();
+        let text: Vec<u8> = text.flat_map(u16::to_le_bytes).collect();
+        fs::write(&path, &text).unwrap();
+        assert_eq!(load(), Err(io::ErrorKind::InvalidData));
+        settings.write(&path).unwrap();
+        settings.write(&path).unwrap();
+        assert_eq!(load(), Ok(Some(settings)));
+        assert_eq!(fs::read(&copy).unwrap(), text);
+        fs::remove_dir_all(folder).unwrap();
     }
 }
