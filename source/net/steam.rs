@@ -22,7 +22,8 @@ use steamworks::networking_types::{NetworkingConnectionState, NetworkingIdentity
 use steamworks::{
     Callback, CallbackHandle, ChatRoomEnterResponse, Client, ComparisonFilter, DistanceFilter,
     FriendFlags, GameLobbyJoinRequested, LobbyDataUpdate, LobbyEnter, LobbyId, LobbyKey,
-    LobbyListFilter, LobbyType, NumberFilter, SteamId, StringFilter, StringFilterKind, sys,
+    LobbyListFilter, LobbyType, NumberFilter, SteamAPIInitError, SteamId, StringFilter,
+    StringFilterKind, sys,
 };
 
 /// `SendRateMin` and `SendRateMax` in bytes per second (`SteamManager.Start` `0x114F5F0`).
@@ -168,13 +169,21 @@ pub struct Steam {
     strangers: Vec<(SessionRequest, Instant)>,
 }
 
+/// The crate leaves out what Steam itself says, which is all there is to know when the player
+/// does not own the game.
+fn reason(error: &SteamAPIInitError) -> String {
+    use SteamAPIInitError::{FailedGeneric, NoSteamClient, VersionMismatch};
+    let (FailedGeneric(words) | NoSteamClient(words) | VersionMismatch(words)) = error;
+    format!("{error}. {words}")
+}
+
 impl Steam {
     /// Connects to the running Steam client as Crab Game, which the player must own.
     pub fn start() -> Result<Self, String> {
         if !library_present() {
             return Err("steam_api64.dll is missing next to the game".into());
         }
-        let client = Client::init_app(lobby::APP_ID).map_err(|error| error.to_string())?;
+        let client = Client::init_app(lobby::APP_ID).map_err(|error| reason(&error))?;
         set_send_rate();
         // Steam needs a few seconds to find its relays. The original leaves that to the first
         // message to another player, here it happens while the player still looks for a lobby.

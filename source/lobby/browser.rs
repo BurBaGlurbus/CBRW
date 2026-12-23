@@ -277,6 +277,9 @@ fn hear(mut news: MessageReader<ServiceNews>, mut list: ResMut<ServerList>) {
     for ServiceNews(event) in news.read() {
         if let LobbyEvent::Found(found) = event {
             list.is_searching = false;
+            if found.is_none() {
+                warn!("Steam has not answered the search for lobbies");
+            }
             let found = found.clone().unwrap_or_default();
             list.lobbies = list.search.arrange(found);
         }
@@ -306,8 +309,8 @@ fn show_rows(
                     "No lobbies found."
                 } else {
                     "No lobbies of modified hosts found. This game is not the original, so \
-                     lobbies of unmodified hosts are hidden: tick \"Unmodified Hosts\" to see \
-                     them, and join one only if its host agrees."
+                     lobbies of unmodified hosts are hidden: tick \"Unmodified Hosts\" and \
+                     press \"Refresh\" to see them, and join one only if its host agrees."
                 };
                 let text = Caption::new(text, 24.0, white(0.8)).face(Face::Regular);
                 rows.spawn(text.wrapped(ROW_WIDTH));

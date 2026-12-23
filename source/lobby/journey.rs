@@ -264,7 +264,6 @@ fn set_out(
                 continue;
             }
             Err(error) => {
-                warn!("No Steam: {}", error.replace('\n', " "));
                 notices.tell("Steam", error);
                 continue;
             }
@@ -366,14 +365,19 @@ fn arrive(
                 let Some(service) = service.get() else {
                     continue;
                 };
+                let its_settings = match journey.intent {
+                    Some(Intent::Join { .. }) => format!(
+                        ", version \"{}\", host {:?}, {:?}",
+                        info.shown_version(),
+                        info.host,
+                        info.state
+                    ),
+                    // `Host` has not written them yet.
+                    _ => String::new(),
+                };
                 info!(
-                    "In lobby {}: {} of {} players, version \"{}\", host {:?}, {:?}",
-                    info.id,
-                    info.players,
-                    info.max_players,
-                    info.shown_version(),
-                    info.host,
-                    info.state
+                    "In lobby {}: {} of {} players{its_settings}",
+                    info.id, info.players, info.max_players
                 );
                 let now = time.elapsed_secs_f64();
                 let link: Box<Shared> = Box::new(service.clone());

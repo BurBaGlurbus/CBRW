@@ -414,7 +414,7 @@ One person hosts a private lobby in the original (a host with mods, or one who k
 | `This player watches the round` | instead, with packet 18, for everybody who comes while a round is running | |
 | `Movement comes straight from player … to …` | with the first packet 13 or 14 of each connection | whoever stands still while others see them walk has no connection to this player |
 
-Players appear only with the last four digits of their number. A host's own console says `Ignored … of player …: it …` once for each kind of packet that breaks a rule.
+Players appear only with the last four digits of their number. Whoever hosts reads the lines above about their own player, and `In lobby …` without the settings, because these are written right after it. The guest is in the lines that begin with `Player …`, in `No connection to player …` and in `Movement comes straight from player …`. A host's own console says `Ignored … of player …: it …` once for each kind of packet that breaks a rule.
 
 The voice chat has lines of its own. The first two come in every lobby, also in one without voice chat, because the original does the same:
 

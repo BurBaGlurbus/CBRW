@@ -116,14 +116,13 @@ impl Service {
 
     /// Starts the service unless it runs already. The error is for the player.
     pub fn connect(&mut self) -> Result<Shared, String> {
-        match &self.0 {
-            Some(service) => Ok(service.clone()),
-            None => {
-                let service = start()?;
-                self.0 = Some(service.clone());
-                Ok(service)
-            }
+        if let Some(service) = &self.0 {
+            return Ok(service.clone());
         }
+        let service =
+            start().inspect_err(|error| warn!("No Steam: {}", error.replace("\n\n", " ")))?;
+        self.0 = Some(service.clone());
+        Ok(service)
     }
 }
 
