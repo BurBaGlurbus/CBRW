@@ -18,6 +18,7 @@ mod monkey;
 mod notice;
 mod pace;
 mod pause;
+mod portraits;
 mod preview;
 pub mod record;
 mod service;
@@ -151,6 +152,7 @@ pub fn install(app: &mut App) {
     hosting::install(app);
     pause::install(app);
     chat::install(app);
+    portraits::install(app);
     hud::install(app);
     signs::install(app);
     figures::install(app);

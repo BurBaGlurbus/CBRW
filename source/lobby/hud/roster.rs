@@ -13,6 +13,7 @@ use crate::{
             scroll_view, sized,
         },
         pause::Pause,
+        portraits::PortraitOf,
     },
     settings::ui::SettingsUiState,
     ui::{
@@ -46,6 +47,17 @@ const LIST: f32 = 7.0;
 const COUNT: f32 = 1.0;
 /// Width and height of the window that manages a player.
 const MANAGER: [f32; 2] = [190.0, 200.0];
+
+/// One line of the list (`PlayerListing`), which is as wide as the list without its scroll bar.
+/// Its parts stand one behind the other: 15 to the first one, and 10 between two of them.
+const LINE: [f32; 2] = [INNER - 80.0, 30.0];
+const PICTURE: f32 = 25.0;
+const PICTURE_LEFT: f32 = 15.0;
+/// Left end and width of the texts, and the left end of the button.
+const NAME: [f32; 2] = [PICTURE_LEFT + PICTURE + 10.0, 430.0];
+const SCORE: [f32; 2] = [NAME[0] + NAME[1] + 10.0, 195.0];
+const PING: [f32; 2] = [SCORE[0] + SCORE[1] + 10.0, 121.74];
+const BUTTON_LEFT: f32 = PING[0] + PING[1] + 10.0;
 
 /// The window with the list. The player stands still while it is open.
 #[derive(Component)]
@@ -95,11 +107,14 @@ struct Row {
     score: &'static str,
     ping: String,
     is_grey: bool,
+    /// Only players with a body have one (`PlayerListingPrefab.SetPlayer` `0x10CAD90`), and
+    /// nobody who only watches (`SetSpectator` `0x10CB020`).
+    has_picture: bool,
 }
 
 /// Players with a body come first, then the other members of the lobby
-/// (`PlayerList.UpdateList` `0x14501D0`). Nobody's name is hidden here, not even in streamer
-/// mode (`PlayerManager.SetPlayer` `0xEE08E0`).
+/// (`PlayerList.UpdateList` `0x14501D0`). Nobody's name and picture is hidden here, not even in
+/// streamer mode (`PlayerManager.SetPlayer` `0xEE08E0`).
 fn rows(online: &Online, round: &Round) -> Vec<Row> {
     let link = online.link();
     let mut members = link.members();
@@ -112,6 +127,7 @@ fn rows(online: &Online, round: &Round) -> Vec<Row> {
             score: if player.alive { "" } else { "Dead" },
             ping: player.ping.to_string(),
             is_grey: !player.alive,
+            has_picture: true,
         })
         .collect();
     let others = members.into_iter().filter(|id| round.player(*id).is_none());
@@ -121,6 +137,7 @@ fn rows(online: &Online, round: &Round) -> Vec<Row> {
         score: "",
         ping: String::new(),
         is_grey: true,
+        has_picture: false,
     }));
     rows
 }
@@ -223,31 +240,43 @@ fn spawn_content(window: &mut ChildSpawnerCommands) {
 
 /// `PlayerListing`.
 fn spawn_row(list: &mut ChildSpawnerCommands, row: &Row, is_other: bool) {
-    let shade = if row.is_grey {
-        rgb(0x808080)
+    let grey = rgb(0x808080);
+    let [shade, tint] = if row.is_grey {
+        [grey, grey]
     } else {
-        Color::BLACK
+        [Color::BLACK, Color::WHITE]
     };
-    let text = |text: &str, size| Caption::new(text, size, Color::WHITE).face(Face::Regular);
+    let [width, height] = LINE;
+    let square = |left| placed(left, (height - PICTURE) / 2.0, PICTURE, PICTURE);
     let place = Node {
         position_type: PositionType::Relative,
-        ..sized(INNER - 80.0, 30.0)
+        ..sized(width, height)
     };
     list.spawn((place, BackgroundColor(shade)))
         .with_children(|line| {
-            let name = text(&row.name, 26.0).fitting(430.0, 14.0);
-            line.spawn((placed(55.0, 0.0, 430.0, 30.0), children![name]));
-            let score = text(row.score, 25.0);
-            line.spawn((placed(495.0, 0.0, 195.0, 30.0), children![score]));
-            let ping = text(&row.ping, 30.0);
-            line.spawn((placed(700.0, 0.0, 122.0, 30.0), children![ping]));
+            if row.has_picture {
+                line.spawn((
+                    PortraitOf(row.player),
+                    ImageNode::solid_color(tint),
+                    square(PICTURE_LEFT),
+                ));
+            }
+            for ([left, width], text, size) in [
+                (NAME, &*row.name, 26.0),
+                (SCORE, row.score, 25.0),
+                (PING, &*row.ping, 30.0),
+            ] {
+                let text = Caption::new(text, size, Color::WHITE);
+                let text = text.face(Face::Regular).cut(width);
+                line.spawn((placed(left, 0.0, width, height), children![text]));
+            }
             // The original offers it for oneself as well, where it does nothing.
             if is_other {
                 line.spawn((
                     Action::Manage(row.player),
                     Picture("more"),
                     Hovered::default(),
-                    placed(827.0, 2.5, 25.0, 25.0),
+                    square(BUTTON_LEFT),
                 ));
             }
         });
@@ -422,6 +451,34 @@ pub fn install(app: &mut App) {
 mod tests {
     use super::*;
     use bevy::{camera::NormalizedRenderTarget, ecs::system::RunSystemOnce, picking::pointer};
+
+    #[test]
+    fn only_those_with_a_body_have_a_picture_and_that_of_the_dead_is_grey() {
+        let row = |player, is_grey, has_picture| Row {
+            player,
+            name: "Somebody".into(),
+            score: "",
+            ping: String::new(),
+            is_grey,
+            has_picture,
+        };
+        let rows = [row(1, false, true), row(2, true, true), row(3, true, false)];
+        let mut world = World::new();
+        let spawn = move |mut commands: Commands| {
+            commands.spawn(Node::default()).with_children(|list| {
+                for row in &rows {
+                    spawn_row(list, row, true);
+                }
+            });
+        };
+        world.run_system_once(spawn).unwrap();
+        let mut pictures = world.query::<(&PortraitOf, &ImageNode)>();
+        let pictures: Vec<_> = pictures
+            .iter(&world)
+            .map(|(portrait, node)| (portrait.0, node.color))
+            .collect();
+        assert_eq!(pictures, [(1, Color::WHITE), (2, rgb(0x808080))]);
+    }
 
     #[test]
     fn the_small_window_goes_when_the_mouse_is_pressed_beside_it() {
