@@ -54,7 +54,8 @@ struct Gap {
 }
 
 impl Pace {
-    /// Those of the first seconds are behind the black curtain.
+    /// Those of the first seconds are behind the black curtain, except at the start of a tour,
+    /// which has none there.
     fn note_gap(&mut self, seconds: f32, missing: usize) {
         if missing > 0 {
             if self.gap.shaders == 0 {
@@ -206,6 +207,8 @@ fn note_pace(
 ) {
     let screen = *screen.get();
     if screen != pace.screen || ends.read().next().is_some() {
+        // What was missing until the end is named as well.
+        pace.note_gap(0.0, 0);
         let Pace { start, later, .. } = &*pace;
         if later.number > 0 {
             info!(

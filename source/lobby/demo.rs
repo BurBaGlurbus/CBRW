@@ -847,9 +847,12 @@ impl Guest {
         // Whoever talks stands still, so that one can look at their mouth.
         let mouth = self.mouth.as_ref();
         let talks = mouth.is_some_and(|mouth| mouth.talk.is_speaking());
+        let frozen = self.client.round().is_some_and(Round::frozen);
         // Down for two seconds out of ten, everybody at another time.
-        let crouching = !talks && (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
-        self.walk(if talks { 0.0 } else { step }, crouching);
+        let crouching = !talks && !frozen && (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
+        if !frozen {
+            self.walk(if talks { 0.0 } else { step }, crouching);
+        }
         let incoming = self.link.receive();
         let own = self.body.map(|movement| OwnBody {
             movement,
@@ -925,10 +928,7 @@ impl Guest {
     fn walk(&mut self, step: f32, crouching: bool) {
         /// Turns per second, in radians.
         const SPEED: f32 = 1.9;
-        let frozen = self.client.round().is_some_and(|round| round.frozen());
-        if let Some(body) = &mut self.body
-            && !frozen
-        {
+        if let Some(body) = &mut self.body {
             self.way = (self.way + SPEED * step) % TAU;
             let place = self.way / TAU * PLACES as f32;
             let [last, next] = [0, 1].map(|more| self.path[(place as usize + more) % PLACES]);

@@ -43,6 +43,10 @@ use fps_controller::{
 };
 use kit::NeedsPointer;
 use pause::Pause;
+use std::{
+    panic,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 /// The window that is open over the main menu.
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -165,6 +169,7 @@ pub fn install(app: &mut App) {
     if is_hidden() || is_preview_run() {
         let mut settings = app.world_mut().resource_mut::<GameSettings>();
         settings.is_automatic = true;
+        end_with_the_first_panic(app);
     }
     let order = (
         WindowInput::Notices,
@@ -190,6 +195,24 @@ pub fn install(app: &mut App) {
             // A tour must not take the mouse away from the desktop.
             .run_if(|| !preview::is_wanted()),
     );
+}
+
+static HAS_PANICKED: AtomicBool = AtomicBool::new(false);
+
+/// A panic only ends its own thread, for example that of the made-up players or one that reads
+/// a map. An automatic run would go on without it, and end as if nothing had happened.
+fn end_with_the_first_panic(app: &mut App) {
+    let report = panic::take_hook();
+    panic::set_hook(Box::new(move |panic| {
+        HAS_PANICKED.store(true, Ordering::Relaxed);
+        report(panic);
+    }));
+    app.add_systems(Last, |mut ends: MessageWriter<AppExit>| {
+        if HAS_PANICKED.load(Ordering::Relaxed) {
+            error!("A thread has panicked, and this automatic run ends with it");
+            ends.write(AppExit::error());
+        }
+    });
 }
 
 /// Nobody sees the window of this run or hears its sounds. It takes the same pictures as a
@@ -248,6 +271,17 @@ mod tests {
         for (_, schedule) in schedules.iter_mut() {
             schedule.initialize(world).unwrap();
         }
+    }
+
+    #[test]
+    fn an_automatic_run_ends_with_the_first_panic() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        end_with_the_first_panic(&mut app);
+        let others = std::thread::spawn(|| panic!("on purpose"));
+        assert!(others.join().is_err());
+        app.update();
+        assert!(app.should_exit().is_some_and(|exit| exit.is_error()));
     }
 
     #[test]
