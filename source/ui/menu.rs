@@ -1671,8 +1671,7 @@ fn settings_preview(
 
 fn menu_preview(
     mut stage: Local<u8>,
-    mut timer: Local<f32>,
-    mut frames: Local<u32>,
+    (mut timer, mut frames): (Local<f32>, Local<u32>),
     time: Res<Time>,
     mut commands: Commands,
     mut cam: Single<&mut MenuCameraCtrl>,
