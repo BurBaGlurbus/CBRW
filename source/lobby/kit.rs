@@ -285,7 +285,6 @@ fn arrow_button(action: impl Component, to_the_left: bool) -> impl Bundle {
     picture_button(action, picture, 40.0, Color::WHITE, over, to_the_left)
 }
 
-/// The question of the first start is there before the pictures, so a letter stands in for them.
 fn picture_button(
     action: impl Component,
     (picture, letter): (&'static str, &'static str),
@@ -317,18 +316,24 @@ fn picture_button(
                     ..default()
                 },
             ),
-            (
-                StandIn(picture),
-                Pickable::IGNORE,
-                Node {
-                    display: Display::None,
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..covering()
-                },
-                children![Caption::new(letter, 0.9 * size, color)],
-            )
+            stand_in(picture, letter, 0.9 * size, color),
         ],
+    )
+}
+
+/// The question of the first start is there before the pictures, and the server list can be. A
+/// letter takes the place of those that say something.
+fn stand_in(picture: &'static str, letter: &'static str, size: f32, color: Color) -> impl Bundle {
+    (
+        StandIn(picture),
+        Pickable::IGNORE,
+        Node {
+            display: Display::None,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..covering()
+        },
+        children![Caption::new(letter, size, color)],
     )
 }
 
@@ -428,6 +433,7 @@ pub fn tick_box(mark: impl Component, size: f32, tick: f32, on: bool) -> impl Bu
                 color: Color::BLACK,
                 ..default()
             },
+            children![stand_in("tick", "X", tick, Color::BLACK)],
         )],
     )
 }

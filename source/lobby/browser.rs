@@ -338,7 +338,8 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, lobby: &LobbyInfo) {
                 justify_content: JustifyContent::FlexEnd,
                 ..placed(97.0, 0.0, 72.5, 50.0)
             },
-            children![count.side(Side::Right).fitting(72.5, 18.0)],
+            // The original breaks a line like "(100/250)", which needs more room, into two.
+            children![count.side(Side::Right).fitting(72.5, 16.0)],
         ));
         let microphone = if lobby.voice_chat {
             "microphone"
@@ -353,7 +354,7 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, lobby: &LobbyInfo) {
         };
         row.spawn((
             placed(205.0, 0.0, 113.8, 50.0),
-            children![Caption::new(state, 26.0, color).fitting(100.0, 14.0)],
+            children![Caption::new(state, 26.0, color).within(113.8, 50.0, 18.0)],
         ));
         spawn_tag(row, lobby);
         let version = lobby.shown_version();

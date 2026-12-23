@@ -124,7 +124,7 @@ CBRW/
 ### Playing with others
 Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Find Game**, or open a lobby or a practice under **Start Game**, and from then on shows your friends that you play Crab Game.
 
-The program reads what online play needs from your copy of the game, in the background. Pictures and sounds follow the first start, with the question about your microphone; until they are there, windows have letters in their place. Players and all maps follow when you open **Find Game** or **Start Game** for the first time. That takes a few minutes, and until then a round on a map that is still missing starts late.
+The program reads what online play needs from your copy of the game, in the background. Pictures and sounds follow the first start, with the question about your microphone; until they are there, letters stand in for crosses, arrows and ticks, and the other pictures are missing. Players and all maps follow when you open **Find Game** or **Start Game** for the first time. That takes a few minutes, and until then a round on a map that is still missing starts late.
 
 - **Join**: choose a lobby in the list, or enter its number. **Host**: choose a name, the number of players, who can see the lobby, and the maps and modes to draw from. The pause menu copies the lobby's number and invites friends.
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
