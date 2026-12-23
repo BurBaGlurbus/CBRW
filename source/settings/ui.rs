@@ -175,6 +175,10 @@ pub struct SettingsUiState {
     pub just_opened: bool,
 }
 
+/// The player has reset the save file, which holds more than the settings in the original.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct SaveReset;
+
 #[derive(Component)]
 pub struct SettingsUiRoot;
 
@@ -218,18 +222,20 @@ enum SettingsClick {
 }
 
 pub fn install(app: &mut App) {
-    app.init_resource::<SettingsUiState>().add_systems(
-        Update,
-        (
-            handle_keybind_capture,
-            handle_settings_clicks,
-            handle_slider_drag,
-            handle_settings_scroll,
-            rebuild_settings_ui,
-        )
-            .chain()
-            .run_if(|state: Res<SettingsUiState>| state.open || state.dirty),
-    );
+    app.init_resource::<SettingsUiState>()
+        .add_message::<SaveReset>()
+        .add_systems(
+            Update,
+            (
+                handle_keybind_capture,
+                handle_settings_clicks,
+                handle_slider_drag,
+                handle_settings_scroll,
+                rebuild_settings_ui,
+            )
+                .chain()
+                .run_if(|state: Res<SettingsUiState>| state.open || state.dirty),
+        );
 }
 
 pub fn open_settings(state: &mut SettingsUiState, tab: SettingsTab) {
@@ -281,7 +287,7 @@ fn handle_keybind_capture(
 
 fn handle_settings_clicks(
     mut commands: Commands,
-    mut clicks: MessageReader<PointerClick>,
+    (mut clicks, mut resets): (MessageReader<PointerClick>, MessageWriter<SaveReset>),
     mut state: ResMut<SettingsUiState>,
     mut settings: ResMut<GameSettings>,
     sfx: Option<Res<MenuAudioHandles>>,
@@ -334,6 +340,7 @@ fn handle_settings_clicks(
             SettingsClick::ToggleStreamer => settings.streamer_mode = !settings.streamer_mode,
             SettingsClick::ResetSave => {
                 settings.reset_to_defaults();
+                resets.write(SaveReset);
                 save = false;
             }
             SettingsClick::ToggleHoldCrouch => settings.hold_crouch = !settings.hold_crouch,
@@ -1741,4 +1748,56 @@ fn spawn_reset_row(
             });
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{
+        camera::NormalizedRenderTarget,
+        ecs::system::RunSystemOnce,
+        picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerId},
+        },
+    };
+    use std::time::Duration;
+
+    /// The settings are not all that the original keeps in its save.
+    #[test]
+    fn whoever_resets_the_save_file_tells_the_others() {
+        let mut world = World::new();
+        // The settings of this computer stay as they are.
+        world.insert_resource(GameSettings {
+            fov: 100,
+            is_automatic: true,
+            ..default()
+        });
+        world.insert_resource(SettingsUiState {
+            open: true,
+            ..default()
+        });
+        world.init_resource::<Messages<PointerClick>>();
+        world.init_resource::<Messages<SaveReset>>();
+        let button = world.spawn(SettingsClick::ResetSave).id();
+        let place = Location {
+            target: NormalizedRenderTarget::None {
+                width: 1920,
+                height: 1080,
+            },
+            position: Vec2::ZERO,
+        };
+        world.write_message(PointerClick {
+            entity: button,
+            pointer: Pointer::new(PointerId::Mouse, place),
+            button: PointerButton::Primary,
+            hit: HitData::new(Entity::PLACEHOLDER, 0.0, None, None),
+            duration: Duration::ZERO,
+            count: 1,
+        });
+        world.run_system_once(handle_settings_clicks).unwrap();
+        assert_eq!(world.resource::<GameSettings>().fov, 85);
+        assert_eq!(world.resource::<Messages<SaveReset>>().len(), 1);
+    }
 }

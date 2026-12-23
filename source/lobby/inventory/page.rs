@@ -446,11 +446,13 @@ fn show_tabs(
     }
 }
 
+type OnlyOrderName = (With<OrderName>, Without<Count>, Without<Circles>);
+
 fn show_frame(
     (art, belongings, shelf): (Res<Art>, Res<Belongings>, Res<Shelf>),
     mut signs: Query<&mut Caption, With<Circles>>,
     mut counts: Query<&mut Caption, (With<Count>, Without<Circles>)>,
-    mut orders: Query<&mut Caption, (With<OrderName>, Without<Count>, Without<Circles>)>,
+    mut orders: Query<&mut Caption, OnlyOrderName>,
     mut awaited: Query<&mut Visibility, With<Awaited>>,
 ) {
     for mut caption in &mut signs {
@@ -731,8 +733,7 @@ fn act(
     (art, belongings, mut shelf): (Res<Art>, Res<Belongings>, ResMut<Shelf>),
     mut notices: ResMut<Notices>,
     pages: Query<(Entity, &Page)>,
-    blockers: Query<Entity, With<Blocker>>,
-    mut lists: Query<&mut Orders>,
+    (blockers, mut lists): (Query<Entity, With<Blocker>>, Query<&mut Orders>),
 ) {
     let mut actions = presses.read();
     let Some((window, &page)) = pages.iter().next() else {

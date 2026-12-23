@@ -190,6 +190,17 @@ impl Wardrobe {
         fs::write(path, serde_json::to_string_pretty(&places)?)
     }
 
+    /// Deletes the own file, so that what has been chosen here does not count any more.
+    pub fn forget(&mut self, path: &Path) -> io::Result<()> {
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        self.is_own = false;
+        Ok(())
+    }
+
     /// Takes over what has been read. The choice of the original only counts as long as this
     /// player has not chosen anything here. What Steam has already said stays known: how the same
     /// copies look, and which ones are gone.
@@ -483,6 +494,16 @@ mod tests {
         assert_eq!(Wardrobe::read_file(&path).unwrap(), Some(wardrobe));
         let copy = fs::read(folder.join("wardrobe.unreadable.json")).unwrap();
         assert_eq!(copy, b"nonsense");
+
+        // Without a file the original's choice counts again.
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.wear(Place::Hat, &stack(5, 200, ""));
+        wardrobe.forget(&path).unwrap();
+        wardrobe.write_file(&path).unwrap();
+        assert!(!path.exists());
+        wardrobe.follow(Wardrobe::read_save("<hat>8</hat>"));
+        assert_eq!(wardrobe.choice(), Choice([0, 8, 0, 0, 0, 0]));
+        wardrobe.forget(&path).unwrap();
         fs::remove_dir_all(folder).unwrap();
     }
 }

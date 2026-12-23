@@ -158,8 +158,8 @@ impl Shelf {
 
     /// What is on this page.
     pub fn tiles(&self) -> &[Stack] {
-        let pages = self.things.chunks(TILES);
-        pages.skip(self.page).next().unwrap_or_default()
+        let mut pages = self.things.chunks(TILES);
+        pages.nth(self.page).unwrap_or_default()
     }
 }
 
