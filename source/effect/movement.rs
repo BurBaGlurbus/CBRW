@@ -2,7 +2,10 @@ use super::{
     curve::{Key, value_at},
     particles::Rehearsal,
 };
-use crate::sound::{PcmClip, decode_pcm_chunk};
+use crate::sound::{
+    PcmClip, decode_pcm_chunk,
+    placed::{Reach, Spot, Tone, Track, Voice},
+};
 use avian3d::prelude::Position;
 use bevy::{
     asset::RenderAssetUsages,
@@ -204,6 +207,30 @@ fn burst(commands: &mut Commands, bank: &Bank, at: Vec3) {
     }
 }
 
+/// How loud the source of a step, a swing or a throw is over the distance.
+pub const STEP_CURVE: [Key; 5] = [
+    (0.1, 1.0, -10.004),
+    (0.2, 0.5, -2.501),
+    (0.4, 0.25, -0.625),
+    (0.8, 0.125, -0.156),
+    (1.0, 0.0, -0.1),
+];
+
+/// The source of the prefab `PlayerStep`, which every step leaves behind where the foot was.
+pub const STEP: Tone = Tone {
+    volume: 0.5,
+    pitch: 1.0,
+    reach: Reach::Curve {
+        far: 50.0,
+        keys: &STEP_CURVE,
+    },
+    blend: 1.0,
+    doppler: 1.0,
+};
+/// The lowest and the highest pitch of a step.
+pub const STEP_PITCHES: [f32; 2] = [0.8, 1.1];
+
+/// The sources of the player itself have no place.
 fn once(commands: &mut Commands, clip: &Handle<PcmClip>, volume: f32, speed: f32) {
     commands.spawn((
         AudioPlayer(clip.clone()),
@@ -224,6 +251,7 @@ fn play(
     players: Query<(Entity, &Position, &FpsController)>,
     grass: Query<(), With<Grass>>,
     (mut loops, master): (Query<Loop>, Option<Res<GlobalVolume>>),
+    (clips, mut tracks): (Res<Assets<PcmClip>>, ResMut<Assets<Track>>),
 ) {
     let master = master.map_or(Volume::Linear(1.0), |master| master.volume);
     for step in steps.read() {
@@ -233,12 +261,17 @@ fn play(
             .ok()
             .and_then(|(_, _, c)| c.ground_entity)
             .is_some_and(|ground| grass.contains(ground));
-        once(
-            &mut commands,
-            &bank.clips[fastrand::usize(if on_grass { 4..6 } else { 0..4 })],
-            0.5,
-            range(0.8, 1.1),
-        );
+        let clip = &bank.clips[fastrand::usize(if on_grass { 4..6 } else { 0..4 })];
+        if let Some(clip) = clips.get(clip) {
+            let [low, high] = STEP_PITCHES;
+            let tone = Tone {
+                pitch: range(low, high),
+                ..STEP
+            };
+            let (voice, track) = Voice::new(clip, false, tone, Spot::At(step.position));
+            let track = AudioPlayer(tracks.add(track));
+            commands.spawn((voice, track, PlaybackSettings::DESPAWN));
+        }
     }
     for jump in jumps.read() {
         if let Ok((_, pos, _)) = players.get(jump.entity) {
@@ -335,6 +368,7 @@ mod tests {
         }
         let mut app = App::new();
         app.init_resource::<Assets<PcmClip>>()
+            .init_resource::<Assets<Track>>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .insert_resource(src)
@@ -370,10 +404,12 @@ mod tests {
             .iter(w)
             .map(|s| s.0.clone())
             .collect::<Vec<_>>();
-        assert_eq!(sounds.len(), 4);
+        assert_eq!(sounds.len(), 3);
         let clips = &w.resource::<Bank>().clips;
-        assert!(sounds.iter().any(|s| clips[4..6].contains(s)));
         assert!(clips[6..].iter().all(|s| sounds.contains(s)));
+        // The step is heard from where the foot was.
+        let step = w.query::<&Voice>().single(w).unwrap();
+        assert_eq!(step.spot, Spot::At(Vec3::ZERO));
         app.update();
         let w = app.world_mut();
         assert_eq!(w.query::<&Sliding>().iter(w).count(), 1);

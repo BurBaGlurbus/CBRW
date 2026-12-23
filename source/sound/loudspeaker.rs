@@ -23,6 +23,7 @@ use rodio::{
     mixer::{Mixer, MixerSource, mixer},
 };
 use std::{
+    f32::consts::FRAC_1_SQRT_2,
     fs::File,
     io::{self, BufWriter, Write},
     num::{NonZeroU16, NonZeroU32},
@@ -336,6 +337,12 @@ fn usual_rate() -> NonZeroU32 {
     rate_for(format.map(|format| format.sample_rate()))
 }
 
+/// The original divides a sound with one channel between both sides, so that they are together
+/// as strong as the clip (`UnityPlayer.dll` `0x111DB20`). `rodio` gives all of it to both.
+fn share_of(channels: NonZeroU16) -> f32 {
+    if channels == MONO { FRAC_1_SQRT_2 } else { 1.0 }
+}
+
 /// Bevy's `play_queued_audio_system`, for all that the sounds of this program ask for.
 fn begin<T: Asset + Decodable>(
     mut commands: Commands,
@@ -357,7 +364,9 @@ fn begin<T: Asset + Decodable>(
         // played at half the speed, as with `Player::connect_new`. A speed that is given to the
         // player comes too late for them as well.
         let (player, sound) = Player::new();
-        let clip = clip.decoder().speed(settings.speed);
+        let clip = clip.decoder();
+        let share = share_of(clip.channels());
+        let clip = clip.speed(settings.speed).amplify(share);
         if matches!(settings.mode, PlaybackMode::Loop) {
             player.append(clip.repeat_infinite());
         } else {
