@@ -23,6 +23,7 @@ pub mod record;
 mod service;
 mod signs;
 mod voice;
+mod waiting;
 mod welcome;
 mod winner;
 
@@ -156,6 +157,7 @@ pub fn install(app: &mut App) {
     figures::install(app);
     effects::install(app);
     voice::install(app);
+    waiting::install(app);
     welcome::install(app);
     winner::install(app);
     if preview::is_wanted() {

@@ -10,9 +10,10 @@ from PIL import Image
 
 from import_fx import append_clip
 from unity_assets import BankLoader, Fields
+from unity_films import as_shown, read_film
 from unity_fonts import draw_font, read_font
 
-FORMAT = 6
+FORMAT = 7
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -54,6 +55,11 @@ FONTS = [
     (GAME, 842, "Atkinson Hyperlegible", GAME, 69, "atkinson"),
     (COMMON, 1082, "Share Tech Mono", COMMON, 126, "mono"),
 ]
+
+# The film "Buffering", which turns while something is on its way, and how many of its pictures
+# stand side by side on our sheet.
+WAITING = (COMMON, 620)
+WAITING_COLUMNS = 8
 
 # `LiberationSans`, from which TextMesh Pro takes the letters that its own fonts lack.
 OTHER_LETTERS = (COMMON, 606)
@@ -279,6 +285,24 @@ def save_pixels(dest, name, picture):
     sizes[name] = list(picture.size)
 
 
+def read_waiting(files, dest):
+    """All pictures of the film on one sheet. Without them the windows show a ring of their own."""
+    clip = files.object(*WAITING).read_typetree()
+    try:
+        pictures = [as_shown(picture) for picture in read_film(files.source, clip)]
+    except OSError as error:
+        print("Nothing here can decode films:", error)
+        return
+    width, height = clip["Width"], clip["Height"]
+    rows = -(-len(pictures) // WAITING_COLUMNS)
+    sheet = np.zeros((rows * height, WAITING_COLUMNS * width, 4), dtype=np.uint8)
+    for number, picture in enumerate(pictures):
+        row, column = divmod(number, WAITING_COLUMNS)
+        sheet[row * height :, column * width :][:height, :width] = picture
+    save_pixels(dest, "waiting", Image.fromarray(sheet))
+    print("Film waiting", len(pictures), "pictures")
+
+
 def read_chat_words(files):
     """The words that the original replaces in the lines of its player."""
     lines = files.object(*CHAT_WORDS).read_typetree()["m_Script"].split("\n")
@@ -290,6 +314,8 @@ def main(source: Path, dest: Path):
     files = Files(source)
     for bank, path_id, name, ours in PICTURES:
         save_pixels(dest, ours, files.picture(bank, path_id, name))
+
+    read_waiting(files, dest)
 
     fonts = {}
     for bank, path_id, family, atlas_bank, atlas, ours in FONTS:

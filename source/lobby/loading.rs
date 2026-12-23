@@ -5,10 +5,8 @@
 use super::{
     art::{Art, map_picture},
     journey::{Journey, Travel},
-    kit::{
-        BLUE, Presses, RED, black, button, centered, column, covering, rgb, sized, spawn_shade,
-        spinner,
-    },
+    kit::{BLUE, Presses, RED, black, button, centered, column, covering, rgb, sized, spawn_shade},
+    waiting::waiting_mark,
 };
 use crate::{
     AppMode,
@@ -28,7 +26,12 @@ const LAYER: i32 = 20;
 const TEXT_WIDTH: f32 = 370.0;
 
 const LINE: Color = rgb(0x3BC0FF);
-const SPINNER: Color = rgb(0x79F6FF);
+const WAITING: Color = rgb(0x79F6FF);
+
+/// `ZoomThumbnail.Update` `0x1090880`: the picture of the map comes closer to this size, by this
+/// share of the rest in each second.
+const LARGEST: f32 = 1.2;
+const ZOOM: f32 = 0.12;
 
 /// The loading screen, for this map and this mode.
 #[derive(Component)]
@@ -36,6 +39,10 @@ struct LoadingScreen {
     map: i32,
     mode: i32,
 }
+
+/// The picture of the map behind everything.
+#[derive(Component)]
+struct Backdrop;
 
 #[derive(Component)]
 struct ProgressText;
@@ -146,19 +153,20 @@ fn show_loading(
         covering(),
         BackgroundColor(rgb(0x14141C)),
     ));
-    if let Some(picture) = map_picture(trip.map) {
-        root.insert(ImageNode {
-            image: images.add(picture),
-            image_mode: NodeImageMode::Stretch,
-            ..default()
-        });
-    }
     root.with_children(|root| {
+        if let Some(picture) = map_picture(trip.map) {
+            let picture = ImageNode {
+                image: images.add(picture),
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            };
+            root.spawn((Backdrop, picture, covering()));
+        }
         spawn_shades(root);
         spawn_description(root, &art, [trip.map, trip.mode], |place| {
             place.spawn((
                 centered(TEXT_WIDTH, 200.0),
-                children![spinner(80.0, SPINNER)],
+                children![waiting_mark(100.0, WAITING)],
             ));
             let text = Caption::new(trip.text(), 36.0, Color::WHITE);
             let text = text.side(Side::Middle).shadowed().fitting(TEXT_WIDTH, 20.0);
@@ -216,6 +224,13 @@ fn show_progress(
         if bar.width != width {
             bar.width = width;
         }
+    }
+}
+
+fn zoom(time: Res<Time>, mut backdrops: Query<&mut UiTransform, With<Backdrop>>) {
+    for mut backdrop in &mut backdrops {
+        let share = (ZOOM * time.delta_secs()).min(1.0);
+        backdrop.scale = backdrop.scale.lerp(Vec2::splat(LARGEST), share);
     }
 }
 
@@ -282,7 +297,7 @@ pub fn install(app: &mut App) {
         .add_systems(
             Update,
             (
-                (show_loading, show_progress)
+                (show_loading, show_progress, zoom)
                     .chain()
                     .run_if(in_state(AppMode::Loading)),
                 show_introduction,
