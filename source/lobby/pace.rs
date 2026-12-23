@@ -3,7 +3,7 @@
 //! frames back, so that they show how much time so many players cost.
 
 use super::demo;
-use crate::AppMode;
+use crate::{AppMode, ui::shaders::Missing};
 use bevy::{
     app::MainScheduleOrder,
     diagnostic::DiagnosticsStore,
@@ -41,6 +41,38 @@ struct Pace {
     screen: AppMode,
     start: Frames,
     later: Frames,
+    gap: Gap,
+}
+
+/// Pictures in a row that lacked something, because its shaders were not ready.
+#[derive(Default)]
+struct Gap {
+    /// Seconds from the change of the screen to the first of them.
+    start: f32,
+    seconds: f32,
+    shaders: usize,
+}
+
+impl Pace {
+    /// Those of the first seconds are behind the black curtain.
+    fn note_gap(&mut self, seconds: f32, missing: usize) {
+        if missing > 0 {
+            if self.gap.shaders == 0 {
+                self.gap.start = self.start.seconds + self.later.seconds;
+            }
+            self.gap.seconds += seconds;
+            self.gap.shaders = self.gap.shaders.max(missing);
+        } else if self.gap.shaders > 0 {
+            let gap = std::mem::take(&mut self.gap);
+            info!(
+                "{:?} lacked {} shaders for {:.0} ms, from {:.1} s on",
+                self.screen,
+                gap.shaders,
+                1000.0 * gap.seconds,
+                gap.start,
+            );
+        }
+    }
 }
 
 impl Frames {
@@ -168,7 +200,7 @@ fn note_pace(
     time: Res<Time<Real>>,
     screen: Res<State<AppMode>>,
     mut ends: MessageReader<AppExit>,
-    (game, drawing): (Res<Meter>, Res<RenderMeter>),
+    (game, drawing, missing): (Res<Meter>, Res<RenderMeter>, Res<Missing>),
     measurements: Res<DiagnosticsStore>,
     mut pace: Local<Pace>,
 ) {
@@ -202,6 +234,7 @@ fn note_pace(
             ..default()
         };
     }
+    pace.note_gap(time.delta_secs(), missing.count());
     let Pace { start, later, .. } = &mut *pace;
     if start.seconds < START {
         start.count(time.delta_secs());
