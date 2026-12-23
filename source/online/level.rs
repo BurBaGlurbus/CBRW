@@ -606,16 +606,22 @@ pub(super) fn show_piece(
     }
 }
 
-/// Shows what belongs to the mode that is played. Alone in a map it looks like a waiting
-/// room (`OnlyShowForGamemode.Awake` `0x13A7A20`, `Dorm.Start` `0x11BEED0`).
+/// The mode that a map looks like while nobody plays there. Without this resource it is a waiting
+/// room.
+#[derive(Resource)]
+pub struct ModeAlone(pub ModeKind);
+
+/// Shows what belongs to the mode that is played (`OnlyShowForGamemode.Awake` `0x13A7A20`,
+/// `Dorm.Start` `0x11BEED0`).
 pub(super) fn show_mode_parts(
     mut commands: Commands,
     online: Option<Res<Online>>,
+    alone: Option<Res<ModeAlone>>,
     mut parts: ResMut<Parts>,
 ) {
     let mode = match online.as_deref() {
         Some(online) => online.round().map(|round| round.mode.kind),
-        None => Some(ModeKind::Waiting),
+        None => Some(alone.map_or(ModeKind::Waiting, |mode| mode.0)),
     };
     if mode.is_none() || parts.mode == mode {
         return;
@@ -637,6 +643,28 @@ pub(super) fn show_mode_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_map_alone_looks_like_a_waiting_room_or_the_wanted_mode() {
+        let scene = r#"{"colliders": [], "parts": [
+            {"kind": "only_in", "mode": 2, "position": [0, 0, 0], "rotation": [0, 0, 0, 1]},
+            {"kind": "not_in", "mode": 2, "position": [0, 0, 0], "rotation": [0, 0, 0, 1]}
+        ]}"#;
+        let level = Level::read(scene).expect("a readable map").build(&[]);
+        let mut world = World::new();
+        level.spawn(&mut world.commands());
+        world.flush();
+        let mut is_away = || {
+            let _ = world.run_system_cached(show_mode_parts);
+            let parts = world.resource::<Parts>();
+            let pieces = [0, 1].map(|part| parts.entity(part).expect("a piece"));
+            let away = pieces.map(|piece| world.entity(piece).contains::<Away>());
+            world.insert_resource(ModeAlone(ModeKind::KingOfTheHill));
+            away
+        };
+        assert_eq!(is_away(), [true, false]);
+        assert_eq!(is_away(), [false, true]);
+    }
 
     #[test]
     fn somebody_without_a_world_finds_the_ground() {

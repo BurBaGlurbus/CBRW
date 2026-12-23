@@ -9,7 +9,7 @@ use super::{
 use crate::{
     AppMode,
     effect::picture::{self, Lens},
-    lobby::{is_online, kit::NeedsKeys},
+    lobby::{demo, is_online, kit::NeedsKeys},
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
@@ -28,7 +28,8 @@ use bevy::{
 };
 use fps_controller::{
     controller::{FpsCamera, FpsController, FpsLook, FpsSettings, FpsTuning, player_bundle},
-    online::level::OfMap,
+    net::tables::MODES,
+    online::level::{ModeAlone, OfMap},
     settings::{GameSettings, ManagedGraphicsCamera},
 };
 use std::{fs, io, path::Path};
@@ -168,6 +169,10 @@ pub fn install(app: &mut App) -> io::Result<()> {
     } else if has("--map-preview") {
         app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
         viewpoint::install(app);
+        let mode = demo::option("--demo-mode").and_then(|number| MODES.get(number));
+        if let Some(mode) = mode {
+            app.insert_resource(ModeAlone(mode.kind));
+        }
     }
     Ok(())
 }

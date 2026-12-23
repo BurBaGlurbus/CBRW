@@ -5,7 +5,7 @@
 mod art;
 mod browser;
 mod chat;
-mod demo;
+pub mod demo;
 mod drops;
 mod effects;
 mod field;
