@@ -5,20 +5,26 @@ use super::{
     art::Art,
     bloom::{self, Bloom},
     numbers::Numbers,
-    painter::{Bench, Input, Painter, Plan, Shot, Step},
+    occlusion::{Occlusion, prepare_darken},
+    painter::{Bench, Depth, Input, Painter, Plan, Shot, Step},
     treatment::Treatment,
 };
 use bevy::{
     ecs::query::QueryData,
     prelude::*,
     render::{
-        camera::ExtractedCamera, extract_component::DynamicUniformIndex,
-        render_resource::TextureView, renderer::ViewQuery, view::ViewTarget,
+        camera::ExtractedCamera,
+        extract_component::DynamicUniformIndex,
+        render_resource::TextureView,
+        renderer::ViewQuery,
+        view::{ViewDepthStencilTexture, ViewTarget},
     },
 };
 
 #[derive(Resource)]
 pub struct Steps {
+    occlusion: Occlusion,
+    darken: Step,
     write: Step,
     fast: Quality,
     fancy: Quality,
@@ -60,6 +66,8 @@ impl Quality {
 
 pub fn prepare(mut commands: Commands, bench: Bench) {
     commands.insert_resource(Steps {
+        occlusion: Occlusion::new(&bench),
+        darken: prepare_darken(&bench, 1),
         write: bench.prepare(plan("light_to_written_colours", "write")),
         fast: Quality::new(&bench, true),
         fancy: Quality::new(&bench, false),
@@ -98,19 +106,44 @@ pub fn fill_with_written_colours(
 #[derive(QueryData)]
 pub struct Eye {
     target: &'static ViewTarget,
+    depth: &'static ViewDepthStencilTexture,
+    msaa: &'static Msaa,
     treatment: &'static Treatment,
     numbers: &'static DynamicUniformIndex<Numbers>,
 }
 
 impl<'a> EyeItem<'a, '_> {
-    fn shot(&self) -> Shot<'a> {
+    fn shot(&self) -> Option<Shot<'a>> {
         let size = self.target.main_texture().size();
-        Shot {
+        let depth = self.depth.attachment.depth_stencil_views();
+        Some(Shot {
             target: self.target,
+            depth: Depth {
+                view: depth.depth_only_view()?,
+                is_multisampled: self.msaa.samples() > 1,
+            },
             camera: self.numbers.index(),
             size: UVec2::new(size.width, size.height),
-        }
+        })
     }
+}
+
+/// Between the opaque things and the translucent ones.
+pub fn darken_corners(view: ViewQuery<Eye>, steps: Res<Steps>, mut painter: Painter) {
+    let eye = view.into_inner();
+    let Some(shot) = eye.shot() else {
+        return;
+    };
+    let is_ready = steps.occlusion.is_ready(&painter) && painter.is_ready(&steps.darken);
+    if !eye.treatment.has_occlusion || !is_ready {
+        return;
+    }
+    painter.time("occlusion", |painter| {
+        let found = steps.occlusion.find(painter, &shot);
+        let inputs = [&found.openness, &found.distances];
+        let picture = shot.target.get_color_attachment();
+        painter.draw_over(&steps.darken, shot.camera, &inputs, picture);
+    });
 }
 
 /// The original's pictures, as soon as they are there.
@@ -131,7 +164,9 @@ impl Pictures {
 /// Everything that comes after the last thing has been drawn into the picture.
 pub fn develop(view: ViewQuery<Eye>, steps: Res<Steps>, art: Res<Art>, mut painter: Painter) {
     let eye = view.into_inner();
-    let shot = eye.shot();
+    let Some(shot) = eye.shot() else {
+        return;
+    };
     let picture = shot.target.main_texture_view();
     let art = Pictures::of(&art, &painter);
     let (Some(art), true) = (art, steps.are_ready(&painter)) else {

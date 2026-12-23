@@ -5,7 +5,7 @@ use super::{
     studio::Studio,
     treatment::Treatment,
 };
-use bevy::prelude::*;
+use bevy::{core_pipeline::prepass::DepthPrepass, pbr::ScreenSpaceTransmission, prelude::*};
 
 fn light(written: f32) -> f32 {
     Color::srgb(written, 0.0, 0.0).to_linear().red
@@ -133,6 +133,13 @@ fn studio(treatment: Treatment) -> Studio {
     studio
 }
 
+fn plain() -> Treatment {
+    Treatment {
+        has_occlusion: false,
+        ..written()
+    }
+}
+
 /// How bright each pixel is written, from 0 to 1.
 fn greys(picture: &[[f32; 4]]) -> Vec<f32> {
     picture
@@ -141,10 +148,126 @@ fn greys(picture: &[[f32; 4]]) -> Vec<f32> {
         .collect()
 }
 
+const EYE: Vec3 = Vec3::new(0.0, 1.6, 0.0);
+
+fn eye() -> Transform {
+    Transform::from_translation(EYE).looking_at(Vec3::new(-1.5, 0.3, -4.0), Vec3::Y)
+}
+
+/// How far away the inner corner of a room is: the floor, and two walls which are 3 high.
+fn distance_to_the_room(pixel: UVec2) -> f32 {
+    let place = (pixel.as_vec2() + 0.5) / SIZE.as_vec2() * 2.0 - 1.0;
+    let view = half_view() * place * Vec2::new(1.0, -1.0);
+    let direction = eye().rotation * view.extend(-1.0);
+    let floor = -EYE.y / direction.y;
+    let walls = [-3.0 / direction.x, -5.0 / direction.z];
+    let wall = walls.into_iter().filter(|&wall| wall > 0.0);
+    let wall = wall.fold(f32::INFINITY, f32::min);
+    if floor > 0.0 && floor < wall {
+        floor
+    } else if EYE.y + wall * direction.y < 3.0 {
+        wall
+    } else {
+        f32::INFINITY
+    }
+}
+
+fn build_the_room(studio: &mut Studio, grey: f32) {
+    let turned = |x: f32, z: f32| Quat::from_euler(EulerRot::ZYX, z, 0.0, x);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let place = |x, y, z, turn| Transform::from_xyz(x, y, z).with_rotation(turn);
+    let wall = Plane3d::default().mesh().size(40.0, 40.0);
+    studio.place(wall, place(0.0, 0.0, 0.0, Quat::IDENTITY), grey);
+    studio.place(wall, place(-3.0, -17.0, 0.0, turned(0.0, -quarter)), grey);
+    studio.place(wall, place(0.0, -17.0, -5.0, turned(quarter, 0.0)), grey);
+    studio.aim(eye(), projection());
+}
+
+/// Of the pixels that lie beside pixels at quite another distance.
+fn is_at_an_edge(distances: &Canvas<f32>, place: usize) -> bool {
+    let place = place as i32;
+    let width = SIZE.x as i32;
+    let own = IVec2::new(place % width, place / width);
+    let steps = [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y];
+    let mut around = steps.map(|step| distances.at(own + step)).into_iter();
+    around.any(|other| (other > 1.0) != (distances.at(own) > 1.0))
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn corners_are_as_dark_as_on_the_processor() {
+    const GREY: f32 = 0.4;
+    let distances = Canvas::new(SIZE, |pixel| {
+        let distance = distance_to_the_room(pixel);
+        if distance.is_finite() {
+            distance / Treatment::default().far
+        } else {
+            1e5
+        }
+    });
+    let openness = reference::openness(&distances, half_view().x);
+    let darkest = openness.pixels.iter().copied().fold(1.0, f32::min);
+    assert!(darkest < 0.75, "nothing is darker than {darkest}");
+    let mut studio = Studio::new(SIZE.to_array(), written());
+    build_the_room(&mut studio, GREY);
+    // The first of several samples does not lie in the middle of the pixel.
+    for (msaa, has_prepass, tolerance, most) in [
+        (Msaa::Off, false, 0.5, 50),
+        (Msaa::Sample2, false, 1.5, 400),
+        (Msaa::Sample4, false, 1.5, 400),
+        (Msaa::Sample8, false, 1.5, 400),
+        (Msaa::Sample4, true, 1.5, 400),
+        (Msaa::Off, true, 0.5, 50),
+    ] {
+        studio.equip(msaa);
+        if has_prepass {
+            studio.equip((DepthPrepass, ScreenSpaceTransmission::default()));
+        }
+        let seen = greys(&studio.look());
+        let mut wrong = 0;
+        for (place, grey) in seen.iter().enumerate() {
+            if msaa != Msaa::Off && is_at_an_edge(&distances, place) {
+                continue;
+            }
+            let is_sky = distances.pixels[place] > 1.0;
+            let expected = if is_sky {
+                0.0
+            } else {
+                GREY * openness.pixels[place]
+            };
+            wrong += usize::from((255.0 * (grey - expected)).abs() > tolerance);
+        }
+        println!(
+            "{msaa:?}, {has_prepass}: {wrong} of {} are wrong",
+            seen.len()
+        );
+        assert!(wrong < most, "{msaa:?}, {has_prepass}: {wrong} are wrong");
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn water_is_not_darkened() {
+    const WATER: f32 = 0.3;
+    let mut studio = Studio::new(SIZE.to_array(), written());
+    build_the_room(&mut studio, 0.4);
+    // It meets both walls, where the corners would take light away from it.
+    let level = Transform::from_xyz(17.0, 0.5, 15.0);
+    studio.place_water(Plane3d::default().mesh().size(40.0, 40.0), level, WATER);
+    for msaa in [Msaa::Off, Msaa::Sample4] {
+        studio.equip((msaa, DepthPrepass, ScreenSpaceTransmission::default()));
+        let seen = greys(&studio.look());
+        let below = &seen[seen.len() - SIZE.x as usize * 40..];
+        for grey in below {
+            assert!((grey - WATER).abs() < 0.002, "{msaa:?}: {grey}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs a graphics card"]
 fn the_background_looks_as_it_is_written() {
-    let mut studio = studio(written());
+    let mut studio = studio(plain());
     studio.equip(Camera {
         // Below the middle nothing shines.
         clear_color: ClearColorConfig::Custom(Color::srgb(0.1, 0.4, 0.3)),
@@ -153,7 +276,7 @@ fn the_background_looks_as_it_is_written() {
     for holds_light in [false, true] {
         studio.treat(Treatment {
             holds_light,
-            ..written()
+            ..plain()
         });
         for grey in greys(&studio.look()) {
             assert!((grey - 0.4).abs() < 0.002, "{holds_light}: {grey}");
@@ -164,7 +287,7 @@ fn the_background_looks_as_it_is_written() {
 #[test]
 #[ignore = "needs a graphics card"]
 fn glass_is_mixed_with_written_colours() {
-    let mut studio = studio(written());
+    let mut studio = studio(plain());
     let wall = Rectangle::new(100.0, 100.0);
     let at = |distance: f32| Transform::from_xyz(0.0, 0.0, -distance);
     studio.place(wall, at(10.0), 0.2);
@@ -173,5 +296,21 @@ fn glass_is_mixed_with_written_colours() {
     // 0.2 and 0.8 give 0.5, and three parts of that and one of 0.1 give 0.4.
     for grey in greys(&studio.look()) {
         assert!((grey - 0.4).abs() < 0.002, "{grey}");
+    }
+}
+
+/// Prints it. The times only mean something while nobody else uses the graphics card, and once it
+/// runs at its full speed (`nvidia-smi`).
+#[test]
+#[ignore = "needs a graphics card, and time"]
+fn how_long_every_step_takes() {
+    for (name, treatment, msaa) in [("the game", written(), Msaa::Sample2)] {
+        let mut studio = Studio::new([2560, 1440], treatment);
+        build_the_room(&mut studio, 0.4);
+        studio.equip(msaa);
+        println!("{name}:");
+        for (part, milliseconds) in studio.time(1500) {
+            println!("  {part}: {milliseconds:.3} ms");
+        }
     }
 }

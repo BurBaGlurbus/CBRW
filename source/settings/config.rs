@@ -14,7 +14,6 @@ use bevy::{
         CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
         PointLightShadowMap, ShadowFilteringMethod,
     },
-    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     post_process::motion_blur::MotionBlur,
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
@@ -652,8 +651,8 @@ impl GameSettings {
 #[derive(Component)]
 pub struct NoDynamicShadow;
 
-/// Marker on any 3D camera whose field of view, `MotionBlur`, `SSAO`, `Fxaa` and shadow filter
-/// should track `GameSettings` live. What else they do with its finished picture is in
+/// Marker on any 3D camera whose field of view, `MotionBlur`, `Fxaa` and shadow filter should
+/// track `GameSettings` live. What else they do with its finished picture is in
 /// `source/effect/picture`.
 ///
 /// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
@@ -664,16 +663,11 @@ pub struct NoDynamicShadow;
 pub struct ManagedGraphicsCamera {
     /// Whether `GameSettings.fov` overrides this camera's perspective projection FOV.
     pub apply_fov: bool,
-    /// Whether this scene uses Ambient Occlusion (`LobbyPP` `sa0#902` omits AO; `GamePP` enables it).
-    pub allow_ao: bool,
 }
 
 impl Default for ManagedGraphicsCamera {
     fn default() -> Self {
-        Self {
-            apply_fov: true,
-            allow_ao: true,
-        }
+        Self { apply_fov: true }
     }
 }
 
@@ -867,18 +861,6 @@ fn apply_graphics_settings(
             });
         } else {
             e.remove::<MotionBlur>();
-        }
-
-        // Ambient Occlusion: PPController.SetAO (0x12D0FB0)
-        // Only enable on cameras whose Unity PostProcessProfile includes AO (`GamePP`), using
-        // `Low` GTAO quality to match Unity PostProcessing v2's lightweight downsampled AO.
-        if settings.ambient_occlusion && managed.allow_ao {
-            e.insert(ScreenSpaceAmbientOcclusion {
-                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Low,
-                ..default()
-            });
-        } else {
-            e.remove::<ScreenSpaceAmbientOcclusion>();
         }
     }
 }

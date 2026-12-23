@@ -6,6 +6,15 @@ struct Numbers {
     noise_layer: u32,
     // `Sizes::reach` in `bloom.rs`.
     bloom_reach: f32,
+    // The camera's near plane, and the far plane of the original's camera.
+    near: f32,
+    far: f32,
+    // The width of the view at a distance of 1, from its middle on.
+    half_width: f32,
+    // Of the exponential squared fog.
+    fog_density: f32,
+    // The power that does with light what a factor does with written colours.
+    contrast: f32,
 }
 
 @group(0) @binding(0) var<uniform> numbers: Numbers;

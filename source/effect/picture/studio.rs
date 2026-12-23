@@ -209,6 +209,17 @@ impl Studio {
         self.place_glass(mesh, place, grey, 1.0)
     }
 
+    /// The same, but as Bevy draws water: it could show what is behind it, and comes after
+    /// everything opaque.
+    pub fn place_water(&mut self, mesh: impl Into<Mesh>, place: Transform, grey: f32) {
+        let water = self.place(mesh, place, grey);
+        let world = self.app.world_mut();
+        let material = world.get::<MeshMaterial3d<StandardMaterial>>(water);
+        let material = material.unwrap().0.clone();
+        let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
+        materials.get_mut(&material).unwrap().specular_transmission = 1.0;
+    }
+
     /// The same, but it covers only a part of what is behind it.
     pub fn place_glass(
         &mut self,

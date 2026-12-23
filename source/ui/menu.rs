@@ -887,10 +887,7 @@ fn spawn_menu(
             max_circle_of_confusion_diameter: 18.0,
             max_depth: 50.0,
         },
-        ManagedGraphicsCamera {
-            apply_fov: false,
-            allow_ao: false, // LobbyPP (sa0#902) does not run SSAO
-        },
+        ManagedGraphicsCamera { apply_fov: false },
     ));
 
     // 5. Snow ParticleSystem (#1684): static GPU-animated billboard Mesh (1 draw call, zero CPU uploads).

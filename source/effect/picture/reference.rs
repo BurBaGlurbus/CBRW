@@ -131,3 +131,122 @@ pub fn bloom(picture: &Canvas, is_fast: bool) -> Canvas {
     sum.filtered(picture.size, &grow)
         .map(|color| intensity * color)
 }
+
+/// What the occlusion leaves of the light. The distances are parts of the far plane.
+pub fn openness(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
+    let half = |canvas: &Canvas<f32>| {
+        let size = canvas.size.map(|length| length.div_ceil(2));
+        Canvas::new(size, |texel| canvas.at(2 * texel.as_ivec2()))
+    };
+    let mut sizes = vec![distances.clone()];
+    while sizes.len() < 5 {
+        sizes.push(half(&sizes[sizes.len() - 1]));
+    }
+    let mut sum = look_around(&sizes[4], half_width);
+    for level in (0..4).rev() {
+        sum = enlarge(&sizes[level + 1], &sum, &sizes[level]);
+        if level > 0 {
+            let own = look_around(&sizes[level], half_width);
+            for (sum, own) in sum.pixels.iter_mut().zip(&own.pixels) {
+                *sum *= own;
+            }
+        }
+    }
+    sum
+}
+
+/// The mean of all places within the ball around each pixel. They are 4 pixels apart.
+fn look_around(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
+    const RINGS: [[i32; 2]; 7] = [[0, 2], [0, 4], [1, 1], [2, 2], [3, 3], [1, 3], [2, 4]];
+    let last = distances.size.map(|length| length.div_ceil(4)).as_ivec2() - 1;
+    let count = (last.x + 1) as f32 / (20.0 * half_width);
+    Canvas::new(distances.size, |pixel| {
+        let (texel, place) = ((pixel / 4).as_ivec2(), (pixel % 4).as_ivec2());
+        let distance = |step: IVec2| {
+            let pixel = 4 * (texel + step).clamp(IVec2::ZERO, last) + place;
+            let is_inside = pixel.cmplt(distances.size.as_ivec2()).all();
+            if is_inside { distances.at(pixel) } else { 1e5 }
+        };
+        let mut sum = 0.0;
+        let mut weights = 0.0;
+        for [x, y] in RINGS {
+            let depth = (1.0 - (x * x + y * y) as f32 / 25.0).sqrt();
+            let pairs = [[x, y], [-x, y], [y, x], [-y, x]].map(|step| {
+                let step = IVec2::from_array(step);
+                let own = distance(IVec2::ZERO);
+                between(distance(step) / own, distance(-step) / own, count / depth)
+            });
+            let places = if x == 0 || x == y { 4.0 } else { 8.0 };
+            sum += places * depth * pairs.iter().sum::<f32>() / 4.0;
+            weights += places * depth;
+        }
+        1.0 + 0.37 * (sum / weights - 1.0)
+    })
+}
+
+/// `TestSamplePair` of the original's shader.
+fn between(one: f32, other: f32, flatness: f32) -> f32 {
+    let [one, other] = [one, other].map(|distance| distance * flatness - (flatness - 0.5));
+    let [far_one, far_other] = [one, other].map(|behind| (-behind / 1.85).clamp(0.0, 1.0));
+    let sum = one.max(far_other).min(1.0) + other.max(far_one).min(1.0);
+    (sum - far_one * far_other).clamp(0.0, 1.0)
+}
+
+fn enlarge(small: &Canvas<f32>, open: &Canvas<f32>, distances: &Canvas<f32>) -> Canvas<f32> {
+    const STEPS: [i32; 5] = [-2, -1, 0, 1, 2];
+    let least = 1920.0 / small.size.x as f32;
+    let near = |texel| 1.0 / small.at(texel);
+    let row = |texel: IVec2| {
+        let places = STEPS.map(|step| texel + step * IVec2::X);
+        soften(places.map(|place| open.at(place)), places.map(near), least)
+    };
+    let soft = |texel: IVec2| {
+        let places = STEPS.map(|step| texel + step * IVec2::Y);
+        soften(places.map(row), places.map(near), least)
+    };
+    Canvas::new(distances.size, |pixel| {
+        let own = (pixel / 2).as_ivec2();
+        let beside = 2 * (pixel % 2).as_ivec2() - 1;
+        let around = [
+            (IVec2::ZERO, 9.0),
+            (beside * IVec2::X, 3.0),
+            (beside * IVec2::Y, 3.0),
+            (beside, 1.0),
+        ];
+        let distance = distances.at(pixel.as_ivec2());
+        let mut sum = 1.0;
+        let mut weights = 1.0;
+        for (step, share) in around {
+            let weight = share / ((distance - small.at(own + step)).abs() + 1e-12);
+            sum += weight * soft(own + step);
+            weights += weight;
+        }
+        sum / weights
+    })
+}
+
+/// `SmartBlur` of the original's shader.
+fn soften(values: [f32; 5], near: [f32; 5], least: f32) -> f32 {
+    let tolerance = 1.0 - 10.0_f32.powf(-4.6) * least;
+    let rise = |place: usize| near[place + 1] - near[place];
+    let goes_on = [0, 1, 2].map(|place| {
+        let [one, other] = [rise(place), rise(place + 1)];
+        let product = one * other + least;
+        let lengths = (one * one + least) * (other * other + least);
+        product * product > lengths * tolerance * tolerance
+    });
+    let [mut first, mut before, own, mut after, mut last] = values;
+    if !goes_on[0] && !goes_on[1] {
+        before = own;
+    }
+    if !goes_on[0] {
+        first = before;
+    }
+    if !goes_on[1] && !goes_on[2] {
+        after = own;
+    }
+    if !goes_on[2] {
+        last = after;
+    }
+    ((first + last) / 2.0 + before + own + after) / 4.0
+}

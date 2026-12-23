@@ -301,10 +301,7 @@ fn spawn_eye(mut commands: Commands) {
             ..default()
         }),
         focus(FAR_FOV),
-        ManagedGraphicsCamera {
-            apply_fov: false,
-            allow_ao: false,
-        },
+        ManagedGraphicsCamera { apply_fov: false },
     ));
 }
 

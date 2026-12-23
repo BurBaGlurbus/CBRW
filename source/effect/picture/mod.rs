@@ -7,6 +7,7 @@
 mod art;
 mod bloom;
 mod numbers;
+mod occlusion;
 mod painter;
 #[cfg(test)]
 mod reference;
@@ -20,7 +21,10 @@ mod treatment;
 use art::Art;
 use bevy::{
     asset::embedded_asset,
-    core_pipeline::{Core3d, Core3dSystems, tonemapping::tonemapping},
+    core_pipeline::{
+        Core3d, Core3dSystems, core_3d::main_opaque_pass_3d, tonemapping::tonemapping,
+    },
+    pbr::main_transmissive_pass_3d,
     prelude::*,
     render::{
         ExtractSchedule, GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems,
@@ -53,8 +57,12 @@ pub fn install(app: &mut App) {
 fn install_steps(app: &mut App) {
     embedded_asset!(app, "source", "bloom.wesl");
     embedded_asset!(app, "source", "colours.wesl");
+    embedded_asset!(app, "source", "darken.wesl");
+    embedded_asset!(app, "source", "distance.wesl");
+    embedded_asset!(app, "source", "enlarge.wesl");
     embedded_asset!(app, "source", "finish.wesl");
     embedded_asset!(app, "source", "numbers.wesl");
+    embedded_asset!(app, "source", "occlusion.wesl");
     let files = app.world().resource::<AssetServer>();
     let _shaders = ["bloom", "colours", "numbers"].map(|name| files.load(file(name)));
     app.insert_resource(Imported {
@@ -82,8 +90,16 @@ fn install_steps(app: &mut App) {
         )
         .add_systems(
             Core3d,
-            steps::develop
-                .after(tonemapping)
-                .in_set(Core3dSystems::PostProcess),
+            (
+                // Water shows what lies below it with its occlusion, and has none itself. So it
+                // comes later, and everything translucent after that.
+                steps::darken_corners
+                    .after(main_opaque_pass_3d)
+                    .before(main_transmissive_pass_3d)
+                    .in_set(Core3dSystems::MainPass),
+                steps::develop
+                    .after(tonemapping)
+                    .in_set(Core3dSystems::PostProcess),
+            ),
         );
 }
