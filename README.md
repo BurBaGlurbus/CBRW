@@ -77,6 +77,7 @@ CBRW/
     │   ├── combat.rs, things.rs # Punches, weapons, snowballs, and what can be picked up
     │   ├── level.rs, motion.rs  # Solid ground, moving parts, and the shared clock
     │   ├── hazards.rs           # Jump pads, hammers, lava, deadly zones
+    │   ├── voice.rs             # Who hears whom, and from where
     │   └── modes/               # Stones, tiles, platforms, blocks, stage, statue, boulders, crab
     ├── lobby/                   # Online play as the player sees it
     │   ├── browser.rs, hosting.rs, pause.rs, chat.rs, ...  # The windows
@@ -84,14 +85,17 @@ CBRW/
     │   ├── hud/                 # Health, clock, items, panels of the modes, player list
     │   ├── figures/             # Players and their clothes, items, name tags, crab, bodies
     │   ├── effects/             # Music, sounds, shots, damage numbers, steps of others
-    │   └── demo.rs, preview.rs  # The made-up lobby and the automatic tour
+    │   ├── demo.rs, preview.rs  # The made-up lobby and the automatic tour
+    │   └── monkey.rs, pace.rs   # A player who acts at random; what automatic runs log about frames
     ├── sound/                   # Shared PCM audio decoding, UI SFX, and menu music handles
+    │   ├── loudspeaker.rs       # The sound device, also when it changes or goes away
     │   └── placed.rs            # Sounds in the world: distance, direction, Doppler effect
     ├── effect/                  # Visual effects
     │   ├── movement.rs          # Smoke bursts, wood/grass footsteps, slide loop, fall cues
     │   └── particles/           # Unity's particle systems and trails
     ├── ui/                      # Main Menu (level0) scene, character preview, and SDF text
-    │   ├── menu.rs, fade.rs, hover.rs
+    │   ├── menu.rs, hover.rs, ...
+    │   ├── fade.rs, shaders.rs  # The black curtain, which waits for the graphics card
     │   ├── caption.rs           # Texts of windows
     │   └── writing.rs           # Texts in the world
     ├── world/                   # Built-in playable worlds
@@ -100,7 +104,7 @@ CBRW/
     └── map/                     # Universal 67-map loader, picker UI, Pause Menu, and HUD
         ├── explorer.rs          # Map Explorer
         ├── import.rs, scene.rs  # Runs the importer; reads a map and puts it into the world
-        └── paint.rs, shield.rs  # Materials, meshes, and walls of light
+        └── paint.rs, glass.rs, shield.rs  # Materials, meshes, panes, and walls of light
 ```
 
 ## Features & controls
@@ -111,7 +115,7 @@ CBRW/
 - **Find Game**: the list of open lobbies.
 - **Settings**: open the 5-tab Settings window (**Gameplay**, **Controls**, **Graphics**, **Video**, **Audio**), saved to `target/settings.json`:
   - **Gameplay**: Camera Shake, FOV (`50..120`), Sensitivity (`0..500`), Input Delay, Invert Horizontal/Vertical, Chat, Streamer Mode, Reset Save File.
-  - **Controls**: Click-to-rebind keyboard and mouse inputs for all 13 bindings plus Hold to crouch.
+  - **Controls**: Click-to-rebind keyboard and mouse inputs for 12 bindings plus Hold to crouch.
   - **Graphics**: Live Shadow Quality, Shadow Resolution, Shadow Distance, Shadow Cascades, Texture Resolution, Anti Aliasing (FXAA), Soft Particles, Bloom, Motion Blur, and Ambient Occlusion.
   - **Video**: Resolution + Apply, Fullscreen, Fullscreen Mode, VSync, and Max FPS (`30..500`).
   - **Audio**: Master volume, Music volume, Microphone usage and key, the microphone in use, and Deafen Voice Chat.
@@ -120,11 +124,11 @@ CBRW/
 ### Playing with others
 Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Find Game**, or open a lobby or a practice under **Start Game**, and from then on shows your friends that you play Crab Game.
 
-The first time you open one of these windows, the program reads the pictures, sounds, players, and all maps of online play from your copy of the game. That takes a few minutes and happens in the background; until then, a round on a map that is still missing starts late.
+The program reads what online play needs from your copy of the game, in the background. Pictures and sounds follow the first start, with the question about your microphone; until they are there, windows have letters in their place. Players and all maps follow when you open **Find Game** or **Start Game** for the first time. That takes a few minutes, and until then a round on a map that is still missing starts late.
 
 - **Join**: choose a lobby in the list, or enter its number. **Host**: choose a name, the number of players, who can see the lobby, and the maps and modes to draw from. The pause menu copies the lobby's number and invites friends.
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
-- **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone.
+- **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone. Its host chooses another map with **Map Selection** in the pause menu.
 - All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Money does not exist here.
 - **Voice chat**: hold `V` to speak, and those near you hear you, as you hear them. The program asks at its first start how it may use your microphone. The microphone is only open in a lobby with voice chat while somebody else takes part, and nothing leaves this computer before you press the key. **Settings > Audio** changes the key, opens the line by voice instead, switches the microphone off, or makes you deaf to everybody (then you do not speak either). To mute one player, open the player list with `Tab` and click the three dots in their row.
 - Everybody wears their Steam items. You wear what you have put on in the original; this program has no page to change it.
@@ -162,7 +166,7 @@ The Dorm (`--dorm`) and the 67-Map Explorer (`--map`, or `M` in the Dorm) work w
 | `[` / `]` | Cycle to previous / next map |
 | `R` | Respawn at map spawn |
 | `P` | Test front knockback push + camera shake |
-| `Esc` | Open / close Pause Menu (Resume, Explore Maps, Toggle Noclip, Settings, Main Menu, Quit) |
+| `Esc` | Open / close Pause Menu (Resume, Explore Maps, Toggle Noclip, Settings, Main Menu, Exit) |
 
 ## Command-line options
 

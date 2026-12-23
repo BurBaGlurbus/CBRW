@@ -57,11 +57,12 @@ For online play, run the tests `net`, `net_session`, `net_host`, `online` and `o
 - `source/player/capsule_mesh.rs` contains the Unity capsule collider mesh.
 - `source/settings/config.rs` and `source/settings/ui.rs` contain settings state, engine sync, persistence, and the 5-tab Settings UI.
 - `source/sound/mod.rs` contains shared PCM decoding, UI click SFX, and menu audio handles.
-- `source/sound/placed.rs` contains sounds that have a place in the world.
+- `source/sound/loudspeaker.rs` mixes all sounds and follows the sound device that the system uses. `source/sound/placed.rs` contains sounds that have a place in the world.
 - `source/effect/movement.rs` contains imported movement audio and smoke particle effects.
 - `source/effect/particles/` runs Unity's particle systems and trails, `source/effect/curve.rs` its curves.
 - `source/ui/menu.rs` contains the Main Menu (`level0`) scene, character preview, snow, and TMP SDF text renderer.
-- `source/ui/caption.rs` and `source/ui/writing.rs` draw the texts of windows and of signs in the world.
+- `source/ui/caption.rs` and `source/ui/writing.rs` draw the texts of windows and of signs in the world, and `source/ui/copies.rs` makes the smaller copies of pictures.
+- `source/ui/fade.rs` contains the black curtain between two scenes. It opens when nothing in the new one is missing any more, which `source/ui/shaders.rs` knows.
 - `source/world/dorm/` (`mod.rs`, `hud.rs`, `surface.wesl`) contains the winter Dorm scene, HUD, and relief shader.
 - `source/world/test_level.rs` contains the diagnostic movement test level.
 - `source/map/explorer.rs` contains the picker UI for all 67 maps, Pause Menu, and live HUD.
@@ -69,7 +70,7 @@ For online play, run the tests `net`, `net_session`, `net_host`, `online` and `o
 - `source/net/` contains the network protocol without any of the game around it: packets (`packet.rs`), Steam (`steam.rs`), a player's side (`client.rs`, `session.rs`, `round.rs`) and the host's side with the rules of all modes (`host/`). Positions keep Unity's axes here.
 - `source/voice/` contains the voice chat without any of the game around it: its messages (`wire.rs`), who takes part (`session.rs`), the own microphone (`microphone.rs`, `clean.rs`), Opus (`speech.rs`) and the voices of the others (`playback.rs`). No test and no automatic run may open a real microphone; `Microphone::pretend` stands in for it.
 - `source/online/` connects that protocol to the running game: bodies, items, attacks, the camera, and the moving parts of every mode (`modes/`). It needs no window, so the tests can run it.
-- `source/lobby/` contains what is seen and heard of online play: windows, HUD (`hud/`), figures (`figures/`), effects and music (`effects/`), the stand-in for Steam (`demo.rs`) and the tour (`preview.rs`).
+- `source/lobby/` contains what is seen and heard of online play: windows, HUD (`hud/`), figures (`figures/`), effects and music (`effects/`), the stand-in for Steam (`demo.rs`), the tour (`preview.rs`), the random player (`monkey.rs`) and what automatic runs log about their frames (`pace.rs`).
 - `importers/` (`import_menu.py`, `import_dorm.py`, `import_map.py`, `import_fx.py`, `import_models.py`, `import_online.py`) converts data from the local Unity installation into `target/`. The `map_*.py` files read the rules and signs of a map, the `unity_*.py` files Unity's formats.
 - `tests/sim.rs` contains deterministic movement checks. `tests/net*.rs` play whole games between a host and up to seven players in one process, `tests/online*.rs` run the game's schedules without a window.
 
