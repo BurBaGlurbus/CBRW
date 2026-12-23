@@ -6,6 +6,8 @@
 //! curtain, which opens at once (`LoadingScreen` `0xF790B0`). Nothing makes them quieter while
 //! it falls, and nothing but the main volume changes how loud they are.
 
+mod preview;
+
 use super::{
     import::{ensure_map_imported, maps_dir},
     paint::parse,
@@ -393,6 +395,7 @@ pub fn install(app: &mut App) {
             Update,
             (receive.run_if(resource_exists::<Order>), begin, muffle, end).chain(),
         );
+    preview::install(app);
 }
 
 #[cfg(test)]

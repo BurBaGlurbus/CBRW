@@ -53,6 +53,8 @@ const LOOK_AROUND: Duration = Duration::from_secs(1);
 const STILL: Duration = Duration::from_secs(3);
 /// How often the program reads the mixer while no device does.
 const TURN: Duration = Duration::from_millis(5);
+/// How often a hidden run says how much work the sounds are.
+const REPORT: Duration = Duration::from_secs(5);
 /// The most that is made up for at once. A computer that has slept leaves hours behind.
 const LONGEST_GAP: Duration = Duration::from_secs(10);
 
@@ -292,14 +294,16 @@ fn begin_recording(path: &str, rate: u32) -> io::Result<BufWriter<File>> {
 }
 
 /// Takes the sounds as fast as a device would, and nobody hears them. `--record-sound` keeps
-/// them in `target/sound.wav`.
+/// them in `target/sound.wav`. The log says how much work the sounds are (`RUST_LOG=CBRW=debug`).
 fn pretend(desk: &Weak<Desk>) {
     let mut recording = std::env::args_os()
         .any(|arg| arg == "--record-sound")
         .then(|| begin_recording("target/sound.wav", RATE.get()));
+    let (mut begin, mut work) = (Instant::now(), Duration::ZERO);
     while let Some(desk) = desk.upgrade() {
         desk.is_open.store(true, Ordering::Relaxed);
-        desk.catch_up(Instant::now(), |block| {
+        let now = Instant::now();
+        desk.catch_up(now, |block| {
             if let Some(Ok(file)) = &mut recording {
                 let bytes = block.map(f32::to_le_bytes);
                 if let Err(error) = file.write_all(bytes.as_flattened()) {
@@ -309,6 +313,12 @@ fn pretend(desk: &Weak<Desk>) {
         });
         if let Some(Err(error)) = recording.take_if(|recording| recording.is_err()) {
             warn!("Sound: the recording has failed: {error}");
+        }
+        work += now.elapsed();
+        if begin.elapsed() > REPORT {
+            let share = 1000.0 * work.as_secs_f32() / begin.elapsed().as_secs_f32();
+            debug!("Sound: {share:.1} ms of work for each second");
+            (begin, work) = (Instant::now(), Duration::ZERO);
         }
         drop(desk);
         thread::sleep(TURN);
