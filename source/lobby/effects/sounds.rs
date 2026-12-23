@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
+use std::collections::HashMap;
 
 /// One source of the original.
 #[derive(Debug, Clone, Copy)]
@@ -109,7 +110,7 @@ impl Sound {
 
 /// The sources with an `AudioReverbFilter`. All that one of them plays goes through the same
 /// reverberation, and each sound cuts off the one before.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hall {
     /// Start and end of a round.
     Round,
@@ -147,20 +148,31 @@ impl Hall {
     }
 }
 
-/// The filters of these sources, from the first sound on. They keep what was heard in them until
-/// the scene ends.
-#[derive(Resource, Default)]
-pub struct Halls(Vec<(Hall, Filter)>);
+/// A source that plays one sound at a time, so that each cuts off the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Hall(Hall),
+    Lasting(Lasting),
+    /// The only source of this thing.
+    Of(Entity),
+}
 
-impl Halls {
+/// What such sources keep until the scene ends.
+#[derive(Resource, Default)]
+pub struct Sources {
+    /// The filters remember what was heard in them.
+    filters: HashMap<Hall, Filter>,
+    /// What each of them has begun last. The world itself does not know yet what a system began
+    /// a moment ago, and news often come together.
+    last: HashMap<Source, Entity>,
+}
+
+impl Sources {
     fn filter(&mut self, hall: Hall) -> Filter {
-        let known = self.0.iter().find(|(known, _)| *known == hall);
-        if let Some((_, filter)) = known {
-            return filter.clone();
-        }
-        let filter = Filter::reverb(hall.acoustics());
-        self.0.push((hall, filter.clone()));
+        let filter = self.filters.entry(hall);
         filter
+            .or_insert_with(|| Filter::reverb(hall.acoustics()))
+            .clone()
     }
 }
 
@@ -281,7 +293,9 @@ pub const SLAB_LOWERS: Sound = Sound::placed(&["Move 1"], 1.0, falling(30.0))
 pub const SLAB_FALLS: Sound = SLAB_LOWERS.with(&["Move Fast"]).in_hall(Hall::SlabFalls);
 pub const SLAB_LANDS: Sound = Sound {
     blend: 0.2,
-    ..Sound::placed(&["HitGroundHard"], 0.7, falling(30.0)).in_hall(Hall::SlabLands)
+    ..Sound::placed(&["HitGroundHard"], 0.7, falling(30.0))
+        .doppler(1.5)
+        .in_hall(Hall::SlabLands)
 };
 pub const BLOCK_GROWS: Sound = Sound::placed(&["Move 1"], 1.0, falling(15.0)).doppler(2.0);
 pub const BLOCK_FALLS: Sound = BLOCK_GROWS.with(&["Move Fast"]);
@@ -403,7 +417,7 @@ pub struct OfScene;
 
 /// Sources of which there is only one, so that whatever they play cuts off the last sound.
 /// All but the first four go on until something ends.
-#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lasting {
     Fist,
     /// `PlayerInventory.itemAudio`: an item comes into the hand, or its last bullet has gone.
@@ -444,9 +458,8 @@ pub struct Speaker<'w, 's> {
     art: Res<'w, Art>,
     clips: Res<'w, Assets<PcmClip>>,
     tracks: ResMut<'w, Assets<Track>>,
-    lasting: Query<'w, 's, (Entity, &'static Lasting)>,
-    halls: ResMut<'w, Halls>,
-    in_halls: Query<'w, 's, (Entity, &'static Hall)>,
+    voices: Query<'w, 's, (), With<Voice>>,
+    sources: ResMut<'w, Sources>,
 }
 
 impl Speaker<'_, '_> {
@@ -481,26 +494,37 @@ impl Speaker<'_, '_> {
     }
 
     fn begin_with(&mut self, which: Lasting, sound: Sound, spot: Spot) {
-        self.end(which);
-        if let Some(mut voice) = self.play_from(sound, spot) {
-            voice.insert(which);
-        }
+        let voice = self.play_from(sound, spot).map(|voice| voice.id());
+        self.replace(Source::Lasting(which), voice);
+    }
+
+    /// A thing with only one source makes a sound. `point` is where the source is, seen from the
+    /// thing.
+    pub fn say_as(&mut self, thing: Entity, point: Vec3, sound: Sound) {
+        let voice = self.play_from(sound, Spot::With(thing, point));
+        let voice = voice.map(|voice| voice.id());
+        self.replace(Source::Of(thing), voice);
     }
 
     pub fn end(&mut self, which: Lasting) {
-        for (voice, _) in self
-            .lasting
-            .iter()
-            .filter(|(_, lasting)| **lasting == which)
-        {
-            self.commands.entity(voice).try_remove::<Lasting>();
-            hush(&mut self.commands, voice);
+        self.replace(Source::Lasting(which), None);
+    }
+
+    /// What this source has played until now ends, and it plays this.
+    fn replace(&mut self, source: Source, voice: Option<Entity>) {
+        let last = match voice {
+            Some(voice) => self.sources.last.insert(source, voice),
+            None => self.sources.last.remove(&source),
+        };
+        if let Some(last) = last {
+            hush(&mut self.commands, last);
         }
     }
 
     /// A lasting sound without a place is heard now, or not.
     pub fn keep(&mut self, which: Lasting, is_heard: bool) {
-        let plays = self.lasting.iter().any(|(_, lasting)| *lasting == which);
+        let voice = self.sources.last.get(&Source::Lasting(which));
+        let plays = voice.is_some_and(|voice| self.voices.contains(*voice));
         match (plays, is_heard) {
             (false, true) => self.begin(which, Spot::At(Vec3::ZERO)),
             (true, false) => self.end(which),
@@ -533,7 +557,7 @@ impl Speaker<'_, '_> {
         };
         let (mut voice, track) = Voice::new(clip, sound.loops, tone, spot);
         voice.is_bound |= sound.is_bound;
-        let filter = sound.hall.map(|hall| self.halls.filter(hall));
+        let filter = sound.hall.map(|hall| self.sources.filter(hall));
         let track = AudioPlayer(self.tracks.add(track.through(filter)));
         // Nobody but the game itself ends what loops.
         let settings = if sound.loops {
@@ -541,18 +565,11 @@ impl Speaker<'_, '_> {
         } else {
             PlaybackSettings::DESPAWN
         };
-        let last = self
-            .in_halls
-            .iter()
-            .filter(|(_, hall)| Some(**hall) == sound.hall);
-        for (voice, _) in last {
-            hush(&mut self.commands, voice);
-        }
-        let mut voice = self.commands.spawn((voice, track, settings, OfScene));
+        let voice = self.commands.spawn((voice, track, settings, OfScene)).id();
         if let Some(hall) = sound.hall {
-            voice.insert(hall);
+            self.replace(Source::Hall(hall), Some(voice));
         }
-        Some(voice)
+        Some(self.commands.entity(voice))
     }
 
     pub fn stop(&mut self, voice: Entity) {
@@ -562,7 +579,7 @@ impl Speaker<'_, '_> {
 
 pub(super) fn fall_silent(
     mut commands: Commands,
-    mut halls: ResMut<Halls>,
+    mut sources: ResMut<Sources>,
     things: Query<(Entity, Has<Voice>), With<OfScene>>,
 ) {
     for (thing, is_voice) in &things {
@@ -573,13 +590,98 @@ pub(super) fn fall_silent(
             commands.entity(thing).try_despawn();
         }
     }
-    *halls = Halls::default();
+    *sources = Sources::default();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound::placed::Fading;
+    use bevy::ecs::system::RunSystemOnce;
     use fps_controller::net::items::{ITEMS, Slot};
+    use rodio::buffer::SamplesBuffer;
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    /// A world in which the clips of these sounds are there.
+    fn stage(sounds: &[Sound]) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<PcmClip>()
+            .init_asset::<Track>()
+            .init_resource::<Sources>();
+        let rate = NonZeroU32::new(48_000).unwrap();
+        let clip = PcmClip(SamplesBuffer::new(NonZeroU16::MIN, rate, vec![0.0; 99]));
+        let clip = app.world_mut().resource_mut::<Assets<PcmClip>>().add(clip);
+        let names = sounds.iter().flat_map(|sound| sound.clips);
+        let art = Art::with_sounds(names.map(|name| (*name, clip.clone())));
+        app.insert_resource(art);
+        app
+    }
+
+    /// Plays something in a single run of a system. All voices that go on after it.
+    fn heard(app: &mut App, play: impl FnMut(Speaker) + Send + Sync + 'static) -> Vec<Entity> {
+        app.world_mut().run_system_once(play).unwrap();
+        let mut voices = app
+            .world_mut()
+            .query_filtered::<Entity, (With<Voice>, Without<Fading>)>();
+        voices.iter(app.world()).collect()
+    }
+
+    const HERE: Spot = Spot::At(Vec3::ZERO);
+
+    #[test]
+    fn one_source_plays_one_sound_even_if_all_begin_at_once() {
+        let mut app = stage(&[READY, UNREADY]);
+        let first = heard(&mut app, |mut speaker| {
+            for _ in 0..5 {
+                speaker.begin(Lasting::Ready, HERE);
+            }
+        });
+        assert_eq!(first.len(), 1);
+        let both = heard(&mut app, |mut speaker| {
+            speaker.begin(Lasting::Unready, HERE)
+        });
+        assert_eq!(both.len(), 2);
+        let next = heard(&mut app, |mut speaker| speaker.begin(Lasting::Ready, HERE));
+        assert!(next.len() == 2 && !next.contains(&first[0]));
+    }
+
+    #[test]
+    fn what_ends_as_soon_as_it_begins_is_not_heard() {
+        let mut app = stage(&[STAGE_CLOCK, HAT]);
+        let clock = heard(&mut app, |mut speaker| {
+            speaker.begin(Lasting::StageClock, HERE);
+            speaker.end(Lasting::StageClock);
+        });
+        assert!(clock.is_empty());
+        let mut keep = |is_heard| {
+            heard(&mut app, move |mut speaker| {
+                speaker.keep(Lasting::Hat, is_heard);
+                speaker.keep(Lasting::Hat, is_heard);
+            })
+        };
+        let hat = keep(true);
+        assert_eq!(hat.len(), 1);
+        assert_eq!(keep(true), hat);
+        assert!(keep(false).is_empty());
+    }
+
+    #[test]
+    fn halls_and_things_cut_off_what_they_played() {
+        let mut app = stage(&[STATUE_RED, STATUE_GREEN, BLOCK_GROWS, BLOCK_FALLS]);
+        let blocks = [0; 2].map(|_| app.world_mut().spawn_empty().id());
+        let voices = heard(&mut app, move |mut speaker| {
+            for sound in [STATUE_RED, STATUE_GREEN] {
+                speaker.play_from(sound, HERE);
+            }
+            for sound in [BLOCK_GROWS, BLOCK_FALLS] {
+                for block in blocks {
+                    speaker.say_as(block, Vec3::ZERO, sound);
+                }
+            }
+        });
+        assert_eq!(voices.len(), 3);
+    }
 
     #[test]
     fn every_weapon_has_its_sounds() {

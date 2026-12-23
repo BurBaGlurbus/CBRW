@@ -385,10 +385,10 @@ pub struct GameSettings {
 
     // Graphics tab
     pub shadow_quality: usize,    // 0x84 = 2 (0=Off, 1=Hard, 2=Soft)
-    pub shadow_resolution: usize, // 0x88 = 2 (0=Low, 1=Medium, 2=High, 3=Very High)
-    pub shadow_distance: usize,   // 0x8C = 2 (0=Low, 1=Medium, 2=High, 3=Very High)
+    pub shadow_resolution: usize, // 0x88 = 2 (0=Low, 1=Medium, 2=High, 3=Ultra)
+    pub shadow_distance: usize,   // 0x8C = 2 (0=Low, 1=Medium, 2=High, 3=Ultra)
     pub shadow_cascades: usize,   // 0x90 = 1 (0=None, 1=Two, 2=Four)
-    pub texture_quality: usize,   // 0x94 = 2 (0=Very Low, 1=Low, 2=High, 3=Very High)
+    pub texture_quality: usize,   // 0x94 = 2 (0=Low, 1=Medium, 2=High, 3=Ultra)
     pub anti_aliasing: usize,     // 0x98 = 1 (0=Off, 1=x2, 2=x4, 3=x8)
     pub soft_particles: bool,     // 0x9C = true
     pub bloom: usize,             // 0xA0 = 2 (0=Off, 1=Fast, 2=Fancy)
@@ -399,7 +399,7 @@ pub struct GameSettings {
     pub resolution_idx: usize, // index into RESOLUTIONS (default 1920x1080 @ 144Hz)
     pub fullscreen: bool,      // default false in desktop sandbox; toggleable live
     pub fullscreen_mode: usize, // 0=ExclusiveFullScreen, 1=FullScreenWindow, 2=MaximizedWindow, 3=Windowed
-    pub vsync: usize,           // 0xBC = 0 (0=Off, 1=Every V Blank, 2=Every Second V Blank)
+    pub vsync: usize,           // 0xBC = 0 (0=Off, 1=Always, 2=Half)
     pub fps_limit: i32,         // 0xC0 = 144 (slider 30..500)
 
     // Audio tab

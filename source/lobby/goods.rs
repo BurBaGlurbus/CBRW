@@ -174,7 +174,7 @@ mod tests {
     use super::super::{
         art::Art,
         chat, drops,
-        effects::Halls,
+        effects::Sources,
         field::{Submitted, Typing},
         pause::Pause,
         service::Service,
@@ -235,7 +235,7 @@ mod tests {
                 .insert_resource(Art::with_goods(goods))
                 .insert_resource(GameSettings::default())
                 .insert_resource(Ceremony::begun())
-                .init_resource::<Halls>()
+                .init_resource::<Sources>()
                 .init_resource::<ButtonInput<KeyCode>>()
                 .init_resource::<Typing>()
                 .init_resource::<Pause>()

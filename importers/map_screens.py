@@ -10,12 +10,13 @@ INTO_A_TEXTURE = 2
 # All pictures lie on one sheet, which must not be wider or higher than this many pixels.
 WIDEST = 8192
 # Blocks of 4x4 pixels take 16 bytes (BC7), a quarter of what the pixels take. BC1 would be half
-# of that again, but bright plain colours get steps and rough edges (32 to 35 dB instead of 44 to
-# 49 dB for the film of the original).
+# of that again, but bright plain colours get steps and rough edges (32 to 35 dB instead of 41 to
+# 48 dB for the film of the original).
 BLOCK, BYTES = 4, 16
-# How many of the 64 ways to divide a block are tried. All of them take twice the time for
-# another half dB.
-DIVISIONS = 16
+# How many of the 64 ways to divide a block are tried. With 16 of them the pictures are 1 to 2 dB
+# better, but the packer lets only one thread work at a time: the film would take 25 s instead of
+# 14 s on a busy computer, and whoever loads its map for more than 21 s misses the round.
+DIVISIONS = 1
 
 
 def screens_of(scene, rules):

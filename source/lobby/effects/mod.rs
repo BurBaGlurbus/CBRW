@@ -14,7 +14,7 @@ mod steps;
 
 pub use music::{Music, WIN_MUSIC};
 #[cfg(test)]
-pub use sounds::Halls;
+pub use sounds::Sources;
 pub use sounds::{CHEERS, DROP, Hall, LIGHTS, Speaker};
 pub use sparks::Sparks;
 
@@ -31,7 +31,7 @@ pub fn install(app: &mut App) {
     shots::install(app);
     numbers::install(app);
     steps::install(app);
-    app.init_resource::<sounds::Halls>();
+    app.init_resource::<sounds::Sources>();
     for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
         app.add_systems(OnExit(scene), sounds::fall_silent);
     }

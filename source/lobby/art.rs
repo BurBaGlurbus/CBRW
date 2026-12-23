@@ -180,6 +180,16 @@ impl Art {
         }
     }
 
+    /// Knows nothing but these sounds.
+    #[cfg(test)]
+    pub fn with_sounds(sounds: impl IntoIterator<Item = (&'static str, Handle<PcmClip>)>) -> Self {
+        let sounds = sounds.into_iter();
+        Self {
+            sounds: sounds.map(|(name, clip)| (name.into(), clip)).collect(),
+            ..default()
+        }
+    }
+
     /// Starts to read the pictures, letters, texts and sounds, unless that has happened before.
     pub fn ask_for_pictures(&mut self) {
         if matches!(self.reading, Reading::NotAsked) {

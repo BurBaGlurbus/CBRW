@@ -54,29 +54,12 @@ fn platforms_of(map: u32) -> [Fx; 2] {
     }
 }
 
-/// The thing whose only source this is, so that each of its sounds cuts off the last one.
-#[derive(Component)]
-struct SaidBy(Entity);
-
-type Voices<'w, 's> = Query<'w, 's, (Entity, &'static SaidBy)>;
-
-/// `point` is where the source is, seen from the thing.
-fn say_as(thing: Entity, point: Vec3, sound: Sound, voices: &Voices, speaker: &mut Speaker) {
-    for (voice, _) in voices.iter().filter(|(_, by)| by.0 == thing) {
-        speaker.stop(voice);
-    }
-    if let Some(mut voice) = speaker.play_from(sound, Spot::With(thing, point)) {
-        voice.insert(SaidBy(thing));
-    }
-}
-
 /// `RedLightStatue`: `RedLight` `0x1450BD0` and `GreenLight` `0x1450AE0`. The endless hum of the
 /// statue is one of the map's own sounds.
 fn turn_statue(
     red: bool,
     parts: &Parts,
     hums: &mut Query<(&HeardFrom, &mut Voice)>,
-    voices: &Voices,
     speaker: &mut Speaker,
 ) {
     let is_hers =
@@ -87,7 +70,7 @@ fn turn_statue(
     let Some(statue) = statue(parts) else { return };
     let head = Spot::With(statue, HEAD);
     speaker.play_from(if red { STATUE_RED } else { STATUE_GREEN }, head);
-    say_as(statue, HEAD, STATUE_TURNS, voices, speaker);
+    speaker.say_as(statue, HEAD, STATUE_TURNS);
     if red {
         speaker.begin(Lasting::Scan, head);
     } else {
@@ -104,7 +87,6 @@ fn hear(
     mut cues: MessageReader<MapCue>,
     (map, parts): (Res<ActiveMap>, Res<Parts>),
     buttons: Query<&GlobalTransform, With<StageButton>>,
-    voices: Voices,
     mut hums: Query<(&HeardFrom, &mut Voice)>,
     (mut speaker, mut sparks): (Speaker, Sparks),
 ) {
@@ -143,13 +125,13 @@ fn hear(
                 sparks.play(Fx::SlabLands, Spot::At(place));
             }
             MapCue::BlockGrows { block } => {
-                say_as(block, ABOVE_A_BLOCK, BLOCK_GROWS, &voices, &mut speaker);
+                speaker.say_as(block, ABOVE_A_BLOCK, BLOCK_GROWS);
             }
             MapCue::BlockFalls { block } => {
-                say_as(block, ABOVE_A_BLOCK, BLOCK_FALLS, &voices, &mut speaker);
+                speaker.say_as(block, ABOVE_A_BLOCK, BLOCK_FALLS);
             }
             MapCue::BlockLands { block, place } => {
-                say_as(block, ABOVE_A_BLOCK, BLOCK_LANDS, &voices, &mut speaker);
+                speaker.say_as(block, ABOVE_A_BLOCK, BLOCK_LANDS);
                 sparks.play(Fx::BlockLands, Spot::At(place));
             }
             MapCue::ButtonPressed { place } => {
@@ -162,7 +144,7 @@ fn hear(
                 }
             }
             MapCue::StatueTurns { red } => {
-                turn_statue(red, &parts, &mut hums, &voices, &mut speaker);
+                turn_statue(red, &parts, &mut hums, &mut speaker);
             }
             MapCue::Bounced { .. } => speaker.punch(),
             MapCue::Splashed { place, is_lava } => {
@@ -184,7 +166,6 @@ fn hear(
 fn hear_news(
     online: Res<Online>,
     parts: Res<Parts>,
-    voices: Voices,
     mut news: MessageReader<OnlineNews>,
     mut speaker: Speaker,
 ) {
@@ -221,7 +202,7 @@ fn hear_news(
     }
     let is_watched = round.mode.kind == ModeKind::RedLightGreenLight && online.is_host();
     if let Some(statue) = statue(&parts).filter(|_| is_caught && is_watched) {
-        say_as(statue, HEAD, STATUE_ALARM, &voices, &mut speaker);
+        speaker.say_as(statue, HEAD, STATUE_ALARM);
     }
 }
 
