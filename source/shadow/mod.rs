@@ -22,7 +22,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use cascade::{Lens, Sight, Sun};
-use fps_controller::settings::{GameSettings, NoDynamicShadow};
+use fps_controller::settings::GameSettings;
 use std::f32::consts::SQRT_2;
 
 /// `m_Shadows` of every light in the game: whatever casts a shadow is pushed this many metres away
@@ -58,14 +58,11 @@ fn follow_settings(
     far: Query<(), With<FarShadows>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut map: ResMut<DirectionalLightShadowMap>,
-    mut suns: Query<
-        (
-            &mut DirectionalLight,
-            &mut CascadeShadowConfig,
-            Has<SharpShadow>,
-        ),
-        Without<NoDynamicShadow>,
-    >,
+    mut suns: Query<(
+        &mut DirectionalLight,
+        &mut CascadeShadowConfig,
+        Has<SharpShadow>,
+    )>,
 ) {
     let (quality, distance) = if far.is_empty() {
         (settings.shadow_quality, settings.shadow_max_distance())
@@ -313,21 +310,6 @@ mod tests {
         world.despawn(far);
         follow(&mut world);
         assert!(!sun(&world, soft).0);
-    }
-
-    #[test]
-    fn suns_without_a_choice_stay_as_they_are() {
-        let mut world = world();
-        let light = DirectionalLight {
-            shadow_maps_enabled: false,
-            ..default()
-        };
-        let plain = world.spawn((light, NoDynamicShadow)).id();
-        follow(&mut world);
-        let light = world.get::<DirectionalLight>(plain).unwrap();
-        assert!(!light.shadow_maps_enabled);
-        let untouched = DirectionalLight::DEFAULT_SHADOW_NORMAL_BIAS;
-        assert_eq!(light.shadow_normal_bias, untouched);
     }
 
     #[test]
