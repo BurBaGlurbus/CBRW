@@ -569,7 +569,13 @@ fn talk(game: &mut Game, wants_to: bool) {
             let is_ready = frame == 3;
             let sounds = is_ready.then(|| sound.clone()).into_iter().collect();
             let mut online = game.app.world_mut().resource_mut::<Online>();
-            online.speak(wants_to.then_some(eyes), &Pieces { skipped: 0, sounds });
+            online.speak(
+                wants_to.then_some(eyes),
+                &Pieces {
+                    sounds,
+                    ..Pieces::default()
+                },
+            );
             let bot = &mut game.bots[0];
             if wants_to {
                 bot.talk.address(now, &[ME]);

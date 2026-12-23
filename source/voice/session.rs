@@ -271,6 +271,16 @@ impl Talk {
         let is_server = from == self.host;
         let sits_in = |session: u32| self.seat.is_some_and(|seat| seat.session == session);
         match Message::read(bytes) {
+            // The server has begun a new session, and has just been asked because the connection
+            // to the host was broken for a moment.
+            Ok(Message::Welcome { session, .. })
+                if is_server
+                    && self.seat.is_some()
+                    && !sits_in(session)
+                    && self.reaches_anybody(link) =>
+            {
+                self.needs_seat = false;
+            }
             Ok(Message::Welcome {
                 session,
                 number,
@@ -296,8 +306,7 @@ impl Talk {
             Ok(Message::WrongSession { session })
                 if is_server && !self.needs_seat && !sits_in(session) =>
             {
-                let mut partners = self.partners.keys();
-                if !partners.any(|&player| link.connection(player) == Connection::Open) {
+                if !self.reaches_anybody(link) {
                     self.remark(format_args!("the host has begun a new session"));
                     self.needs_seat = true;
                 }
@@ -314,6 +323,12 @@ impl Talk {
             Ok(_) => {}
             Err(flaw) => self.wonder(from, flaw),
         }
+    }
+
+    /// Whether this player can talk to somebody without the server.
+    fn reaches_anybody(&self, link: &dyn Link) -> bool {
+        let mut partners = self.partners.keys();
+        partners.any(|&player| link.connection(player) == Connection::Open)
     }
 
     fn wonder(&mut self, from: PlayerId, flaw: Flaw) {
@@ -480,6 +495,12 @@ impl Talk {
             let speech = self.speeches.entry(line.to).or_default();
             *speech = (*speech + 1) % 128;
         }
+    }
+
+    /// The microphone has been opened again, and nobody has counted how long that took. In the
+    /// same speech an original would take all that follows for late and throw it away.
+    pub fn begin_anew(&mut self) {
+        self.hang_up(|line| line.has_begun);
     }
 
     /// So many pieces will never come. The listeners take the numbers for the time.
@@ -967,6 +988,27 @@ mod tests {
     }
 
     #[test]
+    fn a_microphone_that_is_opened_again_begins_a_new_speech() {
+        let mut party = Party::new(&[HOST, ANN, BOB]);
+        party.say(ANN, &[HOST], &[1]);
+        // Bob waits for the first word, which has not been recorded yet.
+        let now = party.now;
+        let talk = &mut party.seats.get_mut(&ANN).unwrap().talk;
+        talk.address(now, &[HOST, BOB]);
+        talk.begin_anew();
+        assert!(talk.is_speaking());
+        party.say(ANN, &[HOST, BOB], &[2]);
+        party.run(0.1);
+        let mut heard = |player| -> Vec<(u8, u16)> {
+            let heard = party.take_heard(player);
+            let pieces = heard.iter().map(|piece| (piece.speech, piece.count));
+            pieces.collect()
+        };
+        assert_eq!(heard(HOST), [(0, 0), (1, 1)]);
+        assert_eq!(heard(BOB), [(0, 1)]);
+    }
+
+    #[test]
     fn the_server_helps_when_two_players_cannot_reach_each_other() {
         let mut party = Party::new(&[HOST, ANN, BOB, CARL]);
         party.lobby.block(ANN, BOB, true);
@@ -1054,10 +1096,23 @@ mod tests {
         for player in [HOST, ANN, BOB] {
             assert_eq!(party.talk(player).seat.unwrap().session, session);
         }
-        party.say(ANN, &[HOST, BOB], &[1]);
-        party.run(0.1);
-        assert_eq!(party.take_heard(HOST).len(), 1);
-        assert_eq!(party.take_heard(BOB).len(), 1);
+        let hears = |party: &mut Party, text: &str| {
+            party.say(ANN, &[HOST, BOB], &[1]);
+            party.run(0.1);
+            assert_eq!(party.take_heard(HOST).len(), 1, "{text}");
+            assert_eq!(party.take_heard(BOB).len(), 1, "{text}");
+        };
+        hears(&mut party, "the server is new");
+
+        // Somebody who was cut off for a moment asks for a number and gets one.
+        party.lobby.block(ANN, HOST, true);
+        party.run(0.5);
+        assert!(party.talk(ANN).needs_seat);
+        party.lobby.block(ANN, HOST, false);
+        party.run(26.0);
+        assert!(!party.talk(ANN).needs_seat);
+        assert_eq!(party.talk(ANN).seat.unwrap().session, session);
+        hears(&mut party, "Ann was away");
 
         // Whoever has nobody to talk to has nothing to lose.
         let ann = &mut party.seats.get_mut(&ANN).unwrap().talk;

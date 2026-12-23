@@ -14,10 +14,10 @@ use bevy::{
     prelude::*,
 };
 use cpal::{
-    DeviceId, StreamError,
+    StreamError,
     traits::{DeviceTrait, HostTrait},
 };
-use fps_controller::voice::microphone::name_of;
+use fps_controller::voice::microphone::{is_same, name_of};
 use rodio::{
     DeviceSinkBuilder, DeviceSinkError, MixerDeviceSink, Player, Source,
     mixer::{Mixer, MixerSource, mixer},
@@ -184,7 +184,7 @@ impl Source for Tap {
 
 /// A sound device that is open.
 struct Device {
-    id: Option<DeviceId>,
+    device: cpal::Device,
     has_failed: Arc<AtomicBool>,
     /// When it was last seen to play.
     moment: Instant,
@@ -198,7 +198,7 @@ fn default_device() -> Option<cpal::Device> {
 impl Device {
     fn open(desk: &Arc<Desk>) -> Result<Self, DeviceSinkError> {
         let device = default_device().ok_or(DeviceSinkError::NoDevice)?;
-        let (id, name) = (device.id().ok(), name_of(&device));
+        let name = name_of(&device);
         let has_failed = Arc::new(AtomicBool::new(false));
         let flag = has_failed.clone();
         let fail = move |error: StreamError| {
@@ -206,7 +206,7 @@ impl Device {
                 flag.store(true, Ordering::Relaxed);
             }
         };
-        let stream = DeviceSinkBuilder::from_device(device)?.with_error_callback(fail);
+        let stream = DeviceSinkBuilder::from_device(device.clone())?.with_error_callback(fail);
         let mut stream = stream.open_sink_or_fallback()?;
         stream.log_on_drop(false);
         let channels = stream.config().channel_count();
@@ -215,7 +215,7 @@ impl Device {
         stream.mixer().add(Tap::new(desk, channels));
         info!("Sound: playing on \"{name}\", {channels} channels");
         Ok(Self {
-            id,
+            device,
             has_failed,
             moment: Instant::now(),
             _stream: stream,
@@ -227,10 +227,9 @@ impl Device {
         if desk.is_read.swap(false, Ordering::Relaxed) {
             self.moment = Instant::now();
         }
-        let default = default_device().and_then(|device| device.id().ok());
         self.has_failed.load(Ordering::Relaxed)
             || self.moment.elapsed() > STILL
-            || default.is_some_and(|default| self.id.as_ref() != Some(&default))
+            || default_device().is_some_and(|default| !is_same(&default, &self.device))
     }
 }
 

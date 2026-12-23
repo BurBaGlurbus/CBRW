@@ -150,11 +150,16 @@ impl Online {
         let eyes = eyes.filter(|_| can_speak);
         let listeners = eyes.zip(self.client.round());
         let listeners = listeners.map(|(eyes, round)| round.listeners(vector(eyes)));
+        let listeners = listeners.unwrap_or_default();
         let VoiceChat { talk, now, .. } = &mut self.voice;
+        if pieces.is_new {
+            talk.begin_anew();
+            talk.address(*now, &listeners);
+        }
         talk.skip(pieces.skipped);
         for sound in &pieces.sounds {
             talk.speak(&mut *self.link, sound);
         }
-        talk.address(*now, &listeners.unwrap_or_default());
+        talk.address(*now, &listeners);
     }
 }

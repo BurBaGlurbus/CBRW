@@ -12,6 +12,8 @@ use super::clean::{BLOCK, Cleaner};
 use super::resample::Resampler;
 use super::speech::{FRAME, Packer, RATE};
 use bevy::log::{info, warn};
+#[cfg(windows)]
+use cpal::platform::DeviceInner;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, StreamError};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -61,6 +63,9 @@ impl Desk {
 /// Pieces of speech in the order of their recording.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Pieces {
+    /// The microphone has been opened since the last time. Nobody has counted how long that
+    /// took, so nothing before them belongs to the same speech.
+    pub is_new: bool,
     /// So many before them have been given up.
     pub skipped: u16,
     pub sounds: Vec<Vec<u8>>,
@@ -103,7 +108,12 @@ impl Microphone {
         let result = thread.spawn(move || {
             while Arc::strong_count(&own) > 1 {
                 own.has_voice.store(false, Ordering::Relaxed);
-                // Devices can deliver anything, and the codec is not written in Rust.
+                let mut pieces = own.pieces();
+                pieces.give_up();
+                pieces.is_new = true;
+                drop(pieces);
+                // Devices can deliver anything, and the codec was translated from C, so a
+                // mistake in it is a panic.
                 let result = catch_unwind(AssertUnwindSafe(|| listen(&own)));
                 if let Err(problem) = result.unwrap_or_else(|_| Err("this program failed".into())) {
                     warn!("Voice chat: the microphone does not work: {problem}");
@@ -163,9 +173,22 @@ pub fn name_of(device: &Device) -> String {
     whole.map_or(description.name(), String::as_str).into()
 }
 
-fn is_another(device: &Device) -> bool {
-    let default = default_device().and_then(|default| default.id().ok());
-    default.is_some_and(|default| device.id().is_ok_and(|id| id != default))
+/// Whether two of them are the same device. Their ids would tell that as well, but `cpal` never
+/// frees the text that it gets from Windows for one.
+#[cfg(windows)]
+pub fn is_same(one: &Device, other: &Device) -> bool {
+    let DeviceInner::Wasapi(one) = one.as_inner();
+    let DeviceInner::Wasapi(other) = other.as_inner();
+    one == other
+}
+
+/// Whether two of them are the same device.
+#[cfg(not(windows))]
+pub fn is_same(one: &Device, other: &Device) -> bool {
+    match (one.id(), other.id()) {
+        (Ok(one), Ok(other)) => one == other,
+        _ => true,
+    }
 }
 
 /// Runs until nobody holds the other end of `desk`, or until the system uses another
@@ -199,7 +222,7 @@ fn listen(desk: &Arc<Desk>) -> Result<(), String> {
         }
         if looked.elapsed() > LOOK_FOR_ANOTHER {
             looked = Instant::now();
-            if is_another(&device) {
+            if default_device().is_some_and(|default| !is_same(&default, &device)) {
                 break;
             }
         }
@@ -552,9 +575,14 @@ mod tests {
                 );
                 thread::sleep(Duration::from_millis(1));
             }
+            microphone.take()
         };
         // The system uses another one by default, and then there is none any more.
-        wait(Microphone::start(|_| {
+        let pieces = wait(Microphone::start(|desk| {
+            let mut pieces = desk.pieces();
+            assert!(pieces.is_new && pieces.sounds.is_empty());
+            pieces.push(vec![1]);
+            pieces.is_new = false;
             if TIMES.fetch_add(1, Ordering::Relaxed) < 2 {
                 Ok(())
             } else {
@@ -562,6 +590,7 @@ mod tests {
             }
         }));
         assert_eq!(TIMES.load(Ordering::Relaxed), 3);
+        assert_eq!((pieces.skipped, pieces.sounds), (2, vec![vec![1]]));
         wait(Microphone::start(|_| panic!("on purpose")));
     }
 
