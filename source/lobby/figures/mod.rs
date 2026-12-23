@@ -15,12 +15,14 @@ mod names;
 mod outline;
 mod players;
 mod skeleton;
+mod wardrobe;
 mod winner;
 
 pub use crab::CrabHips;
 pub use hand::{CarryItem, WICK};
 pub use models::{Fx, Models, Workshop};
 pub use players::{Doll, PoseDolls};
+pub use wardrobe::Dyes;
 pub use winner::Dancer;
 
 use super::{Panel, is_online};

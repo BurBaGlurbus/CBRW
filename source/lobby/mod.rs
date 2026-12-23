@@ -198,7 +198,54 @@ fn stay_silent(mut settings: ResMut<GameSettings>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::state::app::StatesPlugin;
+    use crate::{settings, sound, ui};
+    use bevy::{
+        audio::AudioPlugin,
+        ecs::schedule::Schedules,
+        log::LogPlugin,
+        render::{
+            RenderPlugin,
+            settings::{RenderCreation, WgpuSettings},
+        },
+        state::app::StatesPlugin,
+        winit::WinitPlugin,
+    };
+
+    /// A system that asks twice for the same thing ends the program, but only when its schedule
+    /// runs for the first time. That of the win screen would do so after a whole game.
+    #[test]
+    fn every_system_gets_what_it_asks_for() {
+        let without_graphics = WgpuSettings {
+            backends: None,
+            ..default()
+        };
+        let drawing = RenderPlugin {
+            render_creation: RenderCreation::Automatic(Box::new(without_graphics)),
+            ..default()
+        };
+        let plugins = DefaultPlugins
+            .set(drawing)
+            .disable::<WinitPlugin>()
+            .disable::<AudioPlugin>()
+            .disable::<LogPlugin>();
+        let mut app = App::new();
+        app.add_plugins(plugins).init_state::<AppMode>();
+        sound::install(&mut app);
+        ui::caption::install(&mut app);
+        ui::writing::install(&mut app);
+        ui::fade::install(&mut app);
+        ui::hover::install(&mut app);
+        settings::ui::install(&mut app);
+        install(&mut app);
+        preview::install(&mut app);
+        monkey::install(&mut app);
+        pace::install(&mut app);
+        let world = app.world_mut();
+        let mut schedules = world.remove_resource::<Schedules>().unwrap();
+        for (_, schedule) in schedules.iter_mut() {
+            schedule.initialize(world).unwrap();
+        }
+    }
 
     #[test]
     fn no_window_outlives_its_scene() {

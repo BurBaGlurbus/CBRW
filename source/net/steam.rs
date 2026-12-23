@@ -4,10 +4,14 @@
 //! Steam calls back while [`Client::run_callbacks`] holds its locks, so the callbacks here
 //! only put a [`Notice`] into a queue and [`Steam::poll`] acts on it afterwards.
 
+mod items;
+
 use super::lobby::{self, Lobbies, LobbyEvent, LobbyInfo, Search, Visibility, key};
+use super::outfit::Worn;
 use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId, short};
 use super::transport::{Connection, Incoming, Link};
 use bevy::log::{info, warn};
+use items::Lists;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -136,6 +140,8 @@ struct Opening {
 
 /// The connection to the running Steam client.
 pub struct Steam {
+    /// Goes before the client, because it gives Steam's answers back.
+    lists: Lists,
     client: Client,
     messages: NetworkingMessages,
     notices: Notices,
@@ -197,8 +203,10 @@ impl Steam {
         });
         info!("Steam knows this program as Crab Game from now on");
 
+        let me = client.user().steam_id().raw();
         Ok(Self {
-            me: client.user().steam_id().raw(),
+            lists: Lists::new(me),
+            me,
             client,
             messages,
             notices,
@@ -274,6 +282,7 @@ impl Steam {
             silent_since: None,
         });
         self.refresh_members();
+        self.lists.start_again();
         Some(LobbyEvent::Entered(self.info(entered.lobby)))
     }
 
@@ -397,6 +406,7 @@ impl Lobbies for Steam {
             self.refresh_members();
         }
         self.answer_requests();
+        self.lists.update();
         events
     }
 
@@ -651,6 +661,18 @@ impl Link for Steam {
 
     fn close(&mut self, player: PlayerId) {
         close_session(player);
+    }
+
+    fn own_outfit(&self) -> Vec<u8> {
+        self.lists.own.clone()
+    }
+
+    fn read_outfit(&mut self, owner: PlayerId, list: Vec<u8>) {
+        self.lists.ask(owner, list);
+    }
+
+    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+        std::mem::take(&mut self.lists.read)
     }
 }
 

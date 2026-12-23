@@ -27,6 +27,7 @@ use fps_controller::{
     net::{
         client::News,
         convert::{look_along, rotation, vector},
+        outfit::Worn,
         round::Effect,
     },
     online::{Online, OnlineNews, level::OfMap},
@@ -188,8 +189,8 @@ impl Progress {
 pub struct Ceremony {
     name: String,
     prize: u64,
-    /// The game knows what the winner wears.
-    is_dressed: bool,
+    /// What the winner is known to wear.
+    outfit: Option<Vec<Worn>>,
     loader: Option<JoinHandle<io::Result<LoadedMap>>>,
     /// Begins when everything stands.
     progress: Option<Progress>,
@@ -257,11 +258,10 @@ fn hear(
     // A loader cannot be stopped, and a changed host may name winners all the time.
     let loader = ceremony.and_then(|mut ceremony| ceremony.loader.take());
     let loader = loader.unwrap_or_else(|| thread::spawn(|| scene::load(PLAYGROUND, |_| ())));
-    let player = online.round().and_then(|round| round.player(winner));
     commands.insert_resource(Ceremony {
         name: online.link().name(winner),
         prize,
-        is_dressed: winner == online.me() || player.is_some_and(|player| player.is_dressed),
+        outfit: online.client().outfit(winner).map(<[Worn]>::to_vec),
         loader: Some(loader),
         progress: None,
         lamp: Vec::new(),
@@ -342,7 +342,9 @@ fn begin(
         );
         let winner = commands.spawn(winner).id();
         let name = &ceremony.name;
-        let dancer = Dancer::new(models, &mut commands, winner, name, ceremony.is_dressed);
+        let outfit = ceremony.outfit.as_deref();
+        let dyes = &mut assets.paints.plain;
+        let dancer = Dancer::new(models, &mut commands, dyes, winner, name, outfit);
         commands.entity(winner).insert(dancer);
     }
     camera.clear_color = ClearColorConfig::Custom(SKY);

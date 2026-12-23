@@ -61,6 +61,7 @@ CBRW/
     │   ├── wire.rs, packet.rs   # Byte layout and every packet
     │   ├── transport.rs         # What the protocol needs of a network; a lobby in memory
     │   ├── steam.rs, lobby.rs   # The real thing: Steam lobbies and messages, server list
+    │   ├── outfit.rs            # What everybody wears, as lists that Steam has signed
     │   ├── session.rs           # Join, load, spawn, follow the host from map to map
     │   ├── client.rs, round.rs  # One player: what they may do, and what they know of the round
     │   ├── movement.rs          # When movement is sent, and how that of others is smoothed
@@ -76,7 +77,7 @@ CBRW/
     │   ├── browser.rs, hosting.rs, pause.rs, chat.rs, ...  # The windows
     │   ├── journey.rs, loading.rs, winner.rs               # From map to map to the win screen
     │   ├── hud/                 # Health, clock, items, panels of the modes, player list
-    │   ├── figures/             # Players, items, name tags, outlines, crab, bodies
+    │   ├── figures/             # Players and their clothes, items, name tags, crab, bodies
     │   ├── effects/             # Music, sounds, shots, damage numbers, steps of others
     │   └── demo.rs, preview.rs  # The made-up lobby and the automatic tour
     ├── sound/                   # Shared PCM audio decoding, UI SFX, and menu music handles
@@ -119,7 +120,8 @@ The first time you open one of these windows, the program reads the pictures, so
 - **Join**: choose a lobby in the list, or enter its number. **Host**: choose a name, the number of players, who can see the lobby, and the maps and modes to draw from. The pause menu copies the lobby's number and invites friends.
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
 - **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone.
-- All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Voice chat, cosmetics, and money do not exist here.
+- All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Voice chat and money do not exist here.
+- Everybody wears their Steam items. You wear what you have put on in the original; this program has no page to change it.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
 - The console says what happens on the way into a lobby: which map the host names, who is connected, and why a connection fails. `NOTES.md` ("The first test with the original") explains the lines.
 - What was tested: the protocol against the decompiled original, and whole games between copies of this program. A lobby shared with the original has not been tested yet; start with a private one among friends.

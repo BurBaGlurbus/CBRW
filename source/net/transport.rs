@@ -1,6 +1,7 @@
 //! What the protocol needs from the network, so that the same session code runs over Steam
 //! ([`super::steam`]) and over a lobby inside one process ([`MemoryLobby`]) in the tests.
 
+use super::outfit::{Look, Worn};
 use super::packet::{Delivery, PlayerId};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -66,6 +67,21 @@ pub trait Link: Send + Sync {
     /// Ends the connection to a player (`SteamManager.StopP2P` `0x114F9D0`). What is still on
     /// its way to them gets lost.
     fn close(&mut self, player: PlayerId);
+
+    /// The list of what this player wears, signed by Steam. It is empty until Steam has made it.
+    fn own_outfit(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    /// Asks Steam what stands on the list of a player. The answer comes with
+    /// [`outfits`](Self::outfits).
+    fn read_outfit(&mut self, _owner: PlayerId, _list: Vec<u8>) {}
+
+    /// The lists that have been read since the last call. A list that is damaged or belongs to
+    /// somebody else is not among them.
+    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+        Vec::new()
+    }
 }
 
 /// A lobby inside one process. Clones share the same lobby.
@@ -78,6 +94,8 @@ struct LobbyState {
     names: HashMap<PlayerId, String>,
     data: HashMap<String, String>,
     departures: HashMap<PlayerId, u32>,
+    /// What the players wear, as [`signed`] lists.
+    outfits: HashMap<PlayerId, Vec<u8>>,
     inbox: HashMap<PlayerId, VecDeque<Incoming>>,
     /// How many seconds a message to somebody else needs, at least and at most. Without it
     /// everything is there at once.
@@ -155,6 +173,29 @@ fn pair(a: PlayerId, b: PlayerId) -> (PlayerId, PlayerId) {
     (a.min(b), a.max(b))
 }
 
+/// Stands for a list that Steam has signed: its owner, then a line for every item with its
+/// number and its tags.
+pub fn signed(owner: PlayerId, items: &[(i32, &str)]) -> Vec<u8> {
+    let items = items.iter().map(|(item, tags)| format!("\n{item} {tags}"));
+    format!("{owner}{}", items.collect::<String>()).into_bytes()
+}
+
+/// Reads a [`signed`] list. Like Steam, it only believes the owner.
+fn read_signed(owner: PlayerId, list: &[u8]) -> Option<Vec<Worn>> {
+    let mut lines = str::from_utf8(list).ok()?.lines();
+    if lines.next()? != owner.to_string() {
+        return None;
+    }
+    let items = lines.map(|line| {
+        let (item, tags) = line.split_once(' ')?;
+        Some(Worn {
+            item: item.parse().ok()?,
+            look: Look::read(tags),
+        })
+    });
+    items.collect()
+}
+
 impl MemoryLobby {
     pub fn new() -> Self {
         Self::default()
@@ -180,7 +221,13 @@ impl MemoryLobby {
         MemoryLink {
             me: player,
             lobby: self.clone(),
+            read: Vec::new(),
         }
+    }
+
+    /// Lets a player wear these items, each with its number and its tags.
+    pub fn dress(&self, player: PlayerId, items: &[(i32, &str)]) {
+        self.state().outfits.insert(player, signed(player, items));
     }
 
     /// Removes a player. When the owner leaves, Steam gives the lobby to somebody else.
@@ -235,6 +282,8 @@ impl MemoryLobby {
 pub struct MemoryLink {
     me: PlayerId,
     lobby: MemoryLobby,
+    /// The lists that have been read and not been fetched.
+    read: Vec<(PlayerId, Vec<Worn>)>,
 }
 
 impl Link for MemoryLink {
@@ -335,6 +384,20 @@ impl Link for MemoryLink {
         if let Some(inbox) = lobby.inbox.get_mut(&player) {
             inbox.retain(|message| message.from != self.me);
         }
+    }
+
+    fn own_outfit(&self) -> Vec<u8> {
+        let lobby = self.lobby.state();
+        lobby.outfits.get(&self.me).cloned().unwrap_or_default()
+    }
+
+    fn read_outfit(&mut self, owner: PlayerId, list: Vec<u8>) {
+        let items = read_signed(owner, &list);
+        self.read.extend(items.map(|items| (owner, items)));
+    }
+
+    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+        std::mem::take(&mut self.read)
     }
 }
 

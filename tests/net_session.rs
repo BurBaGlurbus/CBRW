@@ -8,7 +8,7 @@ use fps_controller::net::packet::{
     LoadingState, PeerPacket, PlayerId,
 };
 use fps_controller::net::session::{Event, Leaving, Session, Stage};
-use fps_controller::net::transport::{Incoming, Link, MemoryLink, MemoryLobby};
+use fps_controller::net::transport::{Incoming, Link, MemoryLink, MemoryLobby, signed};
 use fps_controller::net::wire::Blob;
 
 const HOST: PlayerId = 1;
@@ -224,6 +224,30 @@ fn a_host_gets_the_cosmetics_whenever_it_asks() {
             [ClientPacket::SerializedInventory { .. }]
         ));
     }
+}
+
+#[test]
+fn the_host_hears_when_the_clothes_have_changed() {
+    let mut scene = Scene::new();
+    scene.join();
+    scene.run(3.0);
+    let told = |scene: &Scene| {
+        let requests = scene.requests().into_iter();
+        let lists = requests.filter_map(|packet| match packet {
+            ClientPacket::SerializedInventory { inventory } => Some(inventory.0),
+            _ => None,
+        });
+        lists.collect::<Vec<_>>()
+    };
+    assert_eq!(told(&scene), [] as [Vec<u8>; 0]);
+    // Steam needs a moment to sign a list.
+    let clothes = [(200, "color:red"), (600, "")];
+    scene.lobby.dress(ME, &clothes);
+    scene.run(3.0);
+    assert_eq!(told(&scene), [signed(ME, &clothes)]);
+    scene.host_says(&HostPacket::RequestCosmetics);
+    scene.run(3.0);
+    assert_eq!(told(&scene), [signed(ME, &clothes)]);
 }
 
 #[test]

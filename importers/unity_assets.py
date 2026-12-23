@@ -287,7 +287,8 @@ class Assets:
 
     @cache
     def _binding(self, bank_key, file_id, path_id):
-        """Weights, bone numbers and bind poses of a skinned mesh."""
+        """Weights, bone numbers and bind poses of a skinned mesh, or nothing if it names no
+        bones. Where every corner hangs on one bone only, Unity leaves the weights out."""
         _, obj = self.loader.get_obj(bank_key, file_id, path_id)
         mesh = MeshHandler(obj.read())
         mesh.process()
@@ -295,10 +296,11 @@ class Assets:
             np.array([[pose[f"e{row}{column}"] for column in range(4)] for row in range(4)])
             for pose in obj.read_typetree()["m_BindPose"]
         ]
-        if not mesh.m_BoneWeights:
+        if not mesh.m_BoneIndices:
             return None
-        weights = np.array(mesh.m_BoneWeights, dtype=np.float64)
-        return weights, np.array(mesh.m_BoneIndices, dtype=np.int32), np.array(poses)
+        bones = np.array(mesh.m_BoneIndices, dtype=np.int32).reshape(len(mesh.m_Vertices), -1)
+        weights = np.array(mesh.m_BoneWeights or np.ones(bones.shape), dtype=np.float64)
+        return weights, bones, np.array(poses)
 
     def posed_geometry(self, scene, renderer):
         """A `SkinnedMeshRenderer` in Unity's world, with its bones as they stand in the file."""
@@ -509,6 +511,7 @@ SCRIPTS = {
     232: "WaterSplash",
     237: "JumpPad",
     345: "ReadyDisplay",
+    380: "CosmeticItem",
     391: "GameModeTimer",
     393: "GlassManager",
     424: "ScoreVisuals",

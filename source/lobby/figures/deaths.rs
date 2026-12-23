@@ -5,6 +5,7 @@
 use super::{
     models::{Figure, Joint, Models, Puppet, Workshop},
     skeleton::Skeleton,
+    wardrobe::{Clothes, Dyes, Fit},
 };
 use crate::lobby::is_online;
 use avian3d::prelude::*;
@@ -14,6 +15,7 @@ use fps_controller::{
     net::{
         client::News,
         convert::vector,
+        outfit::Worn,
         round::{Effect, Remains},
     },
     online::{
@@ -72,10 +74,6 @@ const STIFF: [&str; 9] = [
     "Fingers.L_end",
     "Fingers.R_end",
 ];
-/// The object "HatRend (2)" on the head, in its axes. It falls like a bone, with or without a
-/// hat.
-const HAT: Vec3 = Vec3::new(0.0, 1.4139, -0.046);
-
 /// `ScrollingGroundCollider.OnCollisionStay` `0x14CCB00`: the ground that rushes past the Toxic
 /// Train carries away what falls on it with so many newtons, and after so many seconds all of
 /// it is gone.
@@ -207,10 +205,18 @@ fn hinge(above: Entity, below: Entity, seat: Vec3, turn: Quat) -> SphericalJoint
 }
 
 /// Drops the bones of a figure that stands like in the files: the animation has no say any more.
-fn drop_bones(figure: &Figure, commands: &mut Commands, body: Transform, velocity: Vec3) -> Puppet {
+/// The hat falls like a bone, whether the player wears one or not.
+fn drop_bones(
+    figure: &Figure,
+    fit: Fit,
+    commands: &mut Commands,
+    body: Transform,
+    velocity: Vec3,
+) -> Puppet {
     let player = commands.spawn_empty().id();
     let mut skeleton = Skeleton::new(figure);
     skeleton.places[0].translation = FALLEN;
+    fit.lift(figure, &mut skeleton.places);
     let mut balls: Vec<Option<Ball>> = Vec::with_capacity(figure.nodes.len());
     let mut nodes: Vec<Entity> = Vec::with_capacity(figure.nodes.len());
     for (number, node) in figure.nodes.iter().enumerate() {
@@ -225,17 +231,12 @@ fn drop_bones(figure: &Figure, commands: &mut Commands, body: Transform, velocit
         if let (Some(above), Some(ball)) = (&above, &ball) {
             above.hold(commands, ball);
         }
-        if let (Some(head), "Head") = (&ball, name) {
-            let hat = whole * Transform::from_translation(HAT);
-            let hat = Ball::drop(commands, player, hat, RADIUS, velocity);
-            head.hold(commands, &hat);
-        }
         let mut joint = commands.spawn(Joint);
         match (ball, node.parent) {
             (Some(ball), _) => {
                 joint.insert((Transform::from_scale(whole.scale), ChildOf(ball.entity)))
             }
-            (None, Some(parent)) => joint.insert((node.place, ChildOf(nodes[parent]))),
+            (None, Some(parent)) => joint.insert((skeleton.places[number], ChildOf(nodes[parent]))),
             (None, None) => joint.insert((whole, PieceOf(player))),
         };
         nodes.push(joint.id());
@@ -244,16 +245,20 @@ fn drop_bones(figure: &Figure, commands: &mut Commands, body: Transform, velocit
     Puppet { nodes }
 }
 
-fn fall(models: &Models, commands: &mut Commands, body: Transform, velocity: Vec3) {
-    let puppet = drop_bones(&models.player, commands, body, velocity);
-    for skin in &models.player.skins {
-        let coat = match skin.name.as_str() {
-            "hair" => Some(models.hair()),
-            "shirt" => Some(models.fallen_shirt()),
-            _ => None,
-        };
-        models.dress(skin, &puppet, commands, |usual, mesh| {
-            coat.unwrap_or(usual).put_on(mesh);
+fn fall(
+    models: &Models,
+    commands: &mut Commands,
+    dyes: &mut Dyes,
+    outfit: &[Worn],
+    body: Transform,
+    velocity: Vec3,
+) {
+    let fit = Fit::of(models, outfit);
+    let puppet = drop_bones(&models.player, fit, commands, body, velocity);
+    Clothes::new(models, &puppet, commands).change(outfit, models, &puppet, commands, dyes);
+    if let Some(shirt) = models.player.skin("shirt") {
+        models.dress(shirt, &puppet, commands, |_, mesh| {
+            models.fallen_shirt().put_on(mesh);
         });
     }
 }
@@ -262,6 +267,7 @@ fn leave_remains(
     mut commands: Commands,
     online: Res<Online>,
     workshop: Res<Workshop>,
+    mut dyes: ResMut<Dyes>,
     mut news: MessageReader<OnlineNews>,
 ) {
     let (Some(round), Some(models)) = (online.round(), workshop.models()) else {
@@ -283,7 +289,8 @@ fn leave_remains(
             Remains::Parts => burst(models, &mut commands, body),
             Remains::Body => {
                 let velocity = vector(direction).normalize_or_zero() * -FALL_SPEED;
-                fall(models, &mut commands, body, velocity);
+                let outfit = online.client().outfit(player).unwrap_or_default();
+                fall(models, &mut commands, &mut dyes, outfit, body, velocity);
             }
         }
     }
@@ -451,7 +458,7 @@ mod tests {
         let mut app = world();
         let body = Transform::from_xyz(0.0, height, 0.0);
         order(&mut app, |commands| {
-            drop_bones(figure, commands, body, velocity);
+            drop_bones(figure, Fit::default(), commands, body, velocity);
         });
         let mut joints = app.world_mut().query::<&SphericalJoint>();
         let joints: Vec<SphericalJoint> = joints.iter(app.world()).cloned().collect();
@@ -500,6 +507,7 @@ mod tests {
             ("Hand.L", Some(10), [-0.9, 0.0, 0.0]),
             ("Upper Arm.R", Some(7), [0.45, 0.1, 0.0]),
             ("Hand.R", Some(12), [0.9, 0.0, 0.0]),
+            ("HatRend  (1)", Some(8), [0.0, 0.48, -0.016]),
         ];
         const SIZE: f32 = 0.34;
         let nodes = bones.map(|(name, parent, place)| {
@@ -542,7 +550,7 @@ mod tests {
         let figure = simple_figure();
         order(&mut app, |commands| {
             let body = Transform::from_xyz(0.0, 1.9, 0.0);
-            drop_bones(&figure, commands, body, Vec3::ZERO);
+            drop_bones(&figure, Fit::default(), commands, body, Vec3::ZERO);
         });
         run(&mut app, 2.0);
         let world = app.world_mut();
@@ -559,7 +567,8 @@ mod tests {
         let mut app = world();
         let figure = simple_figure();
         order(&mut app, |commands| {
-            drop_bones(&figure, commands, Transform::IDENTITY, Vec3::ZERO);
+            let body = Transform::IDENTITY;
+            drop_bones(&figure, Fit::default(), commands, body, Vec3::ZERO);
         });
         run(&mut app, 0.1);
         assert!(count_remains(&mut app) > 0);
@@ -577,14 +586,14 @@ mod tests {
         let mut nodes = Vec::new();
         order(&mut app, |commands| {
             let body = Transform::from_xyz(1.0, 2.0, 3.0);
-            nodes = drop_bones(&figure, commands, body, Vec3::ZERO).nodes;
+            nodes = drop_bones(&figure, Fit::default(), commands, body, Vec3::ZERO).nodes;
         });
         app.world_mut().flush();
         assert_eq!(nodes.len(), figure.nodes.len());
         let world = app.world_mut();
         let mut balls = world.query_filtered::<(), With<Bone>>();
-        // Every node but the first one and the eye, and the hat.
-        assert_eq!(balls.iter(world).count(), figure.nodes.len() - 2 + 1);
+        // Every node but the first one and the eye.
+        assert_eq!(balls.iter(world).count(), figure.nodes.len() - 2);
         let places = world.run_system_cached_with(
             |nodes: In<Vec<Entity>>, places: TransformHelper| -> Vec<Vec3> {
                 let place = |&node| places.compute_global_transform(node).unwrap();

@@ -53,7 +53,7 @@ pub enum Cover {
 
 /// The original mixes colours as they are written (`m_ActiveColorSpace` is gamma), but Bevy
 /// mixes light.
-const GAMMA: f32 = 2.2;
+pub const GAMMA: f32 = 2.2;
 
 impl Cover {
     /// The light and the opacity with which a colour gives the original's result over black
@@ -139,6 +139,11 @@ fn unpack_relief(pixels: &mut [u8], strength: f32) {
     }
 }
 
+/// `_Glossiness` of Unity's standard shader, seen from the other side.
+pub fn roughness(gloss: f32) -> f32 {
+    (1.0 - gloss).clamp(0.12, 1.0)
+}
+
 /// Reads textures. Several surfaces share them.
 pub struct Textures {
     root: PathBuf,
@@ -221,7 +226,7 @@ impl Look {
                 unlit: paint.unlit,
                 base_color: Color::srgba(red, green, blue, alpha),
                 flip_normal_map_y: true,
-                perceptual_roughness: (1.0 - paint.gloss).clamp(0.12, 1.0),
+                perceptual_roughness: roughness(paint.gloss),
                 metallic: paint.metallic.clamp(0.0, 1.0),
                 emissive: LinearRgba::new(glow_red, glow_green, glow_blue, 1.0),
                 alpha_mode,

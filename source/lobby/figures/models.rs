@@ -38,7 +38,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 8;
+const FORMAT: u32 = 9;
 
 /// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
 /// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
@@ -52,6 +52,9 @@ struct PartData {
     vertices: [usize; 2],
     corners: [usize; 2],
     material: usize,
+    /// See [`Part::is_tinted`].
+    #[serde(default)]
+    is_tinted: bool,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +140,42 @@ struct ItemData {
     tip: Option<Vec3>,
 }
 
+/// Where something is worn (`CosmeticItem.Type`).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    Hair,
+    Hat,
+    Face,
+    Shoes,
+    Top,
+    Backpack,
+}
+
+impl Place {
+    pub const COUNT: usize = Self::Backpack as usize + 1;
+}
+
+/// Something to wear. Only a hat has no joints.
+#[derive(Deserialize)]
+struct GarmentData {
+    kind: Place,
+    #[serde(default)]
+    joints: Vec<usize>,
+    #[serde(default)]
+    poses: Vec<Mat4>,
+    parts: Vec<PartData>,
+    branded: Vec<PartData>,
+    #[serde(default)]
+    hat_place: Vec3,
+    #[serde(default)]
+    sinks: f32,
+    #[serde(default)]
+    stays: bool,
+    #[serde(default)]
+    height: f32,
+}
+
 /// The numbers of two materials for every team: sweater and trousers.
 type TeamClothes = Vec<[usize; 2]>;
 
@@ -145,7 +184,6 @@ type TeamClothes = Vec<[usize; 2]>;
 struct Clothes {
     tile_drive: TeamClothes,
     dodgeball: TeamClothes,
-    hair: usize,
     fallen_shirt: usize,
 }
 
@@ -218,6 +256,7 @@ pub struct Decals {
 #[derive(Deserialize)]
 struct Contents {
     figures: FiguresData,
+    wardrobe: HashMap<i32, GarmentData>,
     clothes: Clothes,
     items: Vec<ItemData>,
     things: Things<Vec<PartData>>,
@@ -229,9 +268,17 @@ struct Contents {
 }
 
 /// A mesh with one material.
-struct Part {
+pub struct Part {
     mesh: Handle<Mesh>,
-    coat: Coat,
+    pub coat: Coat,
+    /// This part takes the colour on that a player's own copy of the thing has.
+    pub is_tinted: bool,
+}
+
+impl Part {
+    pub fn put_on(&self, mesh: &mut EntityCommands) {
+        self.coat.put_on(mesh);
+    }
 }
 
 /// Where the parts of something are in the list of all parts.
@@ -257,6 +304,29 @@ pub struct Skin {
 pub struct Thing {
     pub node: usize,
     pub parts: Parts,
+}
+
+/// How a thing to wear hangs on a player.
+pub enum Shape {
+    /// It bends with the body.
+    Soft(Skin),
+    /// It hangs on the node of the hats.
+    Stiff(Parts),
+}
+
+/// Something to wear (`CosmeticItem`).
+pub struct Garment {
+    pub place: Place,
+    /// As it usually is, and with the logo of a brand.
+    pub shapes: [Shape; 2],
+    /// Hair moves a hat so far.
+    pub hat_place: Vec3,
+    /// How far a hat may sink into the hair.
+    pub sinks: f32,
+    /// This hat sits at the same place on all hair.
+    pub stays: bool,
+    /// How high a hat is.
+    pub height: f32,
 }
 
 /// What a motion does with one node, frame by frame.
@@ -312,6 +382,7 @@ pub struct Piece {
 pub struct Models {
     parts: Vec<Part>,
     surfaces: Vec<Surface>,
+    wardrobe: HashMap<i32, Garment>,
     clothes: Clothes,
     bind_poses: Vec<Handle<SkinnedMeshInverseBindposes>>,
     pub player: Figure,
@@ -327,11 +398,19 @@ pub struct Models {
     pub swing: NodeMotion,
 }
 
-/// What the thread has read. Meshes know their material by its number.
+/// A mesh with the number of its material.
+struct RawPart {
+    mesh: Mesh,
+    material: usize,
+    is_tinted: bool,
+}
+
+/// What the thread has read.
 struct Read {
-    meshes: Vec<(Mesh, usize)>,
+    meshes: Vec<RawPart>,
     bind_poses: Vec<Vec<Mat4>>,
     looks: Vec<Look>,
+    wardrobe: HashMap<i32, Garment>,
     clothes: Clothes,
     images: Vec<Image>,
     player: Figure,
@@ -385,7 +464,7 @@ struct Reader {
     skinned: Vec<SkinVertex>,
     corners: Vec<u32>,
     clips: Vec<f32>,
-    meshes: Vec<(Mesh, usize)>,
+    meshes: Vec<RawPart>,
     bind_poses: Vec<Vec<Mat4>>,
 }
 
@@ -422,6 +501,9 @@ fn read() -> io::Result<Read> {
     };
     let player = reader.figure(contents.figures.player)?;
     let crab = reader.figure(contents.figures.crab)?;
+    let wardrobe = contents.wardrobe.into_iter();
+    let wardrobe = wardrobe.map(|(item, garment)| Ok((item, reader.garment(item, garment)?)));
+    let wardrobe = wardrobe.collect::<io::Result<_>>()?;
     let items = contents.items.iter().map(|item| reader.item(item));
     let items = items.collect::<io::Result<_>>()?;
     let things = Things {
@@ -443,6 +525,7 @@ fn read() -> io::Result<Read> {
         looks: materials
             .map(|paint| Look::new(paint, &mut textures))
             .collect(),
+        wardrobe,
         clothes: contents.clothes,
         images: textures.images,
         meshes: reader.meshes,
@@ -486,7 +569,7 @@ impl Reader {
         for part in parts {
             let vertices = slice(&self.vertices, part.vertices[0], part.vertices[1])?;
             let mesh = build_mesh(vertices, self.corners(part)?, false);
-            self.meshes.push((mesh, part.material));
+            self.meshes.push(part.with(mesh));
         }
         Ok(first..self.meshes.len())
     }
@@ -496,9 +579,46 @@ impl Reader {
         for part in parts {
             let vertices = slice(&self.skinned, part.vertices[0], part.vertices[1])?;
             let mesh = build_skin(vertices, self.corners(part)?);
-            self.meshes.push((mesh, part.material));
+            self.meshes.push(part.with(mesh));
         }
         Ok(first..self.meshes.len())
+    }
+
+    /// `parts` hang on the joints in the pose with the number `poses`.
+    fn skin(
+        &mut self,
+        name: &str,
+        joints: &[usize],
+        poses: usize,
+        parts: &[PartData],
+    ) -> io::Result<Skin> {
+        Ok(Skin {
+            name: name.to_owned(),
+            joints: joints.to_vec(),
+            poses,
+            parts: self.skinned_parts(parts)?,
+        })
+    }
+
+    fn garment(&mut self, item: i32, data: GarmentData) -> io::Result<Garment> {
+        let name = item.to_string();
+        self.bind_poses.push(data.poses);
+        let poses = self.bind_poses.len() - 1;
+        let mut shape = |parts: &[PartData]| -> io::Result<Shape> {
+            Ok(if data.kind == Place::Hat {
+                Shape::Stiff(self.parts(parts)?)
+            } else {
+                Shape::Soft(self.skin(&name, &data.joints, poses, parts)?)
+            })
+        };
+        Ok(Garment {
+            place: data.kind,
+            shapes: [shape(&data.parts)?, shape(&data.branded)?],
+            hat_place: data.hat_place,
+            sinks: data.sinks,
+            stays: data.stays,
+            height: data.height,
+        })
     }
 
     fn figure(&mut self, data: FigureData) -> io::Result<Figure> {
@@ -514,12 +634,8 @@ impl Reader {
         let mut skins = Vec::new();
         for skin in data.skins {
             self.bind_poses.push(skin.poses);
-            skins.push(Skin {
-                name: skin.name,
-                joints: skin.joints,
-                poses: self.bind_poses.len() - 1,
-                parts: self.skinned_parts(&skin.parts)?,
-            });
+            let poses = self.bind_poses.len() - 1;
+            skins.push(self.skin(&skin.name, &skin.joints, poses, &skin.parts)?);
         }
         let mut things = Vec::new();
         for thing in data.things {
@@ -582,8 +698,8 @@ impl Reader {
         let [x, y, z] = item.angles.to_array().map(f32::to_radians);
         let parts = self.parts(&item.parts)?;
         // The outline is made out of these.
-        for (mesh, _) in &mut self.meshes[parts.clone()] {
-            mesh.asset_usage = RenderAssetUsages::default();
+        for part in &mut self.meshes[parts.clone()] {
+            part.mesh.asset_usage = RenderAssetUsages::default();
         }
         Ok(Item {
             parts,
@@ -595,6 +711,16 @@ impl Reader {
             left_grip: item.left_grip,
             tip: item.tip,
         })
+    }
+}
+
+impl PartData {
+    fn with(&self, mesh: Mesh) -> RawPart {
+        RawPart {
+            mesh,
+            material: self.material,
+            is_tinted: self.is_tinted,
+        }
     }
 }
 
@@ -690,10 +816,21 @@ impl Models {
 
     /// Hangs parts on an entity.
     pub fn hang(&self, parts: &Parts, commands: &mut Commands, parent: Entity) -> Vec<Entity> {
+        self.hang_with(parts, commands, parent, Part::put_on)
+    }
+
+    /// The same, but every part gets its material from `paint`.
+    pub fn hang_with(
+        &self,
+        parts: &Parts,
+        commands: &mut Commands,
+        parent: Entity,
+        mut paint: impl FnMut(&Part, &mut EntityCommands),
+    ) -> Vec<Entity> {
         let parts = self.parts[parts.clone()].iter();
         let meshes = parts.map(|part| {
             let mut mesh = commands.spawn((Mesh3d(part.mesh.clone()), ChildOf(parent)));
-            part.coat.put_on(&mut mesh);
+            paint(part, &mut mesh);
             mesh.id()
         });
         meshes.collect()
@@ -716,7 +853,7 @@ impl Models {
         skin: &Skin,
         puppet: &Puppet,
         commands: &mut Commands,
-        paint: impl Fn(&Coat, &mut EntityCommands),
+        mut paint: impl FnMut(&Part, &mut EntityCommands),
     ) -> Vec<Entity> {
         let joints: Vec<Entity> = skin.joints.iter().map(|&node| puppet.nodes[node]).collect();
         let parts = self.parts[skin.parts.clone()].iter();
@@ -731,10 +868,21 @@ impl Models {
                 NoFrustumCulling,
                 ChildOf(puppet.nodes[0]),
             ));
-            paint(&part.coat, &mut mesh);
+            paint(part, &mut mesh);
             mesh.id()
         });
         meshes.collect()
+    }
+
+    /// Something to wear, by the number that Steam knows it by.
+    pub fn garment(&self, item: i32) -> Option<&Garment> {
+        self.wardrobe.get(&item)
+    }
+
+    /// The first material of a garment.
+    pub fn first_coat(&self, garment: &Garment) -> Option<&Coat> {
+        let [Shape::Soft(Skin { parts, .. }) | Shape::Stiff(parts), _] = &garment.shapes;
+        self.parts[parts.clone()].first().map(|part| &part.coat)
     }
 
     /// Sweater and trousers of a team, if the mode has such.
@@ -746,11 +894,6 @@ impl Models {
         };
         let numbers = clothes.get(team)?;
         Some(numbers.map(|number| &self.surfaces[number].coat))
-    }
-
-    /// The hair of a player whose clothes are known.
-    pub fn hair(&self) -> &Coat {
-        &self.surfaces[self.clothes.hair].coat
     }
 
     /// The shirt of a body that falls over. A little of it shows at the throat.
@@ -809,9 +952,10 @@ impl Stores<'_> {
                 ..default()
             })),
         });
-        let meshes = read.meshes.into_iter().map(|(mesh, material)| Part {
-            mesh: self.meshes.add(mesh),
-            coat: surfaces[material].coat.clone(),
+        let meshes = read.meshes.into_iter().map(|part| Part {
+            mesh: self.meshes.add(part.mesh),
+            coat: surfaces[part.material].coat.clone(),
+            is_tinted: part.is_tinted,
         });
         let mut parts: Vec<_> = meshes.collect();
         if let Some(glass) = surfaces.last() {
@@ -823,6 +967,7 @@ impl Stores<'_> {
         Models {
             parts,
             surfaces,
+            wardrobe: read.wardrobe,
             clothes: read.clothes,
             bind_poses: bind_poses
                 .map(|poses| {
@@ -886,6 +1031,9 @@ mod tests {
         assert_eq!(read.items.len(), 14);
         assert_eq!(read.effects.len(), Fx::Money as usize + 1);
         assert_eq!(read.pieces.len(), 10);
+        assert_eq!(read.wardrobe.len(), 78);
+        let parts = read.meshes.iter();
+        assert!(parts.filter(|part| part.is_tinted).count() >= 78);
         assert_eq!(read.player.motions.len(), Clip::Dance as usize + 1);
         assert_eq!(read.crab.node_motions.len(), 10);
         let mut swing = [Transform::IDENTITY];

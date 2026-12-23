@@ -4,11 +4,11 @@
 
 use super::{
     eyes::Eyes,
-    models::{Figure, Joint, Puppet, Workshop},
+    models::{Figure, Joint, Part, Puppet, Workshop},
     players::OWN_FACE,
     skeleton::Skeleton,
 };
-use crate::{lobby::is_online, map::paint::Coat};
+use crate::lobby::is_online;
 use bevy::prelude::*;
 use fps_controller::{
     controller::FpsCamera,
@@ -72,7 +72,7 @@ fn appear(
     let root = commands.spawn(root).id();
     let puppet = models.build(crab, commands, root);
     for skin in &crab.skins {
-        models.dress(skin, &puppet, commands, Coat::put_on);
+        models.dress(skin, &puppet, commands, Part::put_on);
     }
     for thing in &crab.things {
         models.hang(&thing.parts, commands, puppet.nodes[thing.node]);

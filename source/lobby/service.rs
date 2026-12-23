@@ -5,6 +5,7 @@
 use bevy::{input::InputSystems, prelude::*};
 use fps_controller::net::{
     lobby::{Lobbies, LobbyEvent},
+    outfit::Worn,
     packet::{Delivery, PlayerId},
     transport::{Connection, Incoming, Link},
 };
@@ -72,6 +73,18 @@ impl Link for Shared {
 
     fn close(&mut self, player: PlayerId) {
         self.lock().close(player);
+    }
+
+    fn own_outfit(&self) -> Vec<u8> {
+        self.lock().own_outfit()
+    }
+
+    fn read_outfit(&mut self, owner: PlayerId, list: Vec<u8>) {
+        self.lock().read_outfit(owner, list);
+    }
+
+    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+        self.lock().outfits()
     }
 }
 

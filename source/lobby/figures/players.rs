@@ -6,12 +6,13 @@ use super::{
     Backstage,
     eyes::Eyes,
     held::Hold,
-    models::{Joint, Models, Puppet, Workshop},
+    models::{Joint, Models, Part, Puppet, Workshop},
     moves::{Moves, Senses},
     outline::{Line, Lines},
     skeleton::Skeleton,
+    wardrobe::{Clothes, Dyes},
 };
-use crate::{lobby::is_online, map::paint::Coat};
+use crate::lobby::is_online;
 use bevy::prelude::*;
 use fps_controller::{
     controller::{FpsCamera, FpsController},
@@ -19,6 +20,7 @@ use fps_controller::{
         client::News,
         convert::vector,
         items::{Slot, item},
+        outfit::Worn,
         packet::PlayerId,
         round::{Effect, Player, Round},
         tables::ModeKind,
@@ -40,20 +42,9 @@ pub const OWN_FACE: Vec3 = Vec3::new(0.0, 0.911, 0.0);
 /// The middle of the ball that feels the ground, seen from the bone "Toe". [SA2 #699, #700]
 const SOLE: Vec3 = Vec3::new(0.0, 0.0411, -0.0161);
 
-/// The skins that are seen. "shirt" lies below them and only lends its outline.
-const WORN: [&str; 4] = ["body", "sweater", "trousers", "hair"];
-/// `PlayerCustomization.HatOutline` `0x144AF60` and the outlines of the roles.
+/// `PlayerCustomization.HatOutline` `0x144AF60` and the outlines of the roles. The skin "shirt"
+/// lies below the clothes and only lends its outline.
 const OUTLINED: [&str; 2] = ["shirt", "trousers"];
-
-/// Dresses a skeleton as a player. The result has the meshes of each skin in [`WORN`].
-pub fn wear(models: &Models, puppet: &Puppet, commands: &mut Commands) -> [Vec<Entity>; 4] {
-    WORN.map(|name| {
-        let skin = models.player.skin(name);
-        skin.map_or(Vec::new(), |skin| {
-            models.dress(skin, puppet, commands, Coat::put_on)
-        })
-    })
-}
 
 /// Dodgeball dresses whoever stands so far from the middle (`DodgeballTeamToClothesTrigger`).
 const SIDE: std::ops::Range<f32> = 2.0..39.0;
@@ -65,11 +56,10 @@ pub struct Doll {
     moves: Moves,
     hold: Hold,
     eyes: Eyes,
-    /// Sweater and trousers, which get the colour of a team.
-    clothes: Vec<Entity>,
+    clothes: Clothes,
     team: Option<usize>,
-    hair: Vec<Entity>,
-    is_dressed: bool,
+    /// What the player is known to wear.
+    outfit: Option<Vec<Worn>>,
     /// The outline that is there now.
     line: Option<(Line, Vec<Entity>)>,
     /// Places in the world: the mouth, which others look at, the point below the name, and the
@@ -83,7 +73,7 @@ impl Doll {
     fn new(models: &Models, commands: &mut Commands, on: Entity) -> Self {
         let player = &models.player;
         let puppet = models.build(player, commands, on);
-        let [_, sweater, trousers, hair] = wear(models, &puppet, commands);
+        let clothes = Clothes::new(models, &puppet, commands);
         for thing in &player.things {
             models.hang(&thing.parts, commands, puppet.nodes[thing.node]);
         }
@@ -92,10 +82,9 @@ impl Doll {
             moves: Moves::default(),
             hold: Hold::new(models),
             eyes: Eyes::new(SIGHT, WIDEST_GLANCE),
-            clothes: sweater.into_iter().chain(trousers).collect(),
+            clothes,
             team: None,
-            hair,
-            is_dressed: false,
+            outfit: None,
             line: None,
             face: Vec3::ZERO,
             crest: Vec3::ZERO,
@@ -103,21 +92,35 @@ impl Doll {
         }
     }
 
-    /// Clothes stay as they are once a team is known.
     fn dress(
+        &mut self,
+        outfit: Option<&[Worn]>,
+        models: &Models,
+        commands: &mut Commands,
+        dyes: &mut Dyes,
+    ) {
+        if let Some(outfit) = outfit.filter(|_| outfit != self.outfit.as_deref()) {
+            self.outfit = Some(outfit.to_vec());
+            self.clothes
+                .change(outfit, models, &self.puppet, commands, dyes);
+        }
+    }
+
+    /// The clothes stay as they are once a team is known.
+    fn join(
         &mut self,
         team: Option<usize>,
         mode: ModeKind,
         models: &Models,
         commands: &mut Commands,
+        dyes: &mut Dyes,
     ) {
         if team.is_none() || team == self.team {
             return;
         }
         self.team = team;
-        let clothes = team.and_then(|team| models.clothes(mode, team));
-        for (&mesh, coat) in self.clothes.iter().zip(clothes.into_iter().flatten()) {
-            coat.put_on(&mut commands.entity(mesh));
+        if let Some(clothes) = team.and_then(|team| models.clothes(mode, team)) {
+            self.clothes.join(clothes, commands, dyes);
         }
     }
 
@@ -132,7 +135,7 @@ impl Doll {
             let mut meshes = Vec::new();
             for skin in OUTLINED.iter().filter_map(|name| models.player.skin(name)) {
                 for look in line.looks() {
-                    let paint = |_: &Coat, mesh: &mut EntityCommands| {
+                    let paint = |_: &Part, mesh: &mut EntityCommands| {
                         mesh.insert(look.clone());
                     };
                     meshes.extend(models.dress(skin, &self.puppet, commands, paint));
@@ -227,6 +230,7 @@ fn show_roles(
     online: Res<Online>,
     workshop: Res<Workshop>,
     lines: Res<Lines>,
+    mut dyes: ResMut<Dyes>,
     mut dolls: Query<(&OtherPlayerModel, &mut Doll)>,
     mut nodes: Query<&mut Visibility, With<Joint>>,
 ) {
@@ -238,15 +242,11 @@ fn show_roles(
         let Some(player) = round.player(model.0) else {
             continue;
         };
+        let outfit = online.client().outfit(model.0);
+        doll.dress(outfit, models, &mut commands, &mut dyes);
         if doll.team.is_none() || mode == ModeKind::TileDrive {
             let team = team_of(model.0, player, round);
-            doll.dress(team, mode, models, &mut commands);
-        }
-        if player.is_dressed && !doll.is_dressed {
-            doll.is_dressed = true;
-            for &mesh in &doll.hair {
-                models.hair().put_on(&mut commands.entity(mesh));
-            }
+            doll.join(team, mode, models, &mut commands, &mut dyes);
         }
         let is_marked = round.facts().marked.contains(&model.0);
         let line = match mode {
@@ -348,6 +348,7 @@ fn pose_dolls(
         let mut skeleton = Skeleton::new(&models.player);
         skeleton.stand(avatar, &doll.moves.pose(motions));
         skeleton.bend(avatar, player.body.pitch);
+        doll.clothes.fit.lift(&models.player, &mut skeleton.places);
         doll.hold.follow(player.item, models, &mut commands, entity);
         doll.hold
             .step(seconds, player.body.pitch, models, &mut skeleton);

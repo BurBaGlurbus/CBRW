@@ -1,6 +1,6 @@
-"""Convert the figures of online play into local data under target/models: the other players
-and their motions, the crab of Crab Fight, the items that players hold, throw and find, and
-all effects."""
+"""Convert the figures of online play into local data under target/models: the other players,
+their motions and everything that they can wear, the crab of Crab Fight, the items that players
+hold, throw and find, and all effects."""
 import json
 import struct
 import sys
@@ -14,7 +14,7 @@ from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, rea
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 8
+FORMAT = 9
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -28,9 +28,16 @@ CROWN = 178
 # Materials: "HairMaterial" and "Shirt".
 HAIR, SHIRT = 61, 16
 # Nodes that carry no skin but have a use. The elbows point to the poles.
+HAT = "HatRend  (1)"
 PLAYER_NODES = [
-    "NamePosition", "Crown2", "PoleLeft", "PoleRight", "Fingers.L_end", "Fingers.R_end",
+    "NamePosition", "Crown2", "PoleLeft", "PoleRight", "Fingers.L_end", "Fingers.R_end", HAT,
 ]
+# What players can own and wear (`CosmeticItem`): the numbers of the kinds that bend with the
+# body, and the renderer that shows each. The other kinds are the hat and boxes.
+GARMENTS = {1: ("hair", 723), 3: ("face", 716), 4: ("shoes", 725), 7: ("top", 722), 8: ("backpack", 705)}
+HAT_KIND = 2
+# "White" and "BlackBrighter", which a brand adds to the materials of an item.
+BRAND = [(0, 81), (0, 67)]
 AVATAR = 603
 
 # Bank, path id and name of every motion of the players that the game uses.
@@ -157,6 +164,7 @@ class Store:
         self.corners = bytearray()
         self.clips = bytearray()
         self.materials = []
+        self.known = {}
 
     def material(self, scene, pointer):
         """The number of a material, and how often its texture repeats."""
@@ -182,39 +190,49 @@ class Store:
         return shader and shader.read_typetree()["m_ParsedForm"]["m_Name"]
 
     def parts(self, scene, renderer, geometry, matrix, binding=None):
-        """One mesh for every material of a renderer. The world is mirrored in z."""
+        """One mesh for every material of a renderer."""
+        pointers = renderer["m_Materials"] or [dict(m_FileID=0, m_PathID=0)]
+        parts = [
+            self.part(scene, pointers[min(number, len(pointers) - 1)], geometry, number, matrix, binding)
+            for number in range(len(geometry[3]))
+        ]
+        return [part for part in parts if part]
+
+    def part(self, scene, pointer, geometry, number, matrix, binding=None):
+        """A part of a mesh with a material, or nothing if it is empty. The world is mirrored
+        in z."""
         verts, norms, uvs, submeshes = geometry
+        triangles = submeshes[number]
+        if not len(triangles):
+            return None
+        material, scale = self.material(scene, pointer)
+        # Several items share their shape. `geometry` belongs to `Assets`, which keeps it.
+        key = id(geometry), number, matrix.tobytes(), tuple(scale), binding is not None
+        if place := self.known.get(key):
+            return place | dict(material=material)
         matrix = MIRROR @ matrix
         verts = verts @ matrix[:3, :3].T + matrix[:3, 3]
         norms = norms @ np.linalg.inv(matrix[:3, :3])
         norms /= np.maximum(np.linalg.norm(norms, axis=1, keepdims=True), 1e-9)
-        flips = np.linalg.det(matrix[:3, :3]) < 0
-        pointers = renderer["m_Materials"] or [dict(m_FileID=0, m_PathID=0)]
-        parts = []
-        for number, triangles in enumerate(submeshes):
-            if not len(triangles):
-                continue
-            material, scale = self.material(scene, pointers[min(number, len(pointers) - 1)])
-            triangles = triangles[:, ::-1] if flips else triangles
-            used, corners = np.unique(triangles, return_inverse=True)
-            columns = [verts[used], norms[used], uvs[used] * scale]
-            into, words = self.vertices, 8
-            if binding is not None:
-                weights, joints = binding
-                bits = joints[used].astype("<u2").tobytes()
-                columns += [np.frombuffer(bits, "<f4").reshape(-1, 2), weights[used]]
-                into, words = self.skinned, 14
-            table = np.concatenate(columns, axis=1).astype("<f4")
-            parts.append(
-                dict(
-                    vertices=[len(into) // (4 * words), len(used)],
-                    corners=[len(self.corners) // 4, corners.size],
-                    material=material,
-                )
-            )
-            into += table.tobytes()
-            self.corners += corners.astype("<u4").tobytes()
-        return parts
+        if np.linalg.det(matrix[:3, :3]) < 0:
+            triangles = triangles[:, ::-1]
+        used, corners = np.unique(triangles, return_inverse=True)
+        columns = [verts[used], norms[used], uvs[used] * scale]
+        into, words = self.vertices, 8
+        if binding is not None:
+            weights, joints = binding
+            bits = joints[used].astype("<u2").tobytes()
+            columns += [np.frombuffer(bits, "<f4").reshape(-1, 2), weights[used]]
+            into, words = self.skinned, 14
+        table = np.concatenate(columns, axis=1).astype("<f4")
+        place = dict(
+            vertices=[len(into) // (4 * words), len(used)],
+            corners=[len(self.corners) // 4, corners.size],
+        )
+        into += table.tobytes()
+        self.corners += corners.astype("<u4").tobytes()
+        self.known[key] = place
+        return place | dict(material=material)
 
     @cache
     def scene(self, name):
@@ -267,23 +285,29 @@ def read_nodes(scene, root, wanted):
     return nodes, numbers, paths
 
 
-def read_skin(store, scene, path_id, name, numbers):
-    renderer = scene.tree(path_id)
-    mesh = renderer["m_Mesh"]
-    geometry = store.assets.geometry(scene.key, mesh["m_FileID"], mesh["m_PathID"])
-    weights, joints, poses = store.assets._binding(scene.key, mesh["m_FileID"], mesh["m_PathID"])
+def joints_of(scene, renderer, numbers):
+    return [numbers[scene.owner(bone["m_PathID"])] for bone in renderer["m_Bones"]]
+
+
+def read_binding(store, scene, mesh, bones):
+    """Which bones move the corners of a mesh and how much, and the place of the mesh in the
+    axes of each bone: column after column, as Bevy keeps them."""
+    weights, joints, poses = store.assets._binding(scene.key, *mesh)
     padding = ((0, 0), (0, 4 - weights.shape[1]))
     weights, joints = np.pad(weights, padding), np.pad(joints, padding)
     weights = weights / np.maximum(weights.sum(axis=1, keepdims=True), 1e-9)
-    parts = store.parts(scene, renderer, geometry, np.eye(4), (weights, joints))
-    bones = [scene.owner(bone["m_PathID"]) for bone in renderer["m_Bones"]]
-    return dict(
-        name=name,
-        joints=[numbers[bone] for bone in bones],
-        # Column after column, as Bevy keeps them.
-        poses=[(MIRROR @ pose @ MIRROR).T.ravel().tolist() for pose in poses[: len(bones)]],
-        parts=parts,
-    )
+    poses = [(MIRROR @ pose @ MIRROR).T.ravel().tolist() for pose in poses[:bones]]
+    return (weights, joints), poses
+
+
+def read_skin(store, scene, path_id, name, numbers):
+    renderer = scene.tree(path_id)
+    mesh = renderer["m_Mesh"]["m_FileID"], renderer["m_Mesh"]["m_PathID"]
+    geometry = store.assets.geometry(scene.key, *mesh)
+    joints = joints_of(scene, renderer, numbers)
+    binding, poses = read_binding(store, scene, mesh, len(joints))
+    parts = store.parts(scene, renderer, geometry, np.eye(4), binding)
+    return dict(name=name, joints=joints, poses=poses, parts=parts)
 
 
 def bones_of(scene, skins):
@@ -298,6 +322,58 @@ def shown_parts(store, scene, gpid, matrix):
             if geometry is not None:
                 return store.parts(scene, scene.tree(path_id), geometry, matrix)
     return []
+
+
+def garment_parts(store, scene, materials, tinted, geometry, binding):
+    """What is seen of an item. Unity draws the last part of a mesh again for every material that
+    is left over, and a part without a material not at all. `tinted` is the number of the material
+    that gets the colour of the item."""
+    seen = {min(number, len(geometry[3]) - 1): number for number in range(len(materials))}
+    parts = []
+    for part, number in seen.items():
+        file_id, path_id = materials[number]
+        pointer = dict(m_FileID=file_id, m_PathID=path_id)
+        if part := store.part(scene, pointer, geometry, part, np.eye(4), binding):
+            parts.append(part | dict(is_tinted=number == tinted))
+    return parts
+
+
+def read_wardrobe(store, numbers):
+    """Everything that players can wear, by the number that Steam gives each item."""
+    game, common = store.scene(GAME), store.scene(COMMON)
+    wardrobe = {}
+    for _, _, fields in Scripts(common).of("CosmeticItem"):
+        number = fields.int()
+        fields.text(), fields.text()  # name and description
+        kind = fields.int()
+        if kind not in GARMENTS and kind != HAT_KIND:
+            continue
+        fields.int(), fields.pointer()  # rarity and icon
+        mesh, materials, tinted = fields.pointer(), fields.pointers(), fields.int()
+        fields.int()  # what it can be exchanged for
+        above, below, stays = fields.vector(), fields.vector(), fields.bool()
+        geometry = store.assets.geometry(common.key, *mesh)
+        item, binding = {}, None
+        if kind == HAT_KIND:
+            verts = geometry[0]
+            item = dict(
+                kind="hat",
+                sinks=float(below[1]),
+                stays=stays,
+                height=float(verts[:, 2].max() - verts[:, 2].min()),
+            )
+        else:
+            name, path_id = GARMENTS[kind]
+            joints = joints_of(game, game.tree(path_id), numbers)
+            binding, poses = read_binding(store, common, mesh, len(joints))
+            item = dict(kind=name, joints=joints, poses=poses)
+            if name == "hair":
+                item["hat_place"] = [float(above[0]), float(above[1]), -float(above[2])]
+        for name, worn in (("parts", materials), ("branded", materials + BRAND)):
+            item[name] = garment_parts(store, common, worn, tinted, geometry, binding)
+        assert number not in wardrobe, number
+        wardrobe[number] = item
+    return wardrobe
 
 
 def read_player(store):
@@ -325,7 +401,7 @@ def read_player(store):
                 first=store.values(rows),
             )
         )
-    return dict(
+    player = dict(
         nodes=nodes,
         skins=[read_skin(store, scene, path_id, name, numbers) for path_id, name in PLAYER_SKINS],
         things=[dict(name="crown", node=numbers[CROWN], parts=shown_parts(store, scene, CROWN, np.eye(4)))],
@@ -333,6 +409,7 @@ def read_player(store):
         human_clips=clips,
         node_clips=[],
     )
+    return player, read_wardrobe(store, numbers)
 
 
 def read_clothes(store, player):
@@ -531,7 +608,7 @@ def main(source: Path, dest: Path):
     loader = BankLoader(source)
     store = Store(Assets(loader, textures))
     scene = dict(format=FORMAT)
-    player = read_player(store)
+    player, scene["wardrobe"] = read_player(store)
     scene["figures"] = dict(player=player, crab=read_crab(store))
     scene["clothes"] = read_clothes(store, player)
     scene["items"] = read_items(store)
@@ -557,6 +634,7 @@ def main(source: Path, dest: Path):
         "Model import OK:",
         len(scene["figures"]), "figures,",
         sum(len(f["human_clips"]) + len(f["node_clips"]) for f in scene["figures"].values()), "motions,",
+        len(scene["wardrobe"]), "things to wear,",
         len(scene["items"]), "items,",
         len(scene["effects"]), "effects,",
         len(store.materials), "materials",

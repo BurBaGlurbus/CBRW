@@ -141,7 +141,7 @@ struct FadingSun {
 #[derive(SystemParam)]
 pub struct MapAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
-    paints: Paints<'w>,
+    pub paints: Paints<'w>,
     images: ResMut<'w, Assets<Image>>,
 }
 

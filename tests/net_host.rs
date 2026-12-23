@@ -473,6 +473,39 @@ fn a_late_player_watches_until_the_lobby_is_back() {
     game.assert_no_complaints();
 }
 
+/// What each of them believes that a player wears.
+fn worn(game: &Game, player: PlayerId) -> Vec<Option<Vec<i32>>> {
+    let beliefs = game.seats.iter().map(|seat| {
+        let outfit = seat.client.outfit(player)?;
+        Some(outfit.iter().map(|worn| worn.item).collect())
+    });
+    beliefs.collect()
+}
+
+#[test]
+fn everybody_learns_what_the_others_wear() {
+    let mut game = Game::new(3, &HostSettings::default());
+    for id in 1..=3 {
+        let hat = 200 + id as i32;
+        game.lobby
+            .dress(id, &[(hat, "color:light blue"), (600, "")]);
+    }
+    game.enter_lobby();
+    for id in 1..=3 {
+        let items = vec![200 + id as i32, 600];
+        assert_eq!(worn(&game, id), vec![Some(items); 3], "{id}");
+    }
+
+    // Somebody changes, and somebody else comes later.
+    game.lobby.dress(2, &[(416, "")]);
+    game.lobby.dress(4, &[(5, "color:golden")]);
+    game.join(4);
+    game.run(10.0);
+    for (id, items) in [(2, vec![416]), (3, vec![203, 600]), (4, vec![5])] {
+        assert_eq!(worn(&game, id), vec![Some(items); 4], "{id}");
+    }
+}
+
 #[test]
 fn nobody_waits_forever_for_a_slow_computer() {
     let mut game = Game::with_mode(4, ModeKind::Tag);

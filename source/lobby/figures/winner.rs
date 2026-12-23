@@ -6,14 +6,15 @@ use super::{
     models::{Joint, Models, Puppet, Workshop},
     moves::{Clip, Motion},
     names::{ABOVE, SIZE, WIDTH},
-    players::wear,
     skeleton::Skeleton,
+    wardrobe::{Clothes, Dyes},
 };
 use crate::ui::{
     caption::Caption,
     writing::{Writing, WritingSystems},
 };
 use bevy::prelude::*;
+use fps_controller::net::outfit::Worn;
 use std::f32::consts::PI;
 
 /// Seconds in which the dance takes over.
@@ -25,6 +26,7 @@ const CANVAS: Vec3 = Vec3::new(0.0, 3.1475, -0.0471);
 #[derive(Component)]
 pub struct Dancer {
     puppet: Puppet,
+    clothes: Clothes,
     name: Entity,
     seconds: f32,
     /// For how many seconds it has been dancing.
@@ -32,22 +34,24 @@ pub struct Dancer {
 }
 
 impl Dancer {
-    /// `is_dressed` says whether the game knows what this player wears.
+    /// `outfit` is what this player is known to wear.
     pub fn new(
         models: &Models,
         commands: &mut Commands,
+        dyes: &mut Dyes,
         on: Entity,
         name: &str,
-        is_dressed: bool,
+        outfit: Option<&[Worn]>,
     ) -> Self {
         let puppet = models.build(&models.player, commands, on);
-        let [_, _, _, hair] = wear(models, &puppet, commands);
-        for mesh in hair.into_iter().filter(|_| is_dressed) {
-            models.hair().put_on(&mut commands.entity(mesh));
+        let mut clothes = Clothes::new(models, &puppet, commands);
+        if let Some(outfit) = outfit {
+            clothes.change(outfit, models, &puppet, commands, dyes);
         }
         let name = Writing::new(Caption::new(name, SIZE, Color::WHITE).cut(WIDTH));
         Self {
             puppet,
+            clothes,
             name: commands.spawn((Joint, name, ChildOf(on))).id(),
             seconds: 0.0,
             dance: None,
@@ -95,6 +99,7 @@ fn dance(
         dancer.step(time.delta_secs());
         let mut skeleton = Skeleton::new(player);
         skeleton.stand(avatar, &dancer.pose(&player.motions));
+        dancer.clothes.fit.lift(player, &mut skeleton.places);
         for (&node, place) in dancer.puppet.nodes.iter().zip(&skeleton.places) {
             if let Ok(mut transform) = joints.get_mut(node) {
                 *transform = *place;

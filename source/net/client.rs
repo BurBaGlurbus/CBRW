@@ -7,6 +7,7 @@
 use super::hands::Hands;
 use super::items::{HeldItem, Item, SNOWBALL, Slot};
 use super::movement::{Movement, MovementSender, OwnMovement, Whereabouts};
+use super::outfit::{Outfits, Worn};
 use super::packet::{ClientPacket, HostPacket, LoadingState, PlayerId};
 use super::round::{Effect, LobbyRules, Round};
 use super::session::{Event, Leaving, Session, Stage};
@@ -70,6 +71,7 @@ pub struct Client {
     rules: LobbyRules,
     round: Option<Round>,
     hands: Hands,
+    outfits: Outfits,
     sender: Option<MovementSender>,
     /// Players alive when the last map ended: the next round is as long as they need.
     starters: usize,
@@ -92,6 +94,7 @@ impl Client {
             rules: LobbyRules::default(),
             round: None,
             hands: Hands::default(),
+            outfits: Outfits::default(),
             sender: None,
             starters: 0,
             watched: None,
@@ -117,6 +120,11 @@ impl Client {
         &self.hands
     }
 
+    /// What a player wears, this one included. `None` as long as that is not known.
+    pub fn outfit(&self, player: PlayerId) -> Option<&[Worn]> {
+        self.outfits.of(player)
+    }
+
     /// Runs once in every frame. `own` is this player's body while it is in the world.
     pub fn update(
         &mut self,
@@ -134,6 +142,12 @@ impl Client {
         for event in self.session.update(now, link, incoming) {
             self.follow(event, link, &mut news);
         }
+        // The host tells only the others when this player's clothes have changed.
+        let (me, own_outfit) = (link.me(), link.own_outfit());
+        self.outfits.hear(link, me, own_outfit);
+        let session = &self.session;
+        self.outfits
+            .update(link, |player| session.is_member(player));
         if let Some(round) = &mut self.round {
             news.extend(round.update(seconds).into_iter().map(News::Round));
         }
@@ -424,6 +438,7 @@ impl Client {
                 if let Some(round) = &mut self.round {
                     round.left(player);
                 }
+                self.outfits.forget(player);
                 return news.push(News::MemberLeft(player));
             }
             Event::LoadMap { map, mode } => {
@@ -469,7 +484,17 @@ impl Client {
                 }
                 self.hear(HostPacket::RedLight { red, seconds })
             }
-            Event::Host(packet) => self.hear(packet),
+            Event::Host(packet) => {
+                if let HostPacket::SerializedInventory { player, inventory }
+                | HostPacket::SpawnPlayer {
+                    player, inventory, ..
+                } = &packet
+                    && *player != link.me()
+                {
+                    self.outfits.hear(link, *player, inventory.0.clone());
+                }
+                self.hear(packet)
+            }
         };
         self.tell_news(effects, link, news);
     }

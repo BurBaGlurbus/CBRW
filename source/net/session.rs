@@ -154,8 +154,8 @@ pub struct Session {
     unanswered: u32,
     /// The host's last answer was that it still loads the map itself.
     host_loads: bool,
-    /// The host needs this player's cosmetics.
-    inventory_wanted: bool,
+    /// What the host knows about this player's clothes, unless it wants to hear it again.
+    outfit_told: Option<Vec<u8>>,
     /// This player has a body or watches.
     spawned: bool,
     /// The host has not said yet how many platforms there are.
@@ -194,7 +194,7 @@ impl Session {
             unasked: false,
             unanswered: 0,
             host_loads: false,
-            inventory_wanted: true,
+            outfit_told: None,
             spawned: false,
             pieces_wanted: false,
             entered_at: now,
@@ -233,6 +233,10 @@ impl Session {
     /// Everybody in the lobby except this player.
     pub fn others(&self) -> impl Iterator<Item = PlayerId> + '_ {
         self.members.keys().copied().filter(|&id| id != self.me)
+    }
+
+    pub fn is_member(&self, player: PlayerId) -> bool {
+        self.members.contains_key(&player)
     }
 
     /// Whether the host passes movement on instead of the players sending it to each other.
@@ -449,12 +453,15 @@ impl Session {
     fn repeat_requests(&mut self, link: &mut dyn Link, events: &mut Vec<Event>) {
         // The original sends its cosmetics as soon as it enters the lobby. A host that has
         // not registered the player by then fails to handle them and drops what other players
-        // sent in the same moment, so this waits for the host's first word.
-        if self.inventory_wanted && self.map.is_some() {
-            self.inventory_wanted = false;
-            // The equipped cosmetics, signed by Steam. This client has none to show.
-            let inventory = Blob(Vec::new());
-            self.send(link, &ClientPacket::SerializedInventory { inventory });
+        // sent in the same moment, so this waits for the host's first word. Steam may need
+        // longer to sign them, then they are sent again.
+        if self.map.is_some() {
+            let outfit = link.own_outfit();
+            if self.outfit_told.as_ref() != Some(&outfit) {
+                let inventory = Blob(outfit.clone());
+                self.outfit_told = Some(outfit);
+                self.send(link, &ClientPacket::SerializedInventory { inventory });
+            }
         }
         if self.loading_starts.is_some_and(|due| self.now >= due) {
             self.loading_starts = None;
@@ -570,7 +577,7 @@ impl Session {
             HostPacket::LobbyClosed { reason } => {
                 self.leave(Leaving::Told(reason.into()), events);
             }
-            HostPacket::RequestCosmetics => self.inventory_wanted = true,
+            HostPacket::RequestCosmetics => self.outfit_told = None,
             HostPacket::LobbySettings { .. } | HostPacket::SerializedInventory { .. } => {
                 events.push(Event::Host(packet));
             }
