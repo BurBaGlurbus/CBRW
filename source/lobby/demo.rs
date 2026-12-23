@@ -747,6 +747,7 @@ struct Guest {
     /// The ground on the way around it, and how far this player has turned.
     path: [Vec3; PLACES],
     way: f32,
+    crouching: bool,
     next_remark: f64,
     next_press: f64,
     next_swing: f64,
@@ -836,6 +837,7 @@ impl Guest {
             middle: Vec3::ZERO,
             path: [Vec3::ZERO; PLACES],
             way: TAU * fastrand::f32(),
+            crouching: false,
             next_remark: now + 6.0 + 20.0 * fastrand::f64(),
             next_press: now,
             next_swing: now + 3.0,
@@ -847,16 +849,15 @@ impl Guest {
         // Whoever talks stands still, so that one can look at their mouth.
         let mouth = self.mouth.as_ref();
         let talks = mouth.is_some_and(|mouth| mouth.talk.is_speaking());
-        let frozen = self.client.round().is_some_and(Round::frozen);
-        // Down for two seconds out of ten, everybody at another time.
-        let crouching = !talks && !frozen && (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
-        if !frozen {
-            self.walk(if talks { 0.0 } else { step }, crouching);
+        if !self.client.round().is_some_and(Round::frozen) {
+            // Down for two seconds out of ten, everybody at another time.
+            self.crouching = !talks && (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
+            self.walk(if talks { 0.0 } else { step });
         }
         let incoming = self.link.receive();
         let own = self.body.map(|movement| OwnBody {
             movement,
-            crouching,
+            crouching: self.crouching,
         });
         let news = self.client.update(now, &mut self.link, &incoming, own);
         self.client.fixed_step(step);
@@ -917,6 +918,7 @@ impl Guest {
             let is_near = |ground: &Vec3| (ground.y - place.y).abs() < STEP;
             ground.filter(is_near).unwrap_or(place)
         });
+        self.crouching = false;
         self.body = Some(OwnMovement {
             position: self.middle + BODY_HALF_HEIGHT * Vec3::Y,
             yaw: 0.0,
@@ -925,14 +927,14 @@ impl Guest {
         });
     }
 
-    fn walk(&mut self, step: f32, crouching: bool) {
+    fn walk(&mut self, step: f32) {
         /// Turns per second, in radians.
         const SPEED: f32 = 1.9;
         if let Some(body) = &mut self.body {
             self.way = (self.way + SPEED * step) % TAU;
             let place = self.way / TAU * PLACES as f32;
             let [last, next] = [0, 1].map(|more| self.path[(place as usize + more) % PLACES]);
-            let height = if crouching {
+            let height = if self.crouching {
                 CROUCHING
             } else {
                 BODY_HALF_HEIGHT
