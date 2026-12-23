@@ -6,6 +6,7 @@ use super::packet::PlayerId;
 use super::tables::{MAPS, MODES};
 use super::text::{replace_word, without_addresses};
 use super::transport::Link;
+use super::wardrobe::Stack;
 
 /// Crab Game on Steam.
 pub const APP_ID: u32 = 1_782_210;
@@ -236,6 +237,8 @@ pub enum LobbyEvent {
     NotEntered(String),
     /// The player accepted an invite or pressed "Join Game" in Steam's friend list.
     Invited { lobby: u64 },
+    /// The answer to [`Lobbies::ask_belongings`]; `None` when the service has not said it.
+    Belongings(Option<Vec<Stack>>),
 }
 
 /// Where lobbies are found, opened and entered: Steam, or a stand-in for trying things out.
@@ -273,6 +276,9 @@ pub trait Lobbies: Link {
 
     /// Invites a friend to the current lobby.
     fn invite(&mut self, friend: PlayerId) -> bool;
+
+    /// Asks what belongs to this player; the answer is a [`LobbyEvent::Belongings`].
+    fn ask_belongings(&mut self);
 
     /// This player wears these items from now on, in every lobby.
     fn wear(&mut self, choice: Choice);

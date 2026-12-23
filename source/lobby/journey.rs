@@ -343,7 +343,7 @@ fn arrive(
     let has_just_asked = std::mem::take(&mut journey.has_just_asked);
     for ServiceNews(event) in news.read() {
         match event {
-            LobbyEvent::Found(_) => {}
+            LobbyEvent::Found(_) | LobbyEvent::Belongings(_) => {}
             LobbyEvent::Entered(_) | LobbyEvent::NotEntered(_) if has_just_asked => {}
             LobbyEvent::Invited { lobby } => {
                 wishes.write(Travel::Join {

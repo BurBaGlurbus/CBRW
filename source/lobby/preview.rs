@@ -4,7 +4,8 @@
 //! shows all particle effects with `--demo-effects`, what weapons do with `--demo-weapons`,
 //! how players die with `--demo-deaths`, how a game ends with `--demo-winner`, and all that can
 //! be worn with `--demo-wardrobe`. With `--demo-sights` it visits every kind of sign and of
-//! moving part that the map has, and with `--demo-voices` it listens to the guests first.
+//! moving part that the map has, and with `--demo-voices` it listens to the guests first. With
+//! `--demo-inventory` it only goes through the page with the player's things.
 
 use super::{
     Panel,
@@ -14,6 +15,7 @@ use super::{
     field::Typing,
     figures::{Dancer, Dyes, Fx, Workshop},
     hosting::Hosting,
+    inventory::{Shelf, samples},
     is_hidden,
     journey::{self, Travel},
     monkey,
@@ -81,6 +83,8 @@ enum Step {
     Listen(f32),
     /// Clicks on the picture with this name or on these words.
     Click(&'static str),
+    /// Only moves the pointer there.
+    Point(&'static str),
     Picture(&'static str),
     /// Stays in the air from now on and looks at the second point. Both are seen from the
     /// place of the crab, or from the start of the map if there is none.
@@ -107,8 +111,8 @@ enum Step {
 }
 
 use Step::{
-    Click, Clip, Do, FaceWall, Follow, Listen, LookBeside, Overlook, Picture, Rest, Show, Sights,
-    Sit, Stand, Try, Until, Wait, Watch,
+    Click, Clip, Do, FaceWall, Follow, Listen, LookBeside, Overlook, Picture, Point, Rest, Show,
+    Sights, Sit, Stand, Try, Until, Wait, Watch,
 };
 
 /// The first three of a [`Show`].
@@ -592,6 +596,115 @@ const HONOURS: &[Step] = &[
     Picture("winner-dorm"),
 ];
 
+/// The page with the player's things beside the figure of the main menu, and in a lobby. The star
+/// stands behind the name of every thing.
+const BELONGINGS: &[Step] = &[
+    Wait(1.0),
+    Do(|world| open(world, Panel::Inventory)),
+    Wait(0.5),
+    Picture("things-awaited"),
+    Until("the pictures", |world| {
+        world.resource::<Art>().picture("goods").is_some()
+    }),
+    Until("the figure", |world| {
+        world.resource::<Workshop>().models().is_some()
+    }),
+    Wait(4.0),
+    Picture("things"),
+    Click("Hats"),
+    Wait(0.5),
+    Point("Cowboy\u{e004}"),
+    Wait(1.2),
+    Picture("things-details"),
+    Click("Cowboy\u{e004}"),
+    Wait(0.4),
+    Picture("things-menu"),
+    Click("Equip"),
+    Wait(0.6),
+    Picture("things-worn"),
+    Click("Default"),
+    Wait(0.4),
+    Picture("things-orders"),
+    Click("Rarity"),
+    Wait(0.4),
+    Picture("things-sorted"),
+    Click("Boxes"),
+    Wait(0.3),
+    Point("Crab Box 2\u{e004}"),
+    Wait(1.2),
+    Picture("things-crate"),
+    Click("Crab Box 2\u{e004}"),
+    Wait(0.4),
+    Picture("things-crate-menu"),
+    Click("All"),
+    Wait(0.4),
+    Do(turn_page),
+    Wait(0.4),
+    Picture("things-page"),
+    Click("Item Store"),
+    Wait(0.4),
+    Picture("things-store"),
+    Do(|world| {
+        world.resource_mut::<Notices>().close();
+        open(world, Panel::Closed);
+    }),
+    Wait(3.0),
+    Picture("things-closed"),
+    Do(|world| {
+        world.write_message(Travel::Join {
+            lobby: demo::LOBBY,
+            agreed: false,
+        });
+    }),
+    Until("the dorm", in_scene),
+    Wait(10.0),
+    Do(|world| *world.resource_mut::<Pause>() = Pause::Menu),
+    Wait(0.5),
+    Picture("things-pause"),
+    Click("Inventory"),
+    Wait(0.8),
+    Picture("things-lobby"),
+    Click("Back"),
+    Wait(0.5),
+    Point("Cool Backpack\u{e004}"),
+    Wait(1.2),
+    Picture("things-lobby-details"),
+    Click("Cool Backpack\u{e004}"),
+    Wait(0.4),
+    Picture("things-lobby-menu"),
+    Click("Equip"),
+    Wait(0.6),
+    Picture("things-lobby-worn"),
+    // The others see it from now on.
+    Click("exit"),
+    Wait(0.5),
+    Picture("things-lobby-closed"),
+    Click("Inventory"),
+    Wait(0.5),
+    Do(|world| escape(world, ButtonState::Pressed)),
+    Wait(0.2),
+    Do(|world| escape(world, ButtonState::Released)),
+    Until("the pause menu", |world| {
+        *world.resource::<Pause>() == Pause::Menu
+    }),
+];
+
+/// The same when Steam does not answer.
+const NO_BELONGINGS: &[Step] = &[
+    Wait(1.0),
+    Do(|world| open(world, Panel::Inventory)),
+    Until("the pictures", |world| {
+        world.resource::<Art>().picture("goods").is_some()
+    }),
+    Wait(4.0),
+    Picture("things-unknown"),
+    Do(|world| {
+        world.resource_mut::<Notices>().close();
+    }),
+    Wait(0.4),
+    Picture("things-usual"),
+];
+
 /// No other things have numbers like these.
 const OWN_OBJECT: i32 = 90_000;
 const DROPPED_OBJECT: i32 = 91_000;
@@ -646,6 +759,11 @@ fn point_at_gifts(world: &mut World) {
     }
 }
 
+/// Goes to the next page with the player's things.
+fn turn_page(world: &mut World) {
+    world.resource_mut::<Shelf>().turn(1);
+}
+
 fn show_weapon((player, item): (PlayerId, i32)) -> HostPacket {
     HostPacket::PlayerActiveItem { player, item }
 }
@@ -662,6 +780,15 @@ fn drop_weapon(item: i32) -> HostPacket {
 
 fn steps() -> Vec<Step> {
     let is_given = |option: &str| std::env::args().any(|arg| arg == option);
+    if is_given(samples::OPTION) {
+        let has_nothing = demo::option(samples::OPTION) == Some(0);
+        return if has_nothing {
+            NO_BELONGINGS
+        } else {
+            BELONGINGS
+        }
+        .into();
+    }
     let round: &[&[Step]] = match demo::option("--demo-mode") {
         _ if is_given("--demo-effects") => &[GALLERY],
         _ if is_given("--demo-weapons") => &[ARMOURY],
@@ -1025,6 +1152,11 @@ fn find(world: &mut World, what: &str) -> Option<Vec2> {
     text.map(|(_, place)| place.translation / scale)
 }
 
+/// A key that is only pressed once has to come from the window.
+fn escape(world: &mut World, state: ButtonState) {
+    monkey::hold(world, InputBind::Key(KeyCode::Escape), state);
+}
+
 fn hold(world: &mut World, key: KeyCode, is_held: bool) {
     let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
     if is_held {
@@ -1280,6 +1412,12 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             tour.waited >= seconds
         }
         Click(what) => tour.click(world, what),
+        Point(what) => {
+            if let Some(place) = find(world, what) {
+                monkey::point_at(world, place);
+            }
+            true
+        }
         Until(what, happens) => {
             let is_over = tour.waited > LONGEST_WAIT;
             if is_over {

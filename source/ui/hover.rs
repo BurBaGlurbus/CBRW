@@ -47,6 +47,17 @@ impl HoverBgTint {
         }
     }
 
+    /// Gives a button other colours. The one that shows now follows at once.
+    pub fn set_colors(&mut self, [normal, highlighted, pressed]: [Color; 3]) {
+        (self.normal, self.highlighted, self.pressed) = (normal, highlighted, pressed);
+    }
+
+    /// What shows now.
+    pub fn color(&self) -> Color {
+        let highlighted = lerp_srgba(self.normal, self.highlighted, self.blend);
+        lerp_srgba(highlighted, self.pressed, self.press_blend)
+    }
+
     /// Derive bright hover & crisp press highlights automatically from a base button fill.
     pub fn auto(normal: Color) -> Self {
         let s = normal.to_srgba();
@@ -229,8 +240,7 @@ fn step_hover_bg_tints(
         if (next_b - tint.blend).abs() > 1e-4 || (next_p - tint.press_blend).abs() > 1e-4 {
             tint.blend = next_b;
             tint.press_blend = next_p;
-            let hi = lerp_srgba(tint.normal, tint.highlighted, tint.blend);
-            bg.0 = lerp_srgba(hi, tint.pressed, tint.press_blend);
+            bg.0 = tint.color();
         }
     }
 }

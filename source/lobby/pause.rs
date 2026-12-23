@@ -1,11 +1,11 @@
 //! The menu that Escape opens in a lobby (`PauseUI`): the lobby's code for friends, the
-//! settings and the way out. In a practice lobby it also has the list of maps.
+//! player's things, the settings and the way out. In a practice lobby it also has the list of maps.
 
 use super::{
     WindowInput,
     art::Picture,
     hosting::map_grid,
-    is_in_scene, is_online,
+    inventory, is_in_scene, is_online,
     journey::Travel,
     kit::{
         BLUE, GAP, NeedsPointer, Presses, WINDOW, black, button, centered, close_button, column,
@@ -46,6 +46,8 @@ pub enum Pause {
     /// calls its function for Steam's own window (`SteamManager.OpenFriendOverlayForGameInvite`
     /// `0x114EFE0`).
     Friends,
+    /// What belongs to the player.
+    Inventory,
 }
 
 #[derive(Component)]
@@ -55,6 +57,7 @@ struct Root;
 enum Action {
     Resume,
     Friends,
+    Inventory,
     Settings,
     Leave,
     Copy,
@@ -96,7 +99,7 @@ fn act(
     }
     if keys.clear_just_pressed(KeyCode::Escape) {
         *pause = match *pause {
-            Pause::Closed | Pause::Friends => Pause::Menu,
+            Pause::Closed | Pause::Friends | Pause::Inventory => Pause::Menu,
             Pause::Menu => Pause::Closed,
         };
     }
@@ -104,6 +107,7 @@ fn act(
         match action {
             Action::Resume => *pause = Pause::Closed,
             Action::Friends => *pause = Pause::Friends,
+            Action::Inventory => *pause = Pause::Inventory,
             Action::Back => *pause = Pause::Menu,
             Action::Settings => open_settings(&mut settings, SettingsTab::Gameplay),
             Action::Leave => {
@@ -170,6 +174,10 @@ fn show(
     commands.spawn(root).with_children(|root| {
         spawn_shade(root, "vignette", 0.251);
         spawn_shade(root, "long_fade_left", 0.894);
+        if *pause == Pause::Inventory {
+            // The original hides everything else as well ("Menu").
+            return inventory::spawn_in_pause(root);
+        }
         root.spawn((
             Picture("logo"),
             Pickable::IGNORE,
@@ -209,6 +217,7 @@ fn spawn_menu(root: &mut ChildSpawnerCommands, code: Option<String>) {
         for (action, text) in [
             (Action::Resume, "Resume"),
             (Action::Friends, "Invite Friends"),
+            (Action::Inventory, "Inventory"),
             (Action::Settings, "Settings"),
             (Action::Leave, "Leave"),
         ] {

@@ -3,6 +3,7 @@
 
 use super::super::outfit::{Choice, LONGEST_LIST, Look, Worn};
 use super::super::packet::{PlayerId, short};
+use super::super::wardrobe::Stack;
 use bevy::log::{info, warn};
 use std::collections::VecDeque;
 use std::ptr::null_mut;
@@ -35,6 +36,16 @@ impl Drop for Answer {
 }
 
 impl Answer {
+    /// Asks Steam for everything that belongs to this player. That only reads
+    /// (`SteamInventory.TryLoadInventory` `0xD902E0`).
+    pub(super) fn about_everything() -> Option<Self> {
+        let mut number = sys::k_SteamInventoryResultInvalid;
+        // SAFETY: Steam only writes the number.
+        let is_asked =
+            unsafe { sys::SteamAPI_ISteamInventory_GetAllItems(inventory(), &mut number) };
+        is_asked.then(|| Self(number))
+    }
+
     /// Asks Steam to read a list that somebody has sent around.
     pub(super) fn about(list: &[u8]) -> Option<Self> {
         let mut number = sys::k_SteamInventoryResultInvalid;
@@ -93,6 +104,24 @@ impl Answer {
 
     /// The number of every item with its property "tags".
     pub(super) fn items(&self) -> Vec<(i32, String)> {
+        let items = self.details().into_iter().take(MOST_WORN).zip(0..);
+        let items = items.map(|(item, number)| (item.m_iDefinition, self.tags(number)));
+        items.collect()
+    }
+
+    /// Everything that it names, with the numbers of the copies.
+    pub(super) fn stacks(&self) -> Vec<Stack> {
+        let stacks = self.details().into_iter().zip(0..);
+        let stacks = stacks.map(|(item, number)| Stack {
+            id: item.m_itemId,
+            item: item.m_iDefinition,
+            count: item.m_unQuantity.into(),
+            tags: self.tags(number),
+        });
+        stacks.collect()
+    }
+
+    fn details(&self) -> Vec<sys::SteamItemDetails_t> {
         let mut count = 0;
         // SAFETY: as above. Without a place for the items, Steam only counts them.
         let is_known = unsafe {
@@ -122,13 +151,8 @@ impl Answer {
                 &mut count,
             )
         };
-        if !is_written {
-            return Vec::new();
-        }
-        let items = items.iter().take(count as usize).take(MOST_WORN);
-        let items = items.zip(0..);
-        let items = items.map(|(item, number)| (item.m_iDefinition, self.tags(number)));
-        items.collect()
+        items.truncate(if is_written { count as usize } else { 0 });
+        items
     }
 
     /// The property "tags" of an item (`SteamInventory.GetAttributes` `0xD93010`).
@@ -298,5 +322,54 @@ impl Lists {
             self.own = answer.signed().unwrap_or_default();
         }
         self.read.push((owner, Some(items)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    /// All that this program asks Steam about items. None of it changes anything.
+    const READING: [&str; 9] = [
+        "CheckResultSteamID",
+        "DeserializeResult",
+        "DestroyResult",
+        "GetAllItems",
+        "GetItemsByID",
+        "GetResultItemProperty",
+        "GetResultItems",
+        "GetResultStatus",
+        "SerializeResult",
+    ];
+    /// In two pieces, so that this file does not name anything itself.
+    const START: &str = concat!("ISteam", "Inventory_");
+
+    /// The names of all functions of that interface in the files of a folder.
+    fn calls(folder: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(calls(&path));
+                continue;
+            }
+            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+            found.extend(text.split(START).skip(1).map(|text| {
+                let name = text.split(|letter: char| !letter.is_alphanumeric()).next();
+                name.unwrap_or_default().to_owned()
+            }));
+        }
+        found
+    }
+
+    /// Steam's interface could also open, swap, sell and use up what belongs to the player.
+    #[test]
+    fn nothing_changes_what_belongs_to_the_player() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("source");
+        let calls = calls(&source);
+        assert!(calls.len() >= READING.len());
+        for name in calls {
+            assert!(READING.contains(&&*name), "{name} may change something");
+        }
     }
 }

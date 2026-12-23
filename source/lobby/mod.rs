@@ -67,6 +67,8 @@ pub enum Panel {
     Hosting,
     /// The question at the first start how the microphone is to be used.
     Microphone,
+    /// What belongs to the player.
+    Inventory,
 }
 
 /// Somebody plays with others now, or tries out a map alone in a lobby.

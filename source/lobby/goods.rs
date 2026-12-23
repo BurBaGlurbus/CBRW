@@ -41,6 +41,38 @@ fn score_color(score: i32) -> Color {
     }
 }
 
+/// Everything that is written about a thing beside the page with all of them, with the words that
+/// Steam uses (`GeneralUiInventoryItemHover.SetItem` `0x15DFC40`, `SetAttributes` `0xD945C0`).
+pub fn attributes(good: &Good, item: i32, tags: &str) -> Vec<Span> {
+    const NAME: Color = rgb(0xCACACA);
+    /// Every name takes the room of so many letters.
+    const COLUMN: usize = 10;
+    let score = Loot::read(item, tags).score(good.rarity);
+    let rarity = [("rarity", format!("{:?}", good.rarity))];
+    let tags = tags.split(';').filter_map(|tag| tag.split_once(':'));
+    let tags = tags.map(|(name, value)| (name, value.to_owned()));
+    let lines = rarity.into_iter().chain(tags);
+    let lines = lines.chain([("Rareness", score.to_string())]);
+    let lines = lines.filter(|(_, value)| !value.is_empty()).enumerate();
+    let spans = lines.flat_map(|(number, (name, value))| {
+        let line_break = if number > 0 { "\n" } else { "" };
+        let color = match name {
+            "rarity" => rarity_color(good.rarity),
+            "color" => paint(&value, 2.0),
+            "shiny" | "brand" => YELLOW,
+            _ => Color::WHITE,
+        };
+        let name = format!("{name}:");
+        // Even the longest name has a space behind it.
+        let gap = COLUMN.saturating_sub(name.len()).max(1);
+        [
+            (format!("{line_break}{name}"), NAME),
+            (format!("{:gap$}{value}", ""), color),
+        ]
+    });
+    spans.collect()
+}
+
 fn paint(color: &str, brightness: f32) -> Color {
     let [red, green, blue] = outfit::paint(color).map(|part| (brightness * part).min(1.0));
     Color::srgb(red, green, blue)
@@ -289,6 +321,22 @@ mod tests {
         assert_eq!(text(&specials("shiny:0.55")), "Shiny: (55)");
         assert_eq!(text(&specials("shiny:very")), "");
         assert_eq!(text(&specials("shiny:1e38")), "");
+    }
+
+    #[test]
+    fn the_box_beside_a_thing_has_all_that_steam_says() {
+        let hat = Good::new("Cap", Rarity::Rare);
+        let lines = |tags| attributes(&hat, 200, tags);
+        let all = lines("color:red;shiny:0.6;brand:yike;odd;empty:");
+        let expected = "rarity:   Rare\ncolor:    red\nshiny:    0.6\nbrand:    yike\nRareness: 20";
+        assert_eq!(text(&all), expected);
+        let values = all.iter().skip(1).step_by(2);
+        let colors: Vec<Color> = values.map(|(_, color)| *color).collect();
+        let bright_red = Color::srgb(1.0, 50.0 / 255.0, 46.0 / 255.0);
+        assert_eq!(colors, [RED, bright_red, YELLOW, YELLOW, Color::WHITE]);
+        // A name that is too long for its column still has a space behind it.
+        let odd = "rarity:   Rare\nsomething new: 1\nRareness: 3";
+        assert_eq!(text(&lines("something new:1")), odd);
     }
 
     #[test]

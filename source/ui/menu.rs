@@ -273,7 +273,6 @@ enum MenuAction {
 enum ActiveOverlay {
     #[default]
     None,
-    Inventory,
     Crafting,
     About,
 }
@@ -451,6 +450,8 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .add_systems(Startup, init_menu_audio)
         .add_systems(OnEnter(AppMode::Menu), spawn_menu)
         .add_systems(OnExit(AppMode::Menu), despawn_menu)
+        .add_systems(OnEnter(Panel::Inventory), go_to_figure)
+        .add_systems(OnExit(Panel::Inventory), leave_figure)
         .add_systems(
             Update,
             (
@@ -1438,77 +1439,6 @@ fn spawn_overlay(
         return;
     }
 
-    // Inventory mode leaves the center unobstructed so the Cosmetics() close-up + drag-rotate shines.
-    if kind == ActiveOverlay::Inventory {
-        let (title_img, tw, th) = render_sdf_text(
-            "Inventory (Drag to rotate)",
-            &fonts.bold,
-            &fonts.bold_atlas,
-            32.0,
-            [255, 255, 255],
-            true,
-            images,
-        );
-        let (back_img, bw, bh) = render_sdf_text(
-            "Back (Esc)",
-            &fonts.bold,
-            &fonts.bold_atlas,
-            36.0,
-            [255, 255, 255],
-            true,
-            images,
-        );
-        commands
-            .spawn((
-                MenuEntity,
-                OverlayRoot,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: unit(60.0),
-                    top: unit(60.0),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: unit(20.0),
-                    ..default()
-                },
-            ))
-            .with_children(|p| {
-                p.spawn((
-                    Node {
-                        width: unit(tw),
-                        height: unit(th),
-                        ..default()
-                    },
-                    ImageNode::new(title_img),
-                ));
-                p.spawn((
-                    Hovered::default(),
-                    MenuAction::CloseOverlay,
-                    HoverScale::with_offset(0.05),
-                    HoverBgTint::auto(Color::srgb(0.239, 0.239, 0.322)),
-                    HoverChildImageTint::menu_text(),
-                    HoverSfx::default(),
-                    Node {
-                        padding: UiRect::axes(unit(18.0), unit(8.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgb(0.239, 0.239, 0.322)),
-                    UiTransform::default(),
-                ))
-                .with_children(|b| {
-                    b.spawn((
-                        Pickable::IGNORE,
-                        Node {
-                            width: unit(bw),
-                            height: unit(bh),
-                            ..default()
-                        },
-                        ImageNode::new(back_img),
-                    ));
-                });
-            });
-        return;
-    }
-
     let title = match kind {
         ActiveOverlay::Crafting => "Crafting",
         ActiveOverlay::About => "About CBRW",
@@ -1693,6 +1623,20 @@ fn update_menu_camera(
     }
 }
 
+/// `GeneralUiInventory.OnEnable` (0xAE9BF0): the camera goes to the figure beside the page.
+fn go_to_figure(mut cameras: Query<&mut MenuCameraCtrl>) {
+    for mut camera in &mut cameras {
+        camera.set_cosmetics();
+    }
+}
+
+/// `GeneralUiInventory.OnDisable` (0xAE9B20).
+fn leave_figure(mut cameras: Query<&mut MenuCameraCtrl>) {
+    for mut camera in &mut cameras {
+        camera.set_menu();
+    }
+}
+
 fn update_drag_rotate(
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -1803,7 +1747,6 @@ fn handle_button_clicks(
     ),
     mut images: ResMut<Assets<Image>>,
     mut exit: MessageWriter<AppExit>,
-    mut cam: Single<&mut MenuCameraCtrl>,
     overlays: Query<Entity, With<OverlayRoot>>,
     buttons: Query<&MenuAction>,
     parents: Query<&ChildOf>,
@@ -1847,8 +1790,7 @@ fn handle_button_clicks(
             }
             MenuAction::Inventory => {
                 cooldown.suppress_briefly(time.elapsed_secs_f64());
-                cam.set_cosmetics();
-                rebuild_overlay = Some(ActiveOverlay::Inventory);
+                panel.set(Panel::Inventory);
             }
             MenuAction::Crafting => {
                 cooldown.suppress_briefly(time.elapsed_secs_f64());
@@ -1867,9 +1809,6 @@ fn handle_button_clicks(
             }
             MenuAction::CloseOverlay => {
                 cooldown.suppress_briefly(time.elapsed_secs_f64());
-                if *overlay == ActiveOverlay::Inventory {
-                    cam.set_menu();
-                }
                 rebuild_overlay = Some(ActiveOverlay::None);
             }
         }
@@ -1891,16 +1830,12 @@ fn handle_escape_close(
     settings_ui: Res<SettingsUiState>,
     picker: Res<MapPickerState>,
     mut overlay: ResMut<ActiveOverlay>,
-    mut cam: Single<&mut MenuCameraCtrl>,
     overlays: Query<Entity, With<OverlayRoot>>,
 ) {
     if settings_ui.open || picker.open {
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && *overlay != ActiveOverlay::None {
-        if *overlay == ActiveOverlay::Inventory {
-            cam.set_menu();
-        }
         for e in &overlays {
             commands.entity(e).despawn();
         }

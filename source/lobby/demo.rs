@@ -5,9 +5,9 @@
 //! `--demo-outfits` everybody has clothes of their own, and with `--demo-voices` the guests
 //! talk and the player has a microphone that speaks by itself. The guests open crates now and
 //! then, and some get something at the end of a game. For the [`monkey`](super::monkey) everybody
-//! comes and goes as they like.
+//! comes and goes as they like. The player owns what [`samples`] makes up.
 
-use super::monkey;
+use super::{inventory::samples, monkey};
 use crate::map::scene::load_ground;
 use avian3d::prelude::Gravity;
 use bevy::{input::mouse::AccumulatedMouseMotion, prelude::*};
@@ -156,9 +156,17 @@ fn take_orders() -> Option<Vec<HostPacket>> {
     orders.as_mut().map(std::mem::take)
 }
 
+/// Steam is never asked for anything in these runs.
+const OPTIONS: [&str; 4] = [
+    "--demo-lobby",
+    "--lobby-preview",
+    "--menu-preview",
+    samples::OPTION,
+];
+
 pub fn is_wanted() -> bool {
-    monkey::is_wanted()
-        || std::env::args_os().any(|arg| arg == "--demo-lobby" || arg == "--lobby-preview")
+    let is_one = |arg| OPTIONS.iter().any(|option| arg == *option);
+    monkey::is_wanted() || std::env::args_os().any(is_one)
 }
 
 /// Whether the guests talk.
@@ -344,11 +352,24 @@ pub struct Demo {
     /// Goes on without this player, who can come back in the middle of a round.
     left: Option<Visit>,
     events: Vec<LobbyEvent>,
+    /// What this player has chosen to wear, if that has ever been anything.
+    choice: Option<Choice>,
 }
 
 impl Demo {
     pub fn start() -> Self {
         Self::default()
+    }
+
+    /// Everybody in the lobby gets to know what this player has on.
+    fn dress(&self) {
+        if let (Some(visit), Some(Choice(ids))) = (&self.visit, self.choice) {
+            let stacks = ids.into_iter().filter_map(samples::find);
+            let worn: Vec<_> = stacks.map(|stack| (stack.item, stack.tags)).collect();
+            let worn: Vec<_> = worn.iter().map(|(item, tags)| (*item, &**tags)).collect();
+            info!("The others see {worn:?} on this player");
+            visit.lobby.dress(ME, &worn);
+        }
     }
 }
 
@@ -425,7 +446,7 @@ impl Lobbies for Demo {
             visit.link = visit.lobby.join(ME, "You");
             visit.has_entered = false;
             self.visit = Some(visit);
-            return;
+            return self.dress();
         }
         let lobby = open_lobby(lobby_size());
         let host = lobby.join(HOST.0, HOST.1);
@@ -438,6 +459,7 @@ impl Lobbies for Demo {
             has_entered: false,
             _crowd: Crowd::start(move |end| run_host(&place, host, end)),
         });
+        self.dress();
     }
 
     fn create(&mut self, _: Visibility, max_players: u32, settings: Vec<(&'static str, String)>) {
@@ -461,6 +483,7 @@ impl Lobbies for Demo {
                 }
             }),
         });
+        self.dress();
     }
 
     fn leave(&mut self) {
@@ -489,8 +512,18 @@ impl Lobbies for Demo {
         self.visit.is_some()
     }
 
-    /// Nothing belongs to anybody here. What everybody wears is made up.
-    fn wear(&mut self, _: Choice) {}
+    fn ask_belongings(&mut self) {
+        self.events.push(LobbyEvent::Belongings(samples::answer()));
+    }
+
+    /// The clothes of `--demo-outfits` stay until this player has chosen some.
+    fn wear(&mut self, choice: Choice) {
+        let is_new = self.choice != Some(choice);
+        if is_new && (self.choice.is_some() || !choice.is_empty()) {
+            self.choice = Some(choice);
+            self.dress();
+        }
+    }
 }
 
 impl Link for Demo {
