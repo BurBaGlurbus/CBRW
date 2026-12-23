@@ -4,9 +4,12 @@
 use super::sounds::{OfScene, Sound, Speaker};
 use crate::{
     lobby::art::Art,
-    sound::placed::{Spot, Voice},
+    sound::{
+        music::Loudness,
+        placed::{Spot, Voice},
+    },
 };
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use fps_controller::{
     net::{
         client::News,
@@ -38,17 +41,12 @@ const FUNKY_RISE: f32 = 0.5;
 /// The music of Bomb Tag ends so many seconds before the round
 /// (`GameModeBombTag.ModeUpdate` `0x134B640`).
 const BEFORE_THE_BOMB: f32 = 5.0;
-/// The menu asks for its own song (`MenuUI.Start` `0x12A47D0`), and what plays fades so long.
-const FAREWELL: f32 = 1.0;
 
 /// What is playing, if anything is.
 #[derive(Resource, Debug, Default)]
-pub struct Music {
-    voice: Option<Entity>,
-    /// Its share of the loudness in the settings, where that goes, and how fast.
-    level: f32,
-    goal: f32,
-    speed: f32,
+struct Music {
+    /// Its voice, and the number that [`Loudness`] knows it by.
+    playing: Option<(Entity, u32)>,
     /// Seconds that the round was planned with.
     round: f32,
     /// How much higher it gets until the end of the round.
@@ -56,51 +54,57 @@ pub struct Music {
 }
 
 impl Music {
-    /// `MusicController.PlaySong` `0x13A9AA0`, after silence.
-    pub fn begin(&mut self, song: usize, fade: f32, speaker: &mut Speaker) {
-        self.end(speaker);
+    /// The pitch when so many seconds of the round are left.
+    fn pitch(&self, left: f32) -> f32 {
+        let passed = 1.0 - left / self.round.max(1e-3);
+        1.0 + passed.clamp(0.0, 1.0) * self.rise
+    }
+}
+
+/// Whoever changes the music.
+#[derive(SystemParam)]
+pub struct Conductor<'w> {
+    music: ResMut<'w, Music>,
+    loudness: ResMut<'w, Loudness>,
+    settings: Res<'w, GameSettings>,
+}
+
+impl Conductor<'_> {
+    /// `MusicController.PlaySong` `0x13A9AA0`. After so many seconds the song is as loud as the
+    /// player has set it.
+    pub fn begin(&mut self, song: usize, seconds: f32, speaker: &mut Speaker) {
+        self.silence(speaker);
         let clips = SONGS.get(song).copied().unwrap_or_default();
         let sound = Sound::flat(clips, 0.0).looping();
         let Some(mut voice) = speaker.play_from(sound, Spot::At(Vec3::ZERO)) else {
             return;
         };
         voice.remove::<OfScene>();
-        *self = Self {
-            voice: Some(voice.id()),
+        let number = self.loudness.rise(self.settings.music_volume(), seconds);
+        *self.music = Music {
+            playing: Some((voice.id(), number)),
             ..default()
         };
-        self.fade_to(1.0, fade);
-    }
-
-    fn fade_to(&mut self, goal: f32, seconds: f32) {
-        self.goal = goal;
-        if seconds > 0.0 {
-            self.speed = (goal - self.level).abs() / seconds;
-        } else {
-            self.level = goal;
-        }
     }
 
     pub fn fade_out(&mut self, seconds: f32) {
-        self.fade_to(0.0, seconds);
+        self.loudness.fall(seconds);
     }
 
-    /// `GameMode.EndMusic`: at once.
-    pub fn end(&mut self, speaker: &mut Speaker) {
-        if let Some(voice) = self.voice.take() {
+    /// `GameMode.EndMusic` `0x105D290`: at once.
+    fn end(&mut self, speaker: &mut Speaker) {
+        self.silence(speaker);
+        self.loudness.cut_off();
+    }
+
+    fn silence(&mut self, speaker: &mut Speaker) {
+        if let Some((voice, _)) = self.music.playing.take() {
             speaker.stop(voice);
         }
     }
 
-    fn step(&mut self, seconds: f32) {
-        let way = self.goal - self.level;
-        self.level += way.clamp(-self.speed * seconds, self.speed * seconds);
-    }
-
-    /// The pitch when so many seconds of the round are left.
-    fn pitch(&self, left: f32) -> f32 {
-        let passed = 1.0 - left / self.round.max(1e-3);
-        1.0 + passed.clamp(0.0, 1.0) * self.rise
+    fn is_playing(&self) -> bool {
+        self.music.playing.is_some()
     }
 }
 
@@ -123,7 +127,7 @@ fn song_of(art: &Art, round: &Round) -> (usize, f32) {
 fn follow(
     (online, art): (Res<Online>, Res<Art>),
     mut news: MessageReader<OnlineNews>,
-    mut music: ResMut<Music>,
+    mut conductor: Conductor,
     mut speaker: Speaker,
 ) {
     let Some(round) = online.round() else {
@@ -137,66 +141,59 @@ fn follow(
             // `GameModeLights.ToggleLights` `0xD69280`: only the first time.
             News::Round(Effect::Mode(
                 HostPacket::ToggleLights { .. } | HostPacket::StrobeLights,
-            )) if music.voice.is_none() && is_playing => Some((SCARY, RISE)),
+            )) if !conductor.is_playing() && is_playing => Some((SCARY, RISE)),
             News::Round(Effect::Phase(ModeState::Ended) | Effect::GameOver { .. })
             | News::LoadMap { .. } => {
-                music.end(&mut speaker);
+                conductor.end(&mut speaker);
                 None
             }
             _ => None,
         };
         if let Some((song, rise)) = starts {
-            music.begin(song, 0.0, &mut speaker);
+            conductor.begin(song, 0.0, &mut speaker);
+            let music = &mut *conductor.music;
             (music.round, music.rise) = (round.length(), rise);
         }
     }
     let is_bomb_near = round.mode.kind == ModeKind::BombTag && left <= BEFORE_THE_BOMB;
-    if is_playing && is_bomb_near && music.voice.is_some() {
-        music.end(&mut speaker);
+    if is_playing && is_bomb_near && conductor.is_playing() {
+        conductor.end(&mut speaker);
     }
 }
 
 fn play(
     mut commands: Commands,
-    time: Res<Time<Real>>,
-    settings: Res<GameSettings>,
+    loudness: Res<Loudness>,
     online: Option<Res<Online>>,
     mut music: ResMut<Music>,
     mut voices: Query<&mut Voice>,
 ) {
-    let Some(entity) = music.voice else { return };
-    music.step(time.delta_secs());
-    if music.level <= 0.0 && music.goal <= 0.0 {
-        commands.entity(entity).try_despawn();
-        music.voice = None;
+    let Some((entity, number)) = music.playing else {
         return;
-    }
+    };
+    let Some(volume) = loudness.of(number) else {
+        commands.entity(entity).try_despawn();
+        music.playing = None;
+        return;
+    };
     let Ok(mut voice) = voices.get_mut(entity) else {
         return;
     };
-    // `MusicController.Update` `0x13AABB0` multiplies the setting by itself.
-    voice.tone.volume = settings.music_volume().powi(2) * music.level;
+    voice.tone.volume = volume;
     let round = online.as_ref().and_then(|online| online.round());
     let round = round.filter(|round| round.phase() == ModeState::Playing);
     if let Some(left) = round.and_then(|round| round.seconds_left()) {
         voice.tone.pitch = music.pitch(left);
+    } else if loudness.is_ending() {
+        // The menu has asked for its own song, and `PlaySong` puts the pitch back at once.
+        voice.tone.pitch = 1.0;
     }
 }
 
-fn say_farewell(mut music: ResMut<Music>) {
-    music.fade_out(FAREWELL);
-}
-
 pub fn install(app: &mut App) {
-    app.init_resource::<Music>().add_systems(
-        Update,
-        (
-            follow.run_if(resource_exists::<Online>),
-            say_farewell.run_if(resource_removed::<Online>),
-            play,
-        )
-            .chain(),
-    );
+    let follow = follow.run_if(resource_exists::<Online>);
+    app.init_resource::<Music>()
+        .add_systems(Update, (follow, play).chain());
 }
 
 #[cfg(test)]
@@ -204,20 +201,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_music_fades_and_gets_higher() {
-        let mut music = Music::default();
-        music.fade_to(1.0, 0.5);
-        music.step(0.25);
-        assert_eq!(music.level, 0.5);
-        music.step(9.0);
-        assert_eq!(music.level, 1.0);
-        music.fade_out(2.0);
-        music.step(0.5);
-        assert_eq!(music.level, 0.75);
-        music.fade_to(1.0, 0.0);
-        assert_eq!(music.level, 1.0);
-
-        (music.round, music.rise) = (60.0, FUNKY_RISE);
+    fn the_music_gets_higher() {
+        let music = Music {
+            round: 60.0,
+            rise: FUNKY_RISE,
+            ..default()
+        };
         assert_eq!(
             [60.0, 30.0, 0.0].map(|left| music.pitch(left)),
             [1.0, 1.25, 1.5]

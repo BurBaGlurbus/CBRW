@@ -3,6 +3,7 @@
 pub mod filters;
 mod listener;
 pub mod loudspeaker;
+pub mod music;
 pub mod placed;
 pub mod reverb;
 
@@ -83,6 +84,7 @@ pub fn install(app: &mut App) {
     loudspeaker::add_source::<PcmClip>(app);
     placed::install(app);
     listener::install(app);
+    music::install(app);
 }
 
 /// Decode one `[channels: u16][rate: u32][byte_len: u32][i16 PCM...]` record from an importer cache.

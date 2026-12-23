@@ -5,7 +5,7 @@
 //! All places, directions and turns in this file are in the original's axes.
 
 use super::{
-    effects::{CHEERS, Hall, LIGHTS, Music, Sparks, Speaker, WIN_MUSIC},
+    effects::{CHEERS, Conductor, Hall, LIGHTS, Sparks, Speaker, WIN_MUSIC},
     figures::{Dancer, Fx, Workshop},
     hud::{approach, from_middle},
     is_online,
@@ -360,7 +360,7 @@ fn play(
     mut ceremony: ResMut<Ceremony>,
     mut eye: Single<&mut Eye>,
     mut dancers: Query<&mut Dancer>,
-    (mut music, mut speaker, mut sparks): (ResMut<Music>, Speaker, Sparks),
+    (mut conductor, mut speaker, mut sparks): (Conductor, Speaker, Sparks),
 ) {
     let ceremony = &mut *ceremony;
     let Some(progress) = &mut ceremony.progress else {
@@ -395,7 +395,7 @@ fn play(
                 commands.insert_resource(ambient(DAY));
                 sparks.play(Fx::Money, Spot::At(vector(MONEY)));
                 speaker.play(CHEERS);
-                music.begin(WIN_MUSIC, MUSIC_STARTS, &mut speaker);
+                conductor.begin(WIN_MUSIC, MUSIC_STARTS, &mut speaker);
                 spawn_texts(&mut commands, &ceremony.name, ceremony.prize);
             }
         }
@@ -491,10 +491,10 @@ fn look(
     }
 }
 
-fn leave(mut commands: Commands, of_map: Query<Entity, With<OfMap>>, mut music: ResMut<Music>) {
+fn leave(mut commands: Commands, of_map: Query<Entity, With<OfMap>>, mut conductor: Conductor) {
     scene::clear(&mut commands, &of_map);
     commands.remove_resource::<Ceremony>();
-    music.fade_out(MUSIC_ENDS);
+    conductor.fade_out(MUSIC_ENDS);
 }
 
 pub fn install(app: &mut App) {

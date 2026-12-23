@@ -12,7 +12,7 @@ mod sounds;
 mod sparks;
 mod steps;
 
-pub use music::{Music, WIN_MUSIC};
+pub use music::{Conductor, WIN_MUSIC};
 #[cfg(test)]
 pub use sounds::Sources;
 pub use sounds::{CHEERS, DROP, Hall, LIGHTS, Speaker};
