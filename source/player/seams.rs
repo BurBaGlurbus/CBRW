@@ -6,7 +6,7 @@
 
 use super::contacts::SolidItem;
 use super::controller::{FpsController, FpsTuning};
-use super::triangles::Contact;
+use super::patches::Contact;
 use avian3d::parry::{
     math::Pose,
     query::{Ray, RayCullingMode},

@@ -727,8 +727,11 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
         (
             Friction::ZERO.with_combine_rule(CoefficientCombine::Min),
             Restitution::ZERO.with_combine_rule(CoefficientCombine::Min),
-            // Rigidbody: interpolate, continuous speculative, sleepThreshold 0.
+            // Rigidbody: interpolate, continuous speculative, sleepThreshold 0. Avian would also
+            // hold back everybody who is fast at the first thing in his way that it does not
+            // count as touched. PhysX looks ahead with contacts only.
             SpeculativeCcd::default(),
+            SweptCcd::new().with_filter(CcdFilter::NONE),
             PLAYERS,
             TransformInterpolation,
             SleepingDisabled,

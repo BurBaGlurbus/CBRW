@@ -693,6 +693,60 @@ fn a_push_never_gets_lost_on_level_ground() {
     }
 }
 
+/// Avian 0.8 puts a collider back among the things around if it is switched off a second time.
+#[test]
+fn what_is_switched_off_carries_nobody() {
+    let switch_off_twice = |scene: &mut Scene, collider: Entity| {
+        for _ in 0..2 {
+            let world = scene.app.world_mut();
+            world.entity_mut(collider).insert(ColliderDisabled);
+            scene.run(0.1);
+        }
+    };
+    let mut scene = Scene::new(Vec3::new(0.0, 8.0, 0.0));
+    let stone = scene.solid(
+        RigidBody::Static,
+        Vec3::new(4.0, 1.0, 4.0),
+        Transform::from_xyz(0.0, 5.0, 0.0),
+    );
+    scene.run(0.5);
+    assert!((scene.now().place.y - 5.5 - RESTING).abs() < 0.01);
+    switch_off_twice(&mut scene, stone);
+    scene.run(1.5);
+    assert!((scene.now().place.y - RESTING).abs() < 0.01);
+    let player = scene.player;
+    switch_off_twice(&mut scene, player);
+    scene.run(1.0);
+    assert!(scene.now().place.y < 0.0 && !scene.now().grounded);
+}
+
+/// Avian stops fast bodies at the first thing in their way that it does not count as touched.
+/// Beside a wall that cost a part of some jumps and falls. PhysX only looks ahead with contacts.
+#[test]
+fn nobody_is_held_back_beside_a_wall() {
+    for wall in [Scene::block as Obstacle, Scene::mesh] {
+        let mut scene = Scene::new(Vec3::new(0.0, 60.0, 0.0));
+        wall(
+            &mut scene,
+            Vec3::new(-190.0, -1.0, -4.0),
+            Vec3::new(190.0, 90.0, -3.0),
+        );
+        scene.look(60.0);
+        scene.hold(SPRINT);
+        let mut way = scene.run(4.0);
+        for _ in 0..12 {
+            scene.jump();
+            way.extend(scene.run(1.1));
+        }
+        for (i, seen) in way.windows(2).enumerate() {
+            let moved = seen[1].place - seen[0].place;
+            let missing = |i: usize| (seen[i].velocity * 0.02 - moved).length();
+            let is_free = moved == Vec3::ZERO || missing(0).min(missing(1)) < 0.03;
+            assert!(is_free, "frame {i}: {moved} at {}", seen[1].velocity);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // What the shape of the body decides
 // ---------------------------------------------------------------------------
@@ -1195,7 +1249,7 @@ fn the_body_meets_the_world() {
     row("walks up 15 degrees", up_a_slope(15.0, WALK), 6.89, 6.83, 0.1);
     row("walks up 35 degrees", up_a_slope(35.0, WALK), 14.58, 14.50, 0.1);
     row("walks up 44 degrees", up_a_slope(44.0, WALK), 18.98, 18.84, 0.1);
-    row("walks up 46 degrees", up_a_slope(46.0, WALK), 2.85, 2.48, 0.2);
+    row("walks up 46 degrees", up_a_slope(46.0, WALK), 2.72, 2.48, 0.2);
 
     row("walks over a ramp of 15", over_a_ramp(15.0, WALK), 0.101, 0.201, 0.05);
     row("sprints over a ramp of 15", over_a_ramp(15.0, SPRINT), 0.477, 0.432, 0.1);
@@ -1204,11 +1258,10 @@ fn the_body_meets_the_world() {
 
     let (depth, _) = over_a_gap(0.6, WALK);
     row("walks over a gap of 0.6 m: depth", depth, -0.0025, -0.0025, 0.004);
-    // The original gets stuck at the far edge, which is level with this one. Here such floors are
-    // smooth on purpose (`player/seams.rs`).
+    // He hangs at the far edge, which is level with this one, until he jumps.
     let (depth, way) = over_a_gap(1.1, WALK);
     row("walks over a gap of 1.1 m: depth", depth, -0.0025, -0.0025, 0.004);
-    row("... way", way, 20.06, 8.5, 0.1);
+    row("... way", way, 8.5, 8.5, 0.1);
     row("walks over a gap of 2 m: depth", over_a_gap(2.0, WALK).0, -5.0, -5.0, 0.01);
 
     for (degrees, speed) in [(0.0, 0.0), (45.0, 8.839), (80.0, 12.944)] {

@@ -11,7 +11,8 @@
 //! The rules were read from the machine code of PhysX 4.1. The addresses below are those of the
 //! game's `UnityPlayer.dll`.
 
-use super::body::{Hull, Side};
+use super::body::{HAIR, Hull, Side};
+use super::patches::{Contact, Patches, TOGETHER, nearest_of_each_direction};
 use avian3d::parry::{
     bounding_volume::Aabb,
     query::PointQueryWithLocation,
@@ -37,36 +38,11 @@ const ROUGH: [f32; 3] = [1.0 - 4.07e-5, 1.0 + 7.71e-5, 1.0 - 7.47e-5];
 const TALL: f32 = 1.5;
 /// A side of the body meets a triangle square if they look at each other within 45 degrees.
 const SQUARE: f32 = std::f32::consts::FRAC_1_SQRT_2;
-/// The ball rolls on a triangle if it is pushed along the normal, up to 5 degrees.
-const ROLLS: f32 = 0.996;
+/// Of two sides that are equally good PhysX takes the one that looks more to -x and, in Unity's
+/// axes, to -z (measured).
+const LEANS: Vec3 = Vec3::new(-HAIR, 0.0, HAIR);
 /// A place is at a corner of a triangle if that corner has this share of it.
 const AT_A_CORNER: f32 = 0.97;
-
-/// Where the body and something else are nearest to each other.
-#[derive(Clone, Copy, Debug)]
-pub struct Contact {
-    /// Points to the body.
-    pub normal: Vec3,
-    /// Negative if one is inside of the other.
-    pub gap: f32,
-    /// The lowest place on the other thing that is near enough.
-    pub point: Vec3,
-    /// The height of the highest one.
-    pub top: f32,
-}
-
-impl Contact {
-    /// Out of all places where two flat sides meet, each with its gap.
-    pub fn new(normal: Vec3, places: &[(f32, Vec3)]) -> Option<Self> {
-        let lowest = places.iter().min_by(|a, b| a.1.y.total_cmp(&b.1.y))?;
-        Some(Self {
-            normal,
-            gap: places.iter().map(|(gap, _)| *gap).fold(f32::MAX, f32::min),
-            point: lowest.1,
-            top: places.iter().map(|(_, p)| p.y).fold(f32::MIN, f32::max),
-        })
-    }
-}
 
 /// A triangle near the body, relative to its middle.
 pub struct Near {
@@ -229,15 +205,19 @@ struct Push {
 }
 
 impl Push {
+    /// PhysX looks for the side of the body before the mesh gets its size (0x13A50F0). Somebody
+    /// who stands is taller than wide, so that it finds one of the ends even in directions up to
+    /// 58 degrees away from them.
     fn new(hull: &Hull, near: &Near, apart: Apart) -> Self {
+        let side_towards = |direction: Vec3| hull.side_towards(direction * hull.scale() + LEANS);
         let (side, normal, waits) = match apart {
-            Apart::Triangle => (hull.side_towards(-near.normal), near.normal, false),
+            Apart::Triangle => (side_towards(-near.normal), near.normal, false),
             Apart::Side(out) if -out.dot(near.normal) * roughness(hull, out) > SQUARE => {
-                (hull.side_towards(out), near.normal, false)
+                (side_towards(out), near.normal, false)
             }
-            Apart::Side(out) => (hull.side_towards(out), -out, true),
+            Apart::Side(out) => (side_towards(out), -out, true),
             Apart::Edges(direction) => {
-                let side = hull.side_towards(-direction);
+                let side = side_towards(-direction);
                 let normal = -side.out;
                 (side, normal, false)
             }
@@ -290,13 +270,13 @@ fn beside((a, b): (Vec3, Vec3), place: Vec3, along: Vec3) -> f32 {
 /// Whether a flat shape covers a place. There is no tolerance, as in the original: who falls
 /// along a wall is not caught by the rim of a floor that begins there. But the last bits of the
 /// numbers can decide that he is, and he is lifted onto a low wall then.
-fn covers(shape: &[Vec3], place: Vec3, along: Vec3) -> bool {
+pub fn covers(shape: &[Vec3], place: Vec3, along: Vec3) -> bool {
     let sides = || rim(shape).map(|line| beside(line, place, along));
     sides().all(|side| side >= 0.0) || sides().all(|side| side <= 0.0)
 }
 
 /// The places on the rim of a flat shape where that of another one crosses it.
-fn crossings(shape: &[Vec3], other: &[Vec3], along: Vec3) -> Vec<Vec3> {
+pub fn crossings(shape: &[Vec3], other: &[Vec3], along: Vec3) -> Vec<Vec3> {
     let pairs = rim(shape).flat_map(|line| rim(other).map(move |cross| (line, cross)));
     pairs
         .filter_map(|(line, cross)| {
@@ -314,8 +294,8 @@ fn crossings(shape: &[Vec3], other: &[Vec3], along: Vec3) -> Vec<Vec3> {
 
 /// The contacts of the prism with the triangles around it. A side of the body that meets a
 /// triangle askew only counts where the surface ends: elsewhere the neighbour pushes already
-/// (`generateLastContacts` 0x13A4420).
-pub fn hull_contacts(hull: &Hull, near: &[Near], reach: f32) -> Vec<Contact> {
+/// (`generateLastContacts` 0x13A4420). `origin` is the place of the mesh.
+pub fn hull_contacts(hull: &Hull, near: &[Near], origin: Vec3, reach: f32) -> Vec<Contact> {
     let front = near.iter().filter(|triangle| triangle.faces(Vec3::ZERO));
     let pushes = front.filter_map(|triangle| {
         let apart = farthest_apart(hull, triangle, reach)?;
@@ -323,14 +303,14 @@ pub fn hull_contacts(hull: &Hull, near: &[Near], reach: f32) -> Vec<Contact> {
     });
     let (waiting, at_once): (Vec<_>, Vec<_>) = pushes.partition(|(_, push)| push.waits);
     let (mut edges, mut corners) = (HashSet::new(), HashSet::new());
-    let mut contacts = Vec::new();
+    let mut patches = Patches::new(origin);
     for (triangle, push) in at_once {
-        let contact = Contact::new(push.normal, &push.places(triangle, reach));
-        if contact.is_some() {
+        let places = push.places(triangle, reach);
+        if !places.is_empty() {
             edges.extend(triangle.inner_edges());
             corners.extend(triangle.ids);
         }
-        contacts.extend(contact);
+        patches.add(push.normal, places);
     }
     for (triangle, push) in waiting {
         if triangle.inner_edges().any(|edge| edges.contains(&edge)) {
@@ -341,22 +321,9 @@ pub fn hull_contacts(hull: &Hull, near: &[Near], reach: f32) -> Vec<Contact> {
             let corner = triangle.corner_at(*place);
             corner.is_none_or(|corner| !corners.contains(&corner))
         });
-        contacts.extend(Contact::new(push.normal, &places));
+        patches.add(push.normal, places);
     }
-    contacts
-}
-
-/// Of two contacts of the ball in nearly the same direction only the nearer one stays
-/// (`addToPatch` 0x13A0010).
-fn add_to_ball(contacts: &mut Vec<Contact>, contact: Contact) {
-    match contacts.last_mut() {
-        Some(last) if last.normal.dot(contact.normal) > ROLLS => {
-            if contact.gap < last.gap {
-                *last = contact;
-            }
-        }
-        _ => contacts.push(contact),
-    }
+    patches.contacts()
 }
 
 /// The contacts of the ball at the foot with the triangles around it (`processTriangle`
@@ -380,11 +347,14 @@ pub fn ball_contacts(middle: Vec3, radius: f32, near: &[Near], reach: f32) -> Ve
         let contact = Contact {
             normal,
             gap,
+            first: gap,
             point,
             top: point.y,
+            places: 1,
         };
-        if normal.dot(triangle.normal) > ROLLS {
-            add_to_ball(&mut contacts, contact);
+        // The ball rolls on a triangle if it is pushed along the normal.
+        if normal.dot(triangle.normal) > TOGETHER {
+            contacts.push(contact);
             edges.extend(triangle.edges());
         } else {
             waiting.push((contact, triangle, is_sharp.unwrap_or_default()));
@@ -395,10 +365,10 @@ pub fn ball_contacts(middle: Vec3, radius: f32, near: &[Near], reach: f32) -> Ve
         let is_alone = triangle.edges().iter().all(|edge| !edges.contains(edge));
         edges.extend(triangle.edges());
         if is_alone && is_sharp {
-            add_to_ball(&mut contacts, contact);
+            contacts.push(contact);
         }
     }
-    contacts
+    nearest_of_each_direction(contacts)
 }
 
 /// The place of a triangle that is nearest to another one. If it is at the rim: whether the
@@ -472,7 +442,7 @@ mod tests {
 
     /// What a standing player's prism touches.
     fn touched(mesh: &Collider, body: Vec3) -> Vec<Contact> {
-        hull_contacts(&standing(), &near(mesh, body), REACH)
+        hull_contacts(&standing(), &near(mesh, body), -body, REACH)
     }
 
     fn all_are(contacts: &[Contact], normal: Vec3, gap: f32) -> bool {
@@ -523,7 +493,7 @@ mod tests {
         let mesh = mesh::<8>(std::array::from_fn(corner), &triangles);
         let mesh = mesh.shape_scaled().as_trimesh().unwrap();
         let near = Near::all(mesh, -body, turn, Vec3::new(0.9, 2.2, 0.9));
-        hull_contacts(&standing(), &near, reach)
+        hull_contacts(&standing(), &near, -body, reach)
     }
 
     /// Whether the contacts are those that PhysX 4.1 finds at the same place: the direction and
@@ -593,7 +563,7 @@ mod tests {
             [2.849, -4.762, -0.264],
         ];
         let stairs = mesh(corners, &[[0, 1, 2], [0, 3, 1], [3, 4, 1]]);
-        let contacts = hull_contacts(&standing(), &near(&stairs, Vec3::ZERO), 0.104);
+        let contacts = hull_contacts(&standing(), &near(&stairs, Vec3::ZERO), Vec3::ZERO, 0.104);
         let original = [([0.0, 1.0, 0.0], -0.0468)];
         assert!(are_the_originals(&contacts, &original), "{contacts:?}");
     }

@@ -11,13 +11,15 @@ use std::f32::consts::TAU;
 
 /// Corners of each ring.
 const SIDES: usize = 20;
+/// Two sides are equally good if a direction that is this much askew decides between them.
+pub const HAIR: f32 = 1.0e-5;
 
 /// The upright prism around its middle.
 #[derive(Clone, Copy, Debug)]
 pub struct Hull {
     /// One of the corners is in the direction of x, another one in that of z.
     rim: [Vec2; SIDES],
-    half_height: f32,
+    scale: Vec3,
 }
 
 impl Hull {
@@ -26,7 +28,7 @@ impl Hull {
         let corner = |side: usize| Vec2::from_angle(side as f32 * TAU / SIDES as f32);
         Self {
             rim: std::array::from_fn(|side| corner(side) * Vec2::new(scale.x, scale.z) * 0.5),
-            half_height: scale.y,
+            scale,
         }
     }
 
@@ -37,7 +39,7 @@ impl Hull {
 
     /// The corners of the lower (-1) or of the upper (1) ring.
     fn ring(&self, end: f32) -> Vec<Vec3> {
-        let y = self.half_height * end;
+        let y = self.scale.y * end;
         self.rim.iter().map(|c| Vec3::new(c.x, y, c.y)).collect()
     }
 
@@ -45,7 +47,7 @@ impl Hull {
     pub fn extent(&self, direction: Vec3) -> f32 {
         let flat = direction.xz();
         let round = self.rim.iter().map(|c| c.dot(flat)).fold(0.0, f32::max);
-        round + self.half_height * direction.y.abs()
+        round + self.scale.y * direction.y.abs()
     }
 
     /// The directions out of all its sides.
@@ -63,12 +65,24 @@ impl Hull {
         around.chain([Vec3::Y])
     }
 
-    /// The side that looks most into a direction. PhysX compares them before the mesh gets its
-    /// size (0x13A50F0). Somebody who stands is taller than wide, so that is one of the ends even
-    /// if the direction is up to 58 degrees away from them.
+    pub fn scale(&self) -> Vec3 {
+        self.scale
+    }
+
+    /// The corner that is farthest in a direction.
+    pub fn farthest_corner(&self, direction: Vec3) -> Vec3 {
+        let far = |corner: &&Vec2| corner.dot(direction.xz());
+        let farthest = self.rim.iter().max_by(|a, b| far(a).total_cmp(&far(b)));
+        let corner = farthest.copied().unwrap_or_default();
+        Vec3::new(corner.x, self.scale.y.copysign(direction.y), corner.y)
+    }
+
+    /// The side that looks most into a direction, which can have any length.
+    ///
+    /// Straight towards a corner both sides beside it are equally good, and that is so for
+    /// everybody who runs along an axis of a map. The last bits of the numbers decide then in the
+    /// original, but always in the same way. The callers add this much to the direction (`HAIR`).
     pub fn side_towards(&self, direction: Vec3) -> Side {
-        let size = Vec3::new(self.rim[0].x * 2.0, self.half_height, self.rim[0].x * 2.0);
-        let direction = direction * size;
         let looks = |side: usize| self.out(side).dot(direction);
         let best = (0..SIDES).max_by(|a, b| looks(*a).total_cmp(&looks(*b)));
         match best {
@@ -91,7 +105,7 @@ impl Hull {
 
     fn corners_of(&self, side: usize) -> Vec<Vec3> {
         let (a, b) = (self.rim[side], self.rim[(side + 1) % SIDES]);
-        let half = self.half_height;
+        let half = self.scale.y;
         [(a, -half), (b, -half), (b, half), (a, half)]
             .map(|(corner, y)| Vec3::new(corner.x, y, corner.y))
             .to_vec()
