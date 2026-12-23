@@ -5,8 +5,8 @@ look along -z, which is Bevy's forward. A turn about x or y changes its sign, on
 not. Numbers that can differ from particle to particle are lists of one or two curves (a random
 mixture of both), and a constant is a curve with a single key.
 
-The particles of a system move with its object. Those of the game that would stay where they
-are all belong to objects that never move."""
+The particles of a system move with its object. Of those that would stay where they are, only the
+ones that follow the camera belong to objects that move (`map_air.py`)."""
 import numpy as np
 
 from unity_animation import quaternions
@@ -17,7 +17,7 @@ CONSTANT, ONE, TWO, TWO_CONSTANTS, RANDOM_COLOR = range(5)
 
 SHAPES = {0: "ball", 4: "cone", 5: "box", 6: "points", 10: "circle"}
 LOOKS = {0: "picture", 4: "mesh", 5: "none"}
-ALIGNMENTS = {0: "view", 1: "world", 2: "carrier"}
+ALIGNMENTS = {0: "view", 1: "world", 2: "carrier", 3: "facing"}
 
 # The layers "Ground" and "Object". The game's effects also name others, but nothing of a map
 # is on them.
@@ -80,13 +80,14 @@ def plain(*colors):
 
 
 def first_color(tree):
-    """Every particle takes its colour from a random place of this gradient."""
+    """Every particle takes its colour from a random place of this gradient. With the mode `ONE`
+    it is the place that belongs to the time of the system."""
     mode = tree["minMaxState"]
     if mode == CONSTANT:
         return plain(rgba(tree["maxColor"]))
     if mode == TWO:
         return plain(rgba(tree["minColor"]), rgba(tree["maxColor"]))
-    assert mode == RANDOM_COLOR, mode
+    assert mode in (ONE, RANDOM_COLOR), mode
     return gradient(tree["maxGradient"])
 
 
@@ -197,6 +198,7 @@ def read_system(store, scene, gpid, tree):
         size=[value(start["startSize"])],
         turn=[value(start["startRotation"])],
         color=first_color(start["startColor"]),
+        color_by_time=start["startColor"]["minMaxState"] == ONE,
         gravity=value(start["gravityModifier"]),
         look=look,
     )
@@ -223,6 +225,7 @@ def read_system(store, scene, gpid, tree):
         system["wind"] = [value(module["x"]), value(module["y"]), value(module["z"], -1.0)]
         system["outwards"] = value(module["radial"])
     if module := on("ForceModule"):
+        # Without a turn both are the same.
         assert is_straight or not module["inWorldSpace"]
         system["force"] = [value(module["x"]), value(module["y"]), value(module["z"], -1.0)]
     if module := on("ClampVelocityModule"):

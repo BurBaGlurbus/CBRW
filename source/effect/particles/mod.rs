@@ -2,6 +2,8 @@
 //!
 //! An effect is an entity with one child for each of its systems. Every system lives in the
 //! axes of its emitter, and its particles share one mesh that is made anew in every frame.
+//! Where particles stay in the world when their emitter moves on, the effect stands at the
+//! middle of the world and [`Cloud::move_to`] moves the emitter.
 
 mod cloud;
 pub mod data;
@@ -40,6 +42,10 @@ const REHEARSAL: f32 = 2.0;
 pub struct Show {
     left: Option<f32>,
 }
+
+/// Runs all systems and makes their pictures. Whoever moves an emitter does it before.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Flow;
 
 /// What a mesh below a system shows of it.
 #[derive(Component, Debug, Clone, Copy)]
@@ -239,8 +245,24 @@ fn run(
             (slope > 0.0 && free < length)
                 .then(|| ((free / length).max(0.0), turn.inverse() * hit.normal))
         };
-        let gravity = turn.inverse() * gravity.0;
-        cloud.run(time.delta_secs(), gravity, &obstacles);
+        cloud.run(
+            time.delta_secs(),
+            gravity_at(emitter, gravity.0),
+            &obstacles,
+        );
+    }
+}
+
+/// Gravity in the space of an emitter, where its particles live. A large emitter makes the way of
+/// its particles larger and the pull smaller by as much, so everything falls as fast as elsewhere.
+/// `InitialModule::Update` (`UnityPlayer.dll` `0x2051D0`) takes the matrix from the world to the
+/// emitter for that. That it has the scale in it was read in the player of Unity 2022.3
+/// (`UpdateLocalToWorldMatrixAndScales` `0xD78B50`).
+fn gravity_at(emitter: &GlobalTransform, gravity: Vec3) -> Vec3 {
+    let into_emitter = emitter.affine().inverse();
+    match into_emitter.is_finite() {
+        true => into_emitter.transform_vector3(gravity),
+        false => Vec3::ZERO,
     }
 }
 
@@ -351,6 +373,7 @@ pub fn install(app: &mut App) {
                     .before(TransformSystems::Propagate),
                 (run, draw, shine)
                     .chain()
+                    .in_set(Flow)
                     .after(TransformSystems::Propagate)
                     .before(VisibilitySystems::VisibilityPropagate)
                     .before(AssetEventSystems),
@@ -408,6 +431,30 @@ mod tests {
         }
         step(&mut app, 0.6);
         assert!(!is_there(&app, timed) && is_there(&app, endless) && !is_there(&app, ending));
+    }
+
+    /// The dust of a crab that lands comes from an emitter of five times the size.
+    #[test]
+    fn particles_of_a_large_emitter_fall_as_fast_as_others() {
+        for scale in [1.0, 5.0] {
+            let emitter = Transform::from_xyz(1.0, 2.0, 3.0)
+                .with_rotation(Quat::from_rotation_x(1.0))
+                .with_scale(Vec3::splat(scale));
+            let emitter = GlobalTransform::from(emitter);
+            let mut system = plain();
+            system.gravity = Value::always(3.0);
+            let mut cloud = Cloud::new(Arc::new(system));
+            let gravity = gravity_at(&emitter, Vec3::NEG_Y * 9.81);
+            for _ in 0..100 {
+                cloud.run(0.01, gravity, &|_, _, _| None);
+            }
+            let place = emitter.transform_point(cloud.particles[0].place);
+            // 3 · 9.81 / 2 metres in the first second.
+            let expected = Vec3::new(1.0, 2.0 - 14.715, 3.0);
+            assert!(place.distance(expected) < 0.2, "{scale}: {place}");
+        }
+        let nothing = GlobalTransform::from_scale(Vec3::ZERO);
+        assert_eq!(gravity_at(&nothing, Vec3::NEG_Y), Vec3::ZERO);
     }
 
     #[test]

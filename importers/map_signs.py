@@ -81,6 +81,24 @@ def text_style(raw):
     return text, color, font_size, anchor, [0.01 * letters, 0.01 * lines]
 
 
+def standing(matrix, size, pivot):
+    """The place of a rectangle in Bevy's axes: x to the right, y up, z towards the reader. In
+    addition what one unit of the canvas measures in metres."""
+    right, up = matrix[:3, 0], matrix[:3, 1]
+    width, height = np.linalg.norm(right), np.linalg.norm(up)
+    if width == 0.0 or height == 0.0:
+        return None
+    center = matrix @ np.array([*((0.5 - pivot) * size), 0.0, 1.0])
+    x = MIRROR[:3, :3] @ right / width
+    y = MIRROR[:3, :3] @ up / height
+    place = {
+        "center": (MIRROR @ center)[:3].tolist(),
+        "rotation": mat_quat(np.stack([x, y, np.cross(x, y)], axis=1)),
+        "size": [float(size[0] * width), float(size[1] * height)],
+    }
+    return place, height
+
+
 def signs_of(scene, scripts, is_shown, part_of):
     """Every text as a rectangle in Bevy's axes: x to the right, y up, z towards the reader."""
     canvas = Canvas(scene)
@@ -94,14 +112,10 @@ def signs_of(scene, scripts, is_shown, part_of):
                 if text not in scene.objs:
                     continue
                 owner = scripts.owner(text)
-                matrix, size, pivot = canvas.rectangle(scene.place_of(owner))
-                right, up = matrix[:3, 0], matrix[:3, 1]
-                width, height = np.linalg.norm(right), np.linalg.norm(up)
-                if width == 0.0:  # the same script in the display of the player
+                stands = standing(*canvas.rectangle(scene.place_of(owner)))
+                if stands is None:  # the same script in the display of the player
                     continue
-                center = matrix @ np.array([*((0.5 - pivot) * size), 0.0, 1.0])
-                x = MIRROR[:3, :3] @ right / width
-                y = MIRROR[:3, :3] @ up / height
+                place, height = stands
                 raw = scene.objs[text].get_raw_data()
                 words, color, font_size, anchor, spacing = (
                     ("", [0.0] * 4, 0.0, [0.0] * 2, [0.0] * 2) if kind == PLAIN else text_style(raw)
@@ -109,9 +123,7 @@ def signs_of(scene, scripts, is_shown, part_of):
                 signs.append(
                     {
                         "kind": kind,
-                        "center": (MIRROR @ center)[:3].tolist(),
-                        "rotation": mat_quat(np.stack([x, y, np.cross(x, y)], axis=1)),
-                        "size": [float(size[0] * width), float(size[1] * height)],
+                        **place,
                         "font_size": float(font_size * height),
                         "anchor": anchor,
                         "spacing": spacing,

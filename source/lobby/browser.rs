@@ -7,10 +7,11 @@ use super::{
     journey::{self, Travel},
     kit::{
         BLUE, GAP, Presses, TAB, WAITING, WINDOW, black, button, centered, close_button, column,
-        placed, rgb, screen, scroll_view, shown, sized, spinner, tab, tick_box, white,
+        placed, rgb, screen, scroll_view, shown, sized, tab, tick_box, white,
     },
     notice::Notices,
     service::{Service, ServiceNews},
+    waiting::waiting_mark,
 };
 use crate::{
     map::{MapPickerState, open_map_picker},
@@ -180,7 +181,7 @@ fn fill_window(window: &mut ChildSpawnerCommands, search: &mut Search) {
         Searching,
         shown(true),
         placed(193.0, 105.0, 50.0, 50.0),
-        children![spinner(46.0, WAITING)],
+        children![waiting_mark(50.0, WAITING)],
     ));
     let label = Caption::new("Join through a lobby code from a friend", 16.0, white(0.8));
     window.spawn((

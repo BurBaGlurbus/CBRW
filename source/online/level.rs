@@ -3,6 +3,7 @@
 //! `colliders.bin`; whoever draws the map hangs its meshes on every new [`Piece`].
 
 use super::Online;
+use super::doors::{DOORS, Door};
 use super::map::{LONGEST_FALL, MapFacts};
 use crate::controller::{Ladder, Surface, Water, build_solid_trimesh};
 use crate::net::tables::{ModeKind, net_mode};
@@ -101,6 +102,8 @@ pub enum PartKind {
     Slab,
     /// `BoulderController`: rolls down the Race.
     Boulder,
+    /// Hangs on a `HingeJoint` and lets everybody through.
+    Door(Door),
 }
 
 impl PartKind {
@@ -281,6 +284,12 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// The weight of one kilogram for each cubic metre, seen from the part.
+    pub(super) fn mass_properties(&self) -> MassProperties3d {
+        let place = Isometry3d::new(self.place.translation, self.place.rotation);
+        self.collider.mass_properties(1.0).transformed_by(place)
+    }
+
     /// Whether somebody can stand on it.
     fn is_ground(&self) -> bool {
         let is_solid = !matches!(self.matter, Matter::Water | Matter::Ladder);
@@ -519,7 +528,9 @@ impl Parts {
         if shapes.is_empty() {
             return entity.id();
         }
-        if kind.moves() {
+        if let PartKind::Door(door) = kind {
+            entity.insert(door.hang(pose.rotation, shapes));
+        } else if kind.moves() {
             // It turns around its own origin, not around the middle of its colliders.
             entity.insert((
                 RigidBody::Kinematic,
@@ -540,6 +551,9 @@ impl Parts {
                 }
                 if kind == PartKind::Statue {
                     child.insert(OfStatue);
+                }
+                if matches!(kind, PartKind::Door(_)) {
+                    child.insert(DOORS);
                 }
             }
         });

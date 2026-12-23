@@ -562,37 +562,6 @@ fn show_sliders(
     }
 }
 
-/// Turns while something is on its way. The original plays a short film here.
-#[derive(Component)]
-pub struct Spinner;
-
-/// A ring with a gap.
-pub fn spinner(size: f32, color: Color) -> impl Bundle {
-    (
-        Spinner,
-        Pickable::IGNORE,
-        UiTransform::default(),
-        Node {
-            width: unit(size),
-            height: unit(size),
-            flex_shrink: 0.0,
-            border: UiRect::all(unit(0.1 * size)),
-            border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        BorderColor {
-            top: color.with_alpha(0.1),
-            ..BorderColor::all(color)
-        },
-    )
-}
-
-fn turn_spinners(time: Res<Time>, mut spinners: Query<&mut UiTransform, With<Spinner>>) {
-    for mut spinner in &mut spinners {
-        spinner.rotation = Rot2::radians(5.0 * time.elapsed_secs_wrapped());
-    }
-}
-
 /// A view that moves over its content with the wheel, by so many units with each step
 /// (`ScrollRect.m_ScrollSensitivity`).
 #[derive(Component)]
@@ -862,7 +831,6 @@ pub fn install(app: &mut App) {
     app.add_systems(
         Update,
         (
-            turn_spinners,
             show_choosers,
             (scroll_with_wheel, scroll_with_handle, place_handles).chain(),
             (move_sliders, show_sliders).chain(),
