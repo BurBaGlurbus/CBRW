@@ -25,7 +25,7 @@ pub use hand::{CarryItem, WICK};
 pub use menu::MenuStage;
 pub use models::{Fx, Models, Workshop};
 pub use players::{Doll, PoseDolls};
-pub use wardrobe::Dyes;
+pub use wardrobe::{Dyes, exhibit};
 pub use winner::Dancer;
 
 use super::{Panel, is_online};

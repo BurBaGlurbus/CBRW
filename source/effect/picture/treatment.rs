@@ -1,6 +1,7 @@
 //! What is done with the picture of which camera. The player's settings say so, and which of the
 //! original's cameras it stands for.
 
+use super::profile::{CINEMATIC, GAME, Profile};
 use crate::ui::{fade::Wait, shaders::Missing};
 use bevy::{
     camera::Hdr,
@@ -20,7 +21,7 @@ use fps_controller::{online::view::View, settings::GameSettings};
 /// Which of the original's cameras it stands for.
 ///
 /// The profile "GamePP" with its bloom, its occlusion and its motion blur is there for all of
-/// them: the object "Managers" brings it along from the menu into every scene
+/// them but the last: the object "Managers" brings it along from the menu into every scene
 /// (`Object.DontDestroyOnLoad` in its `Awake` `0xDE02B0`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[require(Treatment, Still)]
@@ -33,6 +34,9 @@ pub enum Lens {
     Stage,
     /// Shows colours as they were drawn. The original has nothing like it, only checks do.
     Bare,
+    /// The camera of the window in which one thing is looked at ("Camera (1)" #296 of `level0`).
+    /// It only has the profile "Cinematic", and the player's settings do not reach that.
+    Showcase,
 }
 
 /// What is done with the picture of a camera.
@@ -54,6 +58,8 @@ pub struct Treatment {
     /// `Camera.farClipPlane` of the original. Here nothing ends there, but some steps measure
     /// distances with it.
     pub far: f32,
+    /// How strong all of it is.
+    pub profile: &'static Profile,
 }
 
 impl Default for Treatment {
@@ -67,6 +73,9 @@ const FANCY: usize = 2;
 
 impl Treatment {
     fn of(lens: Lens, settings: &GameSettings) -> Self {
+        if lens == Lens::Showcase {
+            return Self::SHOWCASE;
+        }
         let is_stage = lens == Lens::Stage;
         let is_bare = lens == Lens::Bare;
         Self {
@@ -77,8 +86,20 @@ impl Treatment {
             is_focused: is_stage,
             is_smoothed: is_stage,
             far: if is_stage { 1000.0 } else { 3000.0 },
+            profile: &GAME,
         }
     }
+
+    const SHOWCASE: Self = Self {
+        shines: true,
+        is_fancy: true,
+        has_occlusion: true,
+        is_smeared: true,
+        is_focused: false,
+        is_smoothed: false,
+        far: 1000.0,
+        profile: &CINEMATIC,
+    };
 
     /// Of the "MapCamera", which every map has.
     fn of_flight(settings: &GameSettings) -> Self {
@@ -218,14 +239,19 @@ pub fn follow(
 ) {
     let is_flight = matches!(view.as_deref(), Some(View::Overview { .. }));
     let missing = missing.map_or(0, |missing| missing.count());
-    let msaa = samples.map_or(Msaa::Off, |samples| samples.at_most(settings.aa_samples()));
+    let usual = samples.map_or(Msaa::Off, |samples| samples.at_most(settings.aa_samples()));
     for mut eye in &mut eyes {
         let treatment = match eye.lens {
             Lens::Eyes if is_flight => Treatment::of_flight(&settings),
             &lens => Treatment::of(lens, &settings),
         };
         eye.treatment.set_if_neq(treatment);
-        let wants_change = *eye.msaa != msaa || eye.has_motion != settings.motion_blur;
+        let msaa = match eye.lens {
+            // The original draws this one into a texture with one sample.
+            Lens::Showcase => Msaa::Off,
+            Lens::Eyes | Lens::Stage | Lens::Bare => usual,
+        };
+        let wants_change = *eye.msaa != msaa || eye.has_motion != treatment.is_smeared;
         let size = eye.camera.physical_target_size().unwrap_or_default();
         let is_new = eye.still.is_added();
         let still = eye.still.bypass_change_detection();
@@ -238,7 +264,7 @@ pub fn follow(
         }
         eye.msaa.set_if_neq(msaa);
         let mut camera = commands.entity(eye.entity);
-        if settings.motion_blur {
+        if treatment.is_smeared {
             camera.insert(MotionVectorPrepass);
         } else {
             camera.remove::<MotionVectorPrepass>();
@@ -249,6 +275,7 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ecs::system::RunSystemOnce;
 
     #[test]
     fn the_last_picture_stays_until_the_shaders_are_there() {
@@ -279,6 +306,31 @@ mod tests {
         let samples = Samples(vec![1, 4]);
         let found = [0, 2, 4, 8].map(|wanted| samples.at_most(wanted));
         assert_eq!(found, [Msaa::Off, Msaa::Off, Msaa::Sample4, Msaa::Sample4]);
+    }
+
+    /// `PPController` only knows "GamePP".
+    #[test]
+    fn the_settings_do_not_reach_the_window_with_one_thing() {
+        let mut world = World::new();
+        world.insert_resource(Samples(vec![1, 2, 4, 8]));
+        world.init_resource::<Time<Real>>();
+        world.insert_resource(GameSettings {
+            anti_aliasing: 3,
+            ambient_occlusion: false,
+            motion_blur: false,
+            ..default()
+        });
+        let eyes = [Lens::Eyes, Lens::Showcase];
+        let eyes = eyes.map(|lens| world.spawn((Camera::default(), lens, Msaa::Off)).id());
+        world.run_system_once(follow).unwrap();
+        let found = eyes.map(|eye| {
+            let treatment = world.get::<Treatment>(eye).unwrap();
+            let has_motion = world.entity(eye).contains::<MotionVectorPrepass>();
+            let msaa = *world.get::<Msaa>(eye).unwrap();
+            (treatment.has_occlusion, has_motion, msaa)
+        });
+        let expected = [(false, false, Msaa::Sample8), (true, true, Msaa::Off)];
+        assert_eq!(found, expected);
     }
 
     #[test]

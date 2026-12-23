@@ -39,7 +39,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 10;
+const FORMAT: u32 = 11;
 
 /// One material of a mesh: the first of its vertices and corners in the files, and how many
 /// there are.
@@ -156,6 +156,7 @@ impl Place {
 #[derive(Deserialize)]
 struct GarmentData {
     kind: Place,
+    middle: Vec3,
     #[serde(default)]
     joints: Vec<usize>,
     #[serde(default)]
@@ -170,6 +171,13 @@ struct GarmentData {
     stays: bool,
     #[serde(default)]
     height: f32,
+}
+
+/// A crate or rags.
+#[derive(Deserialize)]
+struct StockData {
+    middle: Vec3,
+    parts: Vec<PartData>,
 }
 
 /// The numbers of two materials for every team: sweater and trousers.
@@ -253,6 +261,8 @@ pub struct Decals {
 struct Contents {
     figures: FiguresData,
     wardrobe: HashMap<i32, GarmentData>,
+    stock: HashMap<i32, StockData>,
+    showroom: Vec<PartData>,
     clothes: Clothes,
     items: Vec<ItemData>,
     things: Things<Vec<PartData>>,
@@ -313,6 +323,8 @@ pub enum Shape {
 /// Something to wear (`CosmeticItem`).
 pub struct Garment {
     pub place: Place,
+    /// Of the box around its mesh.
+    pub middle: Vec3,
     /// As it usually is, and with the logo of a brand.
     pub shapes: [Shape; 2],
     /// Hair moves a hat so far.
@@ -323,6 +335,12 @@ pub struct Garment {
     pub stays: bool,
     /// How high a hat is.
     pub height: f32,
+}
+
+/// Something that players can own and only look at.
+struct Stock {
+    parts: Parts,
+    middle: Vec3,
 }
 
 /// What a motion does with one node, frame by frame.
@@ -379,8 +397,13 @@ pub struct Models {
     parts: Vec<Part>,
     surfaces: Vec<Surface>,
     wardrobe: HashMap<i32, Garment>,
+    stock: HashMap<i32, Stock>,
+    /// The room in which one thing is looked at.
+    pub showroom: Parts,
     clothes: Clothes,
     bind_poses: Vec<Handle<SkinnedMeshInverseBindposes>>,
+    /// Of joints that leave a mesh in the shape in which it was made.
+    still: Handle<SkinnedMeshInverseBindposes>,
     pub player: Figure,
     pub crab: Figure,
     pub items: Vec<Item>,
@@ -407,6 +430,8 @@ struct Read {
     bind_poses: Vec<Vec<Mat4>>,
     looks: Vec<Look>,
     wardrobe: HashMap<i32, Garment>,
+    stock: HashMap<i32, Stock>,
+    showroom: Parts,
     clothes: Clothes,
     images: Vec<Image>,
     player: Figure,
@@ -514,6 +539,10 @@ fn read() -> io::Result<Read> {
     let wardrobe = contents.wardrobe.into_iter();
     let wardrobe = wardrobe.map(|(item, garment)| Ok((item, reader.garment(item, garment)?)));
     let wardrobe = wardrobe.collect::<io::Result<_>>()?;
+    let stock = contents.stock.into_iter();
+    let stock = stock.map(|(item, data)| Ok((item, reader.stock(&data)?)));
+    let stock = stock.collect::<io::Result<_>>()?;
+    let showroom = reader.parts(&contents.showroom)?;
     let items = contents.items.iter().map(|item| reader.item(item));
     let items = items.collect::<io::Result<_>>()?;
     let things = Things {
@@ -532,6 +561,8 @@ fn read() -> io::Result<Read> {
     Ok(Read {
         looks,
         wardrobe,
+        stock,
+        showroom,
         clothes: contents.clothes,
         images: textures.images,
         meshes: reader.meshes,
@@ -623,11 +654,19 @@ impl Reader {
         };
         Ok(Garment {
             place: data.kind,
+            middle: data.middle,
             shapes: [shape(&data.parts)?, shape(&data.branded)?],
             hat_place: data.hat_place,
             sinks: data.sinks,
             stays: data.stays,
             height: data.height,
+        })
+    }
+
+    fn stock(&mut self, data: &StockData) -> io::Result<Stock> {
+        Ok(Stock {
+            parts: self.parts(&data.parts)?,
+            middle: data.middle,
         })
     }
 
@@ -901,6 +940,41 @@ impl Models {
         meshes.collect()
     }
 
+    /// Shows something that players can own without anybody who wears it, by the number that
+    /// Steam knows it by. Its middle is where `parent` is, and it has the shape in which it was
+    /// made. The result are its meshes.
+    pub fn exhibit(
+        &self,
+        item: i32,
+        has_brand: bool,
+        commands: &mut Commands,
+        parent: Entity,
+        mut paint: impl FnMut(&Part, &mut EntityCommands),
+    ) -> Vec<Entity> {
+        let garment = self.wardrobe.get(&item);
+        let garment = garment.map(|garment| match &garment.shapes[usize::from(has_brand)] {
+            Shape::Soft(skin) => (&skin.parts, skin.joints.len(), garment.middle),
+            Shape::Stiff(parts) => (parts, 0, garment.middle),
+        });
+        let stock = self.stock.get(&item);
+        let stock = stock.map(|stock| (&stock.parts, 0, stock.middle));
+        let Some((parts, joints, middle)) = garment.or(stock) else {
+            return Vec::new();
+        };
+        let place = (Joint, Transform::from_translation(-middle), ChildOf(parent));
+        let place = commands.spawn(place).id();
+        self.hang_with(parts, commands, place, |part, mesh| {
+            if joints > 0 {
+                let skin = SkinnedMesh {
+                    inverse_bindposes: self.still.clone(),
+                    joints: vec![place; joints],
+                };
+                mesh.insert((skin, NoFrustumCulling));
+            }
+            paint(part, mesh);
+        })
+    }
+
     /// Something to wear, by the number that Steam knows it by.
     pub fn garment(&self, item: i32) -> Option<&Garment> {
         self.wardrobe.get(&item)
@@ -980,11 +1054,18 @@ impl Stores<'_> {
             is_tinted: part.is_tinted,
         });
         let parts = meshes.collect();
+        let most_joints = read.bind_poses.iter().map(Vec::len).max();
+        let still = vec![Mat4::IDENTITY; most_joints.unwrap_or_default()];
         let bind_poses = read.bind_poses.into_iter();
         Models {
             parts,
             surfaces,
             wardrobe: read.wardrobe,
+            stock: read.stock,
+            showroom: read.showroom,
+            still: self
+                .bind_poses
+                .add(SkinnedMeshInverseBindposes::from(still)),
             clothes: read.clothes,
             bind_poses: bind_poses
                 .map(|poses| {
@@ -1045,12 +1126,11 @@ pub fn read_corners(skins: &[&str], pose: impl Fn(&Figure) -> Vec<Mat4>) -> Vec<
         let bones = skin.joints.iter().zip(&read.bind_poses[skin.poses]);
         let bones: Vec<Mat4> = bones.map(|(&node, pose)| nodes[node] * *pose).collect();
         for part in &read.meshes[skin.parts.clone()] {
-            let places = part.mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
-            let places = places.as_float3().unwrap().iter();
+            let places = tests::corners(&part.mesh).into_iter();
             let joints = tests::only_joints(&part.mesh).unwrap();
-            let moved = places.zip(joints).map(|(&place, joint)| {
-                bones[usize::from(joint)].transform_point3(Vec3::from_array(place))
-            });
+            let moved = places
+                .zip(joints)
+                .map(|(place, joint)| bones[usize::from(joint)].transform_point3(place));
             corners.extend(moved);
         }
     }
@@ -1072,6 +1152,13 @@ mod tests {
             corner[40 + 4 * number..][..4].copy_from_slice(&weight.to_le_bytes());
         }
         corner
+    }
+
+    /// Where the corners of a mesh are.
+    pub fn corners(mesh: &Mesh) -> Vec<Vec3> {
+        let places = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        let places = places.as_float3().unwrap().iter();
+        places.map(|&place| Vec3::from_array(place)).collect()
     }
 
     /// The joints of all corners, if each of them follows one alone.
@@ -1131,6 +1218,31 @@ mod tests {
         }
     }
 
+    /// Of the meshes in the files, which also have a few corners that no material shows.
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn everything_that_players_can_own_has_a_middle() {
+        let read = read().unwrap();
+        let garments = read.wardrobe.iter().flat_map(|(item, garment)| {
+            garment.shapes.each_ref().map(|shape| match shape {
+                Shape::Soft(skin) => (item, skin.parts.clone(), garment.middle),
+                Shape::Stiff(parts) => (item, parts.clone(), garment.middle),
+            })
+        });
+        let stock = read.stock.iter();
+        let stock = stock.map(|(item, stock)| (item, stock.parts.clone(), stock.middle));
+        for (item, parts, middle) in garments.chain(stock) {
+            let corners = read.meshes[parts]
+                .iter()
+                .flat_map(|part| corners(&part.mesh));
+            let (least, most) = corners.fold((Vec3::MAX, Vec3::MIN), |(least, most), corner| {
+                (corner.min(least), corner.max(most))
+            });
+            let found = 0.5 * (least + most);
+            assert!(found.distance(middle) < 0.01, "{item}: {found}, {middle}");
+        }
+    }
+
     #[test]
     #[ignore = "reads the original's files"]
     fn the_figures_can_be_read() {
@@ -1139,13 +1251,17 @@ mod tests {
         assert_eq!(read.effects.len(), Fx::Money as usize + 1);
         assert_eq!(read.pieces.len(), 10);
         assert_eq!(read.wardrobe.len(), 78);
+        // Seven crates and the rags.
+        assert_eq!(read.stock.len(), 8);
+        assert_eq!(read.showroom.len(), 1);
         let parts = read.meshes.iter();
         assert!(parts.filter(|part| part.is_tinted).count() >= 78);
         // Bat, bomb, pipe, stick, ball of fire, crab, the buckles of the backpacks and three
-        // hats, each hat also with the logo of a brand.
+        // hats, each hat also with the logo of a brand. Then three kinds of wood on each of six
+        // crates, and two of the rags.
         let parts = read.meshes.iter();
         let in_relief = parts.filter(|part| read.looks[part.material].needs_tangents());
-        assert_eq!(in_relief.clone().count(), 19);
+        assert_eq!(in_relief.clone().count(), 19 + 6 * 3 + 2);
         let mut meshes = in_relief.map(|part| &part.mesh);
         assert!(meshes.all(|mesh| mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)));
         assert_eq!(read.player.motions.len(), Clip::Dance as usize + 1);

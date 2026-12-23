@@ -8,7 +8,7 @@ import CBRW::effect::picture::numbers::{bilinear, numbers};
 @group(0) @binding(2) var source: texture_2d<f32>;
 @group(0) @binding(3) var level: texture_2d<f32>;
 
-// `Bloom.threshold` and `Bloom.softKnee` of the profile "GamePP".
+// `Bloom.threshold` and `Bloom.softKnee` of both profiles.
 const THRESHOLD: f32 = 1.0;
 const KNEE: f32 = THRESHOLD * 0.5 + 1e-5;
 // The brightest number that the picture can hold.
@@ -65,10 +65,12 @@ fn shrink(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(smaller(source, in.uv), 1.0);
 }
 
-// Only what is brighter than the threshold is left, and what comes close to it fades in.
+// Only what is brighter than the threshold is left, and what comes close to it fades in. The
+// exposure counts here as well, although these are colours as they are written.
 @fragment
 fn select_bright(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let color = clamp(smaller(source, in.uv), vec3<f32>(0.0), vec3<f32>(BRIGHTEST));
+    let seen = numbers.exposure * smaller(source, in.uv);
+    let color = clamp(seen, vec3<f32>(0.0), vec3<f32>(BRIGHTEST));
     let brightness = max(color.r, max(color.g, color.b));
     let soft = clamp(brightness - (THRESHOLD - KNEE), 0.0, 2.0 * KNEE);
     let share = max(soft * soft * 0.25 / KNEE, brightness - THRESHOLD);

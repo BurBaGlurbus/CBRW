@@ -237,7 +237,8 @@ pub enum LobbyEvent {
     NotEntered(String),
     /// The player accepted an invite or pressed "Join Game" in Steam's friend list.
     Invited { lobby: u64 },
-    /// The answer to [`Lobbies::ask_belongings`]; `None` when the service has not said it.
+    /// The answer to [`Lobbies::ask_belongings`], which also comes once after the start of the
+    /// service. `None`: the service does not say it.
     Belongings(Option<Vec<Stack>>),
 }
 

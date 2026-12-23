@@ -628,6 +628,30 @@ const BELONGINGS: &[Step] = &[
     Click("Rarity"),
     Wait(0.4),
     Picture("things-sorted"),
+    // With a colour, a brand and a shine.
+    Click("Fisherman\u{e004}"),
+    Wait(0.4),
+    Click("Inspect"),
+    Wait(4.0),
+    Picture("things-inspect"),
+    // Every button turns it, but the tour lets go of the left one in every frame.
+    Do(|world| point_at(world, [900.0, 600.0])),
+    Wait(0.1),
+    Do(|world| hold_mouse(world, MouseButton::Right, ButtonState::Pressed)),
+    Wait(0.1),
+    Do(|world| point_at(world, [1060.0, 600.0])),
+    Wait(0.1),
+    Picture("things-inspect-turning"),
+    Do(|world| hold_mouse(world, MouseButton::Right, ButtonState::Released)),
+    Wait(3.0),
+    Picture("things-inspect-turned"),
+    Do(|world| point_at(world, INSPECT_CLOSE)),
+    Wait(0.1),
+    Do(|world| hold_mouse(world, MouseButton::Left, ButtonState::Pressed)),
+    Wait(0.1),
+    Do(|world| hold_mouse(world, MouseButton::Left, ButtonState::Released)),
+    Wait(0.4),
+    Picture("things-inspect-closed"),
     Click("Boxes"),
     Wait(0.3),
     Point("Crab Box 2\u{e004}"),
@@ -636,6 +660,15 @@ const BELONGINGS: &[Step] = &[
     Click("Crab Box 2\u{e004}"),
     Wait(0.4),
     Picture("things-crate-menu"),
+    Click("Inspect"),
+    Wait(4.0),
+    Picture("things-inspect-crate"),
+    Do(|world| point_at(world, INSPECT_CLOSE)),
+    Wait(0.1),
+    Do(|world| hold_mouse(world, MouseButton::Left, ButtonState::Pressed)),
+    Wait(0.1),
+    Do(|world| hold_mouse(world, MouseButton::Left, ButtonState::Released)),
+    Wait(0.4),
     Click("All"),
     Wait(0.4),
     Do(turn_page),
@@ -681,6 +714,14 @@ const BELONGINGS: &[Step] = &[
     Picture("things-lobby-closed"),
     Click("Inventory"),
     Wait(0.5),
+    Click("Back"),
+    Wait(0.5),
+    Click("Cool Backpack\u{e004}"),
+    Wait(0.4),
+    Click("Inspect"),
+    Wait(4.0),
+    Picture("things-lobby-inspect"),
+    // That closes the page, too.
     Do(|world| escape(world, ButtonState::Pressed)),
     Wait(0.2),
     Do(|world| escape(world, ButtonState::Released)),
@@ -752,11 +793,23 @@ fn unpack((player, item, tags): Gift) -> HostPacket {
 
 /// Holds the pointer over the list at the right side.
 fn point_at_gifts(world: &mut World) {
+    point_at(world, [1786.0, 540.0]);
+}
+
+/// The cross of the window in which one thing is looked at. That of the page is behind it.
+const INSPECT_CLOSE: [f32; 2] = [1427.5, 172.5];
+
+/// Moves the pointer to a place on a screen of 1920x1080 units.
+fn point_at(world: &mut World, place: [f32; 2]) {
     let mut windows = world.query::<&Window>();
     let size = windows.iter(world).next().map(Window::size);
     if let Some(size) = size {
-        monkey::point_at(world, Vec2::new(0.93, 0.5) * size);
+        monkey::point_at(world, Vec2::from(place) / Vec2::new(1920.0, 1080.0) * size);
     }
+}
+
+fn hold_mouse(world: &mut World, button: MouseButton, state: ButtonState) {
+    monkey::hold(world, InputBind::Mouse(button), state);
 }
 
 /// Goes to the next page with the player's things.

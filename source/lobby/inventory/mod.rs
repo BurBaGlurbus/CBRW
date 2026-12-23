@@ -3,6 +3,7 @@
 mod belongings;
 mod choice;
 mod details;
+mod inspect;
 mod page;
 pub mod samples;
 mod shelf;
@@ -18,4 +19,5 @@ pub fn install(app: &mut App) {
     choice::install(app);
     page::install(app);
     details::install(app);
+    inspect::install(app);
 }

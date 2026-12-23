@@ -1,7 +1,8 @@
 //! Everything that belongs to this player (`SteamInventory.TryLoadInventory` `0xD902E0`).
 //!
-//! This only reads: Steam gives its list when somebody wants to look at it. No code in this
-//! program grants, opens, exchanges, consumes, sells or buys anything, and there must be none.
+//! This only reads: Steam gives its list once when it is needed for the first time, and whenever
+//! somebody wants to look at it. No code in this program grants, opens, exchanges, consumes, sells
+//! or buys anything, and there must be none.
 
 use super::super::lobby::LobbyEvent;
 use super::super::packet::PlayerId;
@@ -64,6 +65,15 @@ pub struct Belongings {
 }
 
 impl Belongings {
+    /// The original asks once when it starts (`SteamInventory.Start` `0xD8FD60`). Here Steam only
+    /// starts with online play or with the page of the player's things. So what has been sold is
+    /// known in a lobby, too, when nobody has opened the page.
+    pub fn start() -> Self {
+        let mut belongings = Self::default();
+        belongings.ask();
+        belongings
+    }
+
     /// Somebody wants to see it. Whoever asks again before the answer is there gets only one.
     pub fn ask(&mut self) {
         self.tries_left = MOST_TRIES;
@@ -207,6 +217,15 @@ mod tests {
         steam.belongings.ask();
         assert_eq!((steam.after(0.0), steam.after(0.1)), (None, Some(Some(3))));
         assert_eq!((steam.after(0.2), steam.questions), (None, 1));
+    }
+
+    #[test]
+    fn steam_is_asked_once_when_it_starts() {
+        let mut steam = Steam::new(EResult::k_EResultOK, 3);
+        steam.belongings = Belongings::start();
+        steam.start = Instant::now();
+        assert_eq!((steam.after(0.0), steam.after(0.1)), (None, Some(Some(3))));
+        assert_eq!((steam.after(60.0), steam.questions), (None, 1));
     }
 
     #[test]

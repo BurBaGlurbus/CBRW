@@ -11,6 +11,7 @@ use super::{
         goods::attributes,
         kit::{Group, Presses, black, covering, glass, placed, rgb, sized, spawn_shade, white},
     },
+    inspect,
     page::{Page, Tile},
     text,
 };
@@ -99,6 +100,7 @@ struct Menu(Stack);
 enum Deed {
     Wear(Place),
     TakeOff(Place),
+    Inspect,
 }
 
 /// The dark behind a line under the pointer.
@@ -263,7 +265,7 @@ fn rows(
     [
         (first.0.into(), first.1),
         ("Sell on Market".into(), None),
-        ("Inspect".into(), None),
+        ("Inspect".into(), Some(Deed::Inspect)),
         (recycle, None),
     ]
 }
@@ -367,10 +369,12 @@ fn light_rows(
     }
 }
 
-/// `Equip` `0x145FA20`.
+/// `Equip` `0x145FA20` and `Inspect` `0x145FC90`.
 fn act(
+    mut commands: Commands,
     mut presses: Presses<Deed>,
-    mut wardrobe: ResMut<Wardrobe>,
+    (art, mut wardrobe): (Res<Art>, ResMut<Wardrobe>),
+    pages: Query<(Entity, &Page)>,
     mut menus: Query<(&Menu, &mut Popup)>,
 ) {
     for deed in presses.read() {
@@ -382,6 +386,12 @@ fn act(
         match deed {
             Deed::Wear(place) => wardrobe.wear(place, &menu.0),
             Deed::TakeOff(place) => wardrobe.take_off(place),
+            Deed::Inspect => {
+                let page = pages.iter().next().map(|(entity, &page)| (entity, page));
+                if let (Some(page), Some(good)) = (page, art.good(menu.0.item)) {
+                    inspect::open(&mut commands, page, &menu.0, good);
+                }
+            }
         }
     }
 }
@@ -489,7 +499,8 @@ mod tests {
         let hat = Good::of_kind(Kind::Hat, "Cap", Rarity::Uncommon);
         let mut wardrobe = Wardrobe::default();
         let grey = |text: &str| (text.to_owned(), None);
-        let [sell, inspect] = ["Sell on Market", "Inspect"].map(grey);
+        let sell = grey("Sell on Market");
+        let inspect = ("Inspect".to_owned(), Some(Deed::Inspect));
 
         let wear = ("Equip".to_owned(), Some(Deed::Wear(Place::Hat)));
         let lines = rows(&stack(HAT), &hat, &wardrobe, Page::Menu, true);
@@ -518,7 +529,9 @@ mod tests {
             let lines = rows(&stack(9), &good, &wardrobe, Page::Menu, true);
             let texts = lines.each_ref().map(|(text, _)| text.as_str());
             assert_eq!(texts, [first, "Sell on Market", "Inspect", "Recycle"]);
-            assert!(lines.iter().all(|(_, deed)| deed.is_none()));
+            // They can only be looked at.
+            let deeds = lines.map(|(_, deed)| deed);
+            assert_eq!(deeds, [None, None, Some(Deed::Inspect), None]);
         }
     }
 

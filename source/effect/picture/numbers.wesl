@@ -9,6 +9,14 @@ struct Numbers {
     noise_layer: u32,
     // `tile_width` in `motion.rs`.
     tile_width: u32,
+    // How strong the steps are (`profile.rs`).
+    occlusion: f32,
+    thickness: f32,
+    glow: f32,
+    shutter_time: f32,
+    steps: f32,
+    exposure: f32,
+    steepness: f32,
     // `Sizes::reach` in `bloom.rs`.
     bloom_reach: f32,
     // The camera's near plane, and the far plane of the original's camera.

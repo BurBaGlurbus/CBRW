@@ -15,6 +15,7 @@ mod motion;
 mod numbers;
 mod occlusion;
 mod painter;
+mod profile;
 #[cfg(test)]
 mod reference;
 mod steps;

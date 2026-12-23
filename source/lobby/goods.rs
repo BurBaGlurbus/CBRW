@@ -2,9 +2,10 @@
 //! colours, and what a copy has that others lack.
 
 use super::{art::Good, kit::rgb};
+use crate::ui::caption::STAR;
 use bevy::prelude::*;
 use fps_controller::net::{
-    loot::{Loot, Rarity},
+    loot::{Loot, Rarity, color_rarity},
     outfit,
 };
 
@@ -117,6 +118,47 @@ pub fn specials(loot: &Loot) -> Vec<Span> {
     spans.collect()
 }
 
+/// The name of a thing where it is looked at from all sides
+/// (`MenuUiRecycleItemDisplay.SetItem` `0xEB0D90`).
+pub fn title(good: &Good) -> Vec<Span> {
+    let rarity = format!("{STAR}({:?})", good.rarity);
+    vec![
+        (good.name.clone(), Color::WHITE),
+        (rarity, rarity_color(good.rarity)),
+    ]
+}
+
+/// Something that not every copy of a thing has, and in smaller letters how rare that is.
+pub struct Extra {
+    pub text: [Span; 2],
+    pub rarity: Span,
+}
+
+/// What stands below the [`title`], one line for each.
+pub fn extras(loot: &Loot) -> Vec<Extra> {
+    let color = loot.color.as_ref().map(|name| {
+        let rarity = color_rarity(name);
+        let rarity = (format!("({rarity:?})"), rarity_color(rarity));
+        ("Color:", (name.clone(), paint(name, 1.0)), rarity)
+    });
+    let brand = loot.brand.as_ref().map(|brand| {
+        let rarity = ("(rare)".into(), YELLOW);
+        ("Brand:", (brand.clone(), YELLOW), rarity)
+    });
+    let shine = loot.shine.as_deref().and_then(hundredfold);
+    let shine = shine.map(|shine| {
+        let rarity = ("(Legendary)".into(), YELLOW);
+        ("Shiny:", (format!("{shine}%"), YELLOW), rarity)
+    });
+    let extras = [color, brand, shine].into_iter().flatten();
+    extras
+        .map(|(what, (value, color), rarity)| Extra {
+            text: [(what.into(), Color::WHITE), (format!(" {value}"), color)],
+            rarity,
+        })
+        .collect()
+}
+
 /// A shine in hundredths, with as many digits as .NET writes. `None` for what is no number,
 /// which the original cannot bear.
 fn hundredfold(shine: &str) -> Option<String> {
@@ -142,7 +184,7 @@ mod tests {
     use crate::{
         AppMode,
         sound::{PcmClip, placed::Track},
-        ui::caption::{Caption, STAR},
+        ui::caption::Caption,
     };
     use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
     use fps_controller::{
@@ -323,6 +365,27 @@ mod tests {
         assert_eq!(text(&specials("shiny:0.55")), "Shiny: (55)");
         assert_eq!(text(&specials("shiny:very")), "");
         assert_eq!(text(&specials("shiny:1e38")), "");
+    }
+
+    #[test]
+    fn a_thing_that_is_looked_at_says_how_rare_everything_is() {
+        let title = title(&Good::new("Cap", Rarity::Rare));
+        assert_eq!(text(&title), format!("Cap{STAR}(Rare)"));
+        assert_eq!([title[0].1, title[1].1], [Color::WHITE, RED]);
+
+        let extras = |tags| extras(&Loot::read(200, tags));
+        assert!(extras("rarity:rare;color:;shiny:very").is_empty());
+        let all = extras("shiny:0.6;brand:yike;color:orange");
+        let lines = all.iter().map(|it| (text(&it.text), it.rarity.0.as_str()));
+        let expected = [
+            ("Color: orange", "(Rare)"),
+            ("Brand: yike", "(rare)"),
+            ("Shiny: 60%", "(Legendary)"),
+        ];
+        assert!(lines.eq(expected.map(|(line, rarity)| (line.to_owned(), rarity))));
+        // The colour itself is not made brighter here.
+        let colors = all.iter().map(|it| [it.text[1].1, it.rarity.1]);
+        assert!(colors.eq([[rgb(0xFF6900), RED], [YELLOW; 2], [YELLOW; 2]]));
     }
 
     #[test]
