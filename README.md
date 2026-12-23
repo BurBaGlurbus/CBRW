@@ -130,7 +130,7 @@ CBRW/
 ## Features & controls
 
 ### Main Menu (`level0`)
-- Plays Crab Game's `MainTheme` soundtrack (`sa0#597`) with `1.0 s` fade-in alongside `Lobby` wind ambience (`sa0#591`).
+- Plays Crab Game's `MainTheme` soundtrack (`sa0#597`) alongside `Lobby` wind ambience (`sa0#591`), as loud as there, and lets the song fade when the next scene is there.
 - **Start Game**: open a lobby of your own, or practice on a map of your choice.
 - **Find Game**: the list of open lobbies.
 - **Settings**: open the 5-tab Settings window (**Gameplay**, **Controls**, **Graphics**, **Video**, **Audio**), saved to `target/settings.json`:

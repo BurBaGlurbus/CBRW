@@ -154,13 +154,11 @@ pub fn derive_hover_clip(btn_press: &PcmClip) -> PcmClip {
     ))
 }
 
-/// Persistent handles to Crab Game's decoded Main Menu & UI audio clips.
+/// The sounds of the buttons.
 #[derive(Resource)]
 pub struct MenuAudioHandles {
     pub btn_press: Handle<PcmClip>,
     pub btn_hover: Handle<PcmClip>,
-    pub lobby: Handle<PcmClip>,
-    pub main_theme: Handle<PcmClip>,
 }
 
 /// Play Crab Game's UI click sound (`BtnPress`, `sa0#581`).

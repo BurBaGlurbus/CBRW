@@ -16,12 +16,12 @@ use crate::{
         fade::{FadeState, UiFadeIn},
         hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
         snow::{self, SnowData},
+        song,
     },
 };
 use avian3d::prelude::{Physics, PhysicsTime};
 use bevy::{
     asset::RenderAssetUsages,
-    audio::Volume,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     mesh::PrimitiveTopology,
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
@@ -58,13 +58,6 @@ const DRAG_SPEED_MULT: f32 = 4.0; // DAT_1818c0c10
 const DRAG_MIN_SPEED: f32 = 40.0; // DAT_1818c0c90
 const DRAG_MAX_SPEED: f32 = 1500.0; // DAT_181a337e4
 const DRAG_STOP_EPS: f32 = 0.1; // DAT_1818b3030
-
-// MusicController (0x13ADFB0 / 0x13A9DC0 / 0x13AABB0) & ===AMBIENCE=== (#1648) constants.
-// MusicController.Start overwrites the 0.2 ctor default with CurrentSettings.music (0..1).
-const MUSIC_VOL_SCALE: f32 = 0.75;
-const MUSIC_START_VOL: f32 = 0.02;
-const MUSIC_MENU_FADE_SECS: f32 = 1.0; // MenuUI.Start (0x12A47D0) -> PlaySong(2, 1.0)
-const AMBIENCE_VOL: f32 = 0.22; // AudioSource #1648 balanced beneath MainTheme
 
 #[derive(Deserialize)]
 struct MenuBatch {
@@ -127,7 +120,7 @@ pub(super) struct MenuAssets {
     pub(super) dir: PathBuf,
     pub(super) scene: MenuScene,
     vertices: Vec<u8>,
-    clips: [PcmClip; 3], // 0 = BtnPress, 1 = Lobby, 2 = MainTheme
+    pub(super) clips: [PcmClip; 3], // 0 = BtnPress, 1 = Lobby, 2 = MainTheme
 }
 
 #[derive(Resource)]
@@ -271,16 +264,6 @@ struct MainMenuRoot;
 #[derive(Component)]
 struct OverlayRoot;
 
-#[derive(Component)]
-struct MenuMusic {
-    timer: f32,
-    fade_secs: f32,
-    start_vol: f32,
-}
-
-#[derive(Component)]
-struct MenuAmbience;
-
 fn unity_euler_to_bevy_quat(euler_deg: Vec3) -> Quat {
     // Unity Quaternion.Euler(x, y, z) is intrinsic YXZ; mirroring Z flips X and Y rotations.
     Quat::from_euler(
@@ -384,6 +367,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
     };
 
     snow::install(app);
+    song::install(app);
     app.init_resource::<ActiveOverlay>()
         .insert_resource(fonts)
         .insert_resource(MenuAssets {
@@ -402,7 +386,6 @@ pub fn install(app: &mut App) -> io::Result<()> {
             (
                 update_menu_camera,
                 update_drag_rotate,
-                update_music,
                 sync_main_menu_visibility,
                 handle_button_clicks,
                 handle_escape_close,
@@ -418,9 +401,8 @@ pub fn install(app: &mut App) -> io::Result<()> {
     Ok(())
 }
 
-/// Register the three decoded menu audio clips once at startup so `BtnPress` is
-/// available in every mode (Main Menu, Dorm, Map pause/settings/picker) and
-/// re-entering the Main Menu never duplicates clip allocations.
+/// Registers the click of the buttons once at startup, so that it is available in every mode
+/// (Main Menu, Dorm, Map pause/settings/picker).
 fn init_menu_audio(
     mut commands: Commands,
     assets: Res<MenuAssets>,
@@ -434,8 +416,6 @@ fn init_menu_audio(
     let handles = MenuAudioHandles {
         btn_press: audio.add(assets.clips[0].clone()),
         btn_hover: audio.add(hover_clip),
-        lobby: audio.add(assets.clips[1].clone()),
-        main_theme: audio.add(assets.clips[2].clone()),
     };
     commands.insert_resource(handles);
 }
@@ -715,14 +695,11 @@ fn spawn_menu(
     mut commands: Commands,
     assets: Res<MenuAssets>,
     fonts: Res<MenuFonts>,
-    settings: Res<GameSettings>,
-    existing_audio: Option<Res<MenuAudioHandles>>,
     mut physics_time: ResMut<Time<Physics>>,
     mut cursor: Single<&mut CursorOptions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut audio: ResMut<Assets<PcmClip>>,
     mut overlay: ResMut<ActiveOverlay>,
 ) {
     // Pause Avian3D physics while on the static Main Menu scene.
@@ -826,44 +803,7 @@ fn spawn_menu(
         ManagedGraphicsCamera { apply_fov: false },
     ));
 
-    // 5. Audio: ===AMBIENCE=== (Lobby) + MusicController (MainTheme fade-in 1.0 s -> CurrentSettings.music)
-    let (lobby_handle, theme_handle) = if let Some(h) = existing_audio {
-        (h.lobby.clone(), h.main_theme.clone())
-    } else {
-        let hover_clip = derive_hover_clip(&assets.clips[0]);
-        let handles = MenuAudioHandles {
-            btn_press: audio.add(assets.clips[0].clone()),
-            btn_hover: audio.add(hover_clip),
-            lobby: audio.add(assets.clips[1].clone()),
-            main_theme: audio.add(assets.clips[2].clone()),
-        };
-        let pair = (handles.lobby.clone(), handles.main_theme.clone());
-        commands.insert_resource(handles);
-        pair
-    };
-    commands.spawn((
-        MenuEntity,
-        MenuAmbience,
-        AudioPlayer(lobby_handle),
-        PlaybackSettings::LOOP.with_volume(Volume::Linear(AMBIENCE_VOL)),
-    ));
-    let start_vol = if settings.music_volume() > 0.0 {
-        MUSIC_START_VOL.min(settings.music_volume() * MUSIC_VOL_SCALE)
-    } else {
-        0.0
-    };
-    commands.spawn((
-        MenuEntity,
-        MenuMusic {
-            timer: 0.0,
-            fade_secs: MUSIC_MENU_FADE_SECS,
-            start_vol,
-        },
-        AudioPlayer(theme_handle),
-        PlaybackSettings::LOOP.with_volume(Volume::Linear(start_vol)),
-    ));
-
-    // 6. Main Menu UI (1920x1080 height-matched canvas)
+    // 5. Main Menu UI (1920x1080 height-matched canvas)
     spawn_menu_ui(&mut commands, &assets, &fonts, &mut images);
 }
 
@@ -1551,44 +1491,6 @@ fn update_drag_rotate(
     if step_deg != 0.0 {
         // Mirroring Z flips Unity's left-handed +Y rotation into Bevy's right-handed -Y rotation.
         player.1.rotate_y(-step_deg.to_radians());
-    }
-}
-
-fn update_music(
-    time: Res<Time>,
-    settings: Res<GameSettings>,
-    fade: Res<FadeState>,
-    mut music: Query<(&mut MenuMusic, Option<&mut AudioSink>)>,
-    mut ambience: Query<&mut AudioSink, (With<MenuAmbience>, Without<MenuMusic>)>,
-    mut last_music_vol: Local<Option<f32>>,
-    mut last_amb_vol: Local<Option<f32>>,
-) {
-    // Bevy's GlobalVolume only counts when a sound begins, AudioListener.volume always does.
-    let duck = fade.audio_duck_factor() * settings.master_volume();
-    let target_music = settings.music_volume() * MUSIC_VOL_SCALE;
-    for (mut m, sink) in &mut music {
-        if m.timer < m.fade_secs {
-            m.timer = (m.timer + time.delta_secs()).min(m.fade_secs);
-        }
-        let frac = (m.timer / m.fade_secs.max(0.001)).clamp(0.0, 1.0);
-        let vol = if target_music <= 0.001 {
-            0.0
-        } else {
-            (m.start_vol + (target_music - m.start_vol) * frac) * duck
-        };
-        if let Some(mut sink) = sink {
-            if last_music_vol.is_none_or(|prev| (prev - vol).abs() > 1e-4) {
-                sink.set_volume(Volume::Linear(vol));
-                *last_music_vol = Some(vol);
-            }
-        }
-    }
-    let amb_vol = AMBIENCE_VOL * duck;
-    if last_amb_vol.is_none_or(|prev| (prev - amb_vol).abs() > 1e-4) {
-        for mut sink in &mut ambience {
-            sink.set_volume(Volume::Linear(amb_vol));
-            *last_amb_vol = Some(amb_vol);
-        }
     }
 }
 

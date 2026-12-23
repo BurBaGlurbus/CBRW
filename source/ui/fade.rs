@@ -147,15 +147,6 @@ impl FadeState {
     pub fn alpha(&self) -> f32 {
         self.alpha
     }
-
-    /// Remaining visibility scale (`1.0` clear .. `0.0` black) for ducking menu audio on exit.
-    pub fn audio_duck_factor(&self) -> f32 {
-        if self.is_fading_out() {
-            (1.0 - self.alpha).clamp(0.0, 1.0)
-        } else {
-            1.0
-        }
-    }
 }
 
 #[derive(Component)]
