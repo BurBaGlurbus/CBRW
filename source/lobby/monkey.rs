@@ -108,6 +108,7 @@ const IN_A_ROUND: &Mood = &[
     (3, Hold(|keys| keys.interact, 0.5)),
     (2, Hold(|keys| keys.drop, 0.2)),
     (2, Hold(|keys| keys.inventory, 2.0)),
+    (4, Hold(|keys| keys.voip_key, 3.0)),
     (20, Turn),
     (5, Visit),
     (6, Use),
@@ -190,7 +191,21 @@ fn window(world: &mut World) -> Option<Entity> {
     windows.single(world).ok()
 }
 
-fn hold(world: &mut World, bind: InputBind, state: ButtonState) {
+/// Moves the pointer of the program, not that of the computer.
+pub(super) fn point_at(world: &mut World, position: Vec2) {
+    if let Some(window) = window(world) {
+        send(
+            world,
+            CursorMoved {
+                window,
+                position,
+                delta: None,
+            },
+        );
+    }
+}
+
+pub(super) fn hold(world: &mut World, bind: InputBind, state: ButtonState) {
     let Some(window) = window(world) else {
         return;
     };
@@ -293,18 +308,8 @@ fn count<A: Asset>(world: &World) -> usize {
 
 impl Monkey {
     fn move_pointer(&mut self, world: &mut World, position: Vec2) {
-        let delta = Some(position - self.pointer);
         self.pointer = position;
-        if let Some(window) = window(world) {
-            send(
-                world,
-                CursorMoved {
-                    window,
-                    position,
-                    delta,
-                },
-            );
-        }
+        point_at(world, position);
     }
 
     fn hold(&mut self, world: &mut World, bind: InputBind, longest: f64) {

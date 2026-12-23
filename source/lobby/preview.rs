@@ -4,26 +4,28 @@
 //! shows all particle effects with `--demo-effects`, what weapons do with `--demo-weapons`,
 //! how players die with `--demo-deaths`, how a game ends with `--demo-winner`, and all that can
 //! be worn with `--demo-wardrobe`. With `--demo-sights` it visits every kind of sign and of
-//! moving part that the map has.
+//! moving part that the map has, and with `--demo-voices` it listens to the guests first.
 
 use super::{
     Panel,
-    art::Art,
+    art::{self, Art},
     chat, demo,
     effects::Sparks,
     field::Typing,
     figures::{Dancer, Dyes, Fx, Workshop},
     hosting::Hosting,
     journey::{self, Travel},
+    monkey,
     notice::Notices,
     pause::Pause,
     winner::Ceremony,
 };
-use crate::{AppMode, effect::particles, sound::placed::Spot};
+use crate::{AppMode, effect::particles, sound::placed::Spot, ui::caption::Caption};
 use avian3d::prelude::{
     LinearVelocity, Position, SpatialQuery, SpatialQueryFilter, XpbdVelocityProjection,
 };
 use bevy::{
+    input::ButtonState,
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
@@ -44,11 +46,11 @@ use fps_controller::{
         level::{PartKind, Parts},
         map::MapFacts,
         modes::crab::{Boss, Motion},
-        others::OtherPlayer,
+        others::{OtherPlayer, OtherPlayerModel},
         things::{Reach, Target, Usable},
         view::View,
     },
-    settings::GameSettings,
+    settings::{GameSettings, InputBind},
 };
 use std::{f32::consts::TAU, fs, path::PathBuf};
 
@@ -71,6 +73,11 @@ enum Step {
     Watch(f32),
     /// Looks at the body that has fallen over for so many seconds.
     Follow(f32),
+    /// Stays face to face with the nearest guest who speaks from now on, and goes along with
+    /// them for so many seconds.
+    Listen(f32),
+    /// Clicks on the picture with this name or on these words.
+    Click(&'static str),
     Picture(&'static str),
     /// Stays in the air from now on and looks at the second point. Both are seen from the
     /// place of the crab, or from the start of the map if there is none.
@@ -97,8 +104,8 @@ enum Step {
 }
 
 use Step::{
-    Clip, Do, FaceWall, Follow, LookBeside, Overlook, Picture, Rest, Show, Sights, Sit, Stand, Try,
-    Until, Wait, Watch,
+    Click, Clip, Do, FaceWall, Follow, Listen, LookBeside, Overlook, Picture, Rest, Show, Sights,
+    Sit, Stand, Try, Until, Wait, Watch,
 };
 
 /// The first three of a [`Show`].
@@ -108,7 +115,7 @@ type Exhibit = (Fx, Option<Vec3>, f32);
 /// have by turns, and whether they are seen from behind.
 type Fitting = (&'static str, i32, i32, &'static [&'static str], bool);
 
-/// Everything up to the start of the first round.
+/// Everything up to the first look at the guests in the dorm.
 const ARRIVAL: &[Step] = &[
     Wait(1.0),
     Do(|world| open(world, Panel::Browser)),
@@ -153,6 +160,10 @@ const ARRIVAL: &[Step] = &[
     Do(visit),
     Watch(1.0),
     Picture("guests"),
+];
+
+/// Everything from there to the start of the first round.
+const DEPARTURE: &[Step] = &[
     Do(|world| chat::draft(world, "hello everybody")),
     Wait(0.5),
     Picture("chat"),
@@ -186,6 +197,45 @@ const ARRIVAL: &[Step] = &[
         let round = world.get_resource::<Online>().and_then(Online::round);
         round.is_some_and(|round| round.phase() == ModeState::Playing)
     }),
+];
+
+/// The voice chat: the microphone, a mouth that moves, and the button to mute somebody.
+const TALK: &[Step] = &[
+    Until("the own voice", |world| {
+        world.resource::<Online>().voice().is_on_air()
+    }),
+    Wait(0.7),
+    Picture("voice-own"),
+    Until("the end of the own voice", |world| {
+        !world.resource::<Online>().voice().is_on_air()
+    }),
+    Wait(0.7),
+    Picture("voice-silent"),
+    Until("somebody who speaks", |world| {
+        let voice = world.resource::<Online>().voice();
+        voice
+            .speakers()
+            .any(|(player, _)| voice.is_sounding(player))
+    }),
+    Listen(0.7),
+    Picture("voice-mouth-1"),
+    Listen(0.05),
+    Picture("voice-mouth-2"),
+    Listen(0.05),
+    Picture("voice-mouth-3"),
+    Listen(0.05),
+    Picture("voice-mouth-4"),
+    Stand,
+    Do(|world| hold(world, KeyCode::Tab, true)),
+    Wait(0.5),
+    Click("more"),
+    Wait(0.3),
+    Picture("voice-manager"),
+    Click("Mute"),
+    Wait(0.3),
+    Picture("voice-muted"),
+    Click("Unmute"),
+    Do(|world| hold(world, KeyCode::Tab, false)),
 ];
 
 /// Slabs, blocks, and platforms come and go while the last pictures are taken.
@@ -231,7 +281,8 @@ const ROUND: &[Step] = &[
 const ROUNDS_END: &[Step] = &[
     Until("the end of the round", |world| {
         let round = world.get_resource::<Online>().and_then(Online::round);
-        round.is_some_and(|round| round.phase() == ModeState::Ended)
+        // If nobody is left, the game is over in the same moment.
+        round.is_some_and(|round| matches!(round.phase(), ModeState::Ended | ModeState::GameOver))
     }),
     Wait(1.5),
     Picture("round-over"),
@@ -556,8 +607,12 @@ fn steps() -> Vec<Step> {
         mode if mode.is_some() && mode == ModeKind::CrabFight.number() => &[CRAB],
         _ => &[ROUND, ROUNDS_END],
     };
-    let steps = [&[ARRIVAL], round].concat();
-    steps.concat()
+    let talk: &[&[Step]] = if is_given("--demo-voices") {
+        &[TALK]
+    } else {
+        &[]
+    };
+    [&[ARRIVAL], talk, &[DEPARTURE], round].concat().concat()
 }
 
 /// Tells the crab which clip to play.
@@ -866,6 +921,40 @@ fn follow(world: &mut World) {
     }
 }
 
+/// A place face to face with the nearest guest who speaks, and what one sees from there.
+fn before_a_speaker(world: &mut World) -> Option<(Vec3, Vec3)> {
+    const DISTANCE: f32 = 1.4;
+    /// A face is so much lower than the eyes.
+    const DOWN: f32 = 0.1;
+    let mut own = world.query_filtered::<&Position, With<FpsLook>>();
+    let here = own.iter(world).next()?.0;
+    let mut bodies = world.query::<(&OtherPlayer, &GlobalTransform)>();
+    let mut figures = world.query::<(&OtherPlayerModel, &GlobalTransform)>();
+    let voice = world.resource::<Online>().voice();
+    let speakers = bodies.iter(world).filter(|(id, _)| voice.is_sounding(id.0));
+    let speakers = speakers.map(|(id, place)| (id.0, place.translation()));
+    let (speaker, place) =
+        speakers.min_by(|a, b| a.1.distance(here).total_cmp(&b.1.distance(here)))?;
+    let mut figures = figures.iter(world);
+    let (_, figure) = figures.find(|(id, _)| id.0 == speaker)?;
+    let ahead = figure.forward().with_y(0.0).normalize_or(Vec3::NEG_Z);
+    let eyes = place + ahead * DISTANCE;
+    Some((eyes, eyes - ahead * DISTANCE - Vec3::Y * DOWN))
+}
+
+/// The middle of the first picture with this name, or of the first text with these words.
+fn find(world: &mut World, what: &str) -> Option<Vec2> {
+    let mut pictures = world.query::<(&art::Picture, &UiGlobalTransform)>();
+    let picture = pictures.iter(world).find(|(picture, _)| picture.0 == what);
+    if let Some((_, place)) = picture {
+        return Some(place.translation);
+    }
+    let mut texts = world.query::<(&Caption, &UiGlobalTransform)>();
+    let is_it = |text: &Caption| text.spans.iter().any(|(words, _)| words == what);
+    let text = texts.iter(world).find(|(text, _)| is_it(text));
+    text.map(|(_, place)| place.translation)
+}
+
 fn hold(world: &mut World, key: KeyCode, is_held: bool) {
     let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
     if is_held {
@@ -923,6 +1012,21 @@ impl Tour {
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(file));
         false
+    }
+
+    /// Moves the pointer, presses and lets go, with time for the program to notice each of it.
+    fn click(&self, world: &mut World, what: &str) -> bool {
+        let button = InputBind::Mouse(MouseButton::Left);
+        match self.frames {
+            1 => match find(world, what) {
+                Some(place) => monkey::point_at(world, place),
+                None => warn!("There is nothing like {what:?} on the screen"),
+            },
+            4 => monkey::hold(world, button, ButtonState::Pressed),
+            8 => monkey::hold(world, button, ButtonState::Released),
+            _ => {}
+        }
+        self.frames > 10
     }
 
     /// Remembers where the player was when they went to see the sights.
@@ -1101,6 +1205,11 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             follow(world);
             tour.waited >= seconds
         }
+        Listen(seconds) => {
+            tour.seat = before_a_speaker(world).or(tour.seat);
+            tour.waited >= seconds
+        }
+        Click(what) => tour.click(world, what),
         Until(what, happens) => {
             let is_over = tour.waited > LONGEST_WAIT;
             if is_over {
