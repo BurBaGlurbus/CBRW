@@ -114,34 +114,44 @@ struct Row {
     has_picture: bool,
 }
 
-/// Players with a body come first, then the other members of the lobby
-/// (`PlayerList.UpdateList` `0x14501D0`). Nobody's name and picture is hidden here, not even in
-/// streamer mode (`PlayerManager.SetPlayer` `0xEE08E0`).
+/// Players with a body come first, the last member of the lobby at the top, because
+/// `PlayerList.UpdateList` `0x14501D0` moves one after the other there. Then come the others.
+fn arrange(members: Vec<PlayerId>, has_body: impl Fn(PlayerId) -> bool) -> Vec<PlayerId> {
+    let (mut players, others): (Vec<_>, Vec<_>) = members.into_iter().partition(|id| has_body(*id));
+    players.reverse();
+    players.extend(others);
+    players
+}
+
+/// Nobody's name and picture is hidden here, not even in streamer mode
+/// (`PlayerManager.SetPlayer` `0xEE08E0`).
 fn rows(online: &Online, round: &Round) -> Vec<Row> {
     let link = online.link();
     let mut members = link.members();
     members.retain(|id| online.lists(*id));
-    let players = round.players().filter(|(id, _)| members.contains(id));
-    let mut rows: Vec<Row> = players
-        .map(|(id, player)| Row {
-            player: id,
-            name: format!("#{} {}", player.number, link.name(id)),
-            score: if player.alive { "" } else { "Dead" },
-            ping: player.ping.to_string(),
-            is_grey: !player.alive,
-            has_picture: true,
-        })
-        .collect();
-    let others = members.into_iter().filter(|id| round.player(*id).is_none());
-    rows.extend(others.map(|id| Row {
-        player: id,
-        name: link.name(id),
-        score: "",
-        ping: String::new(),
-        is_grey: true,
-        has_picture: false,
-    }));
-    rows
+    let members = arrange(members, |id| round.player(id).is_some()).into_iter();
+    let row = |id| {
+        let name = link.name(id);
+        match round.player(id) {
+            Some(player) => Row {
+                player: id,
+                name: format!("#{} {name}", player.number),
+                score: if player.alive { "" } else { "Dead" },
+                ping: player.ping.to_string(),
+                is_grey: !player.alive,
+                has_picture: true,
+            },
+            None => Row {
+                player: id,
+                name,
+                score: "",
+                ping: String::new(),
+                is_grey: true,
+                has_picture: false,
+            },
+        }
+    };
+    members.map(row).collect()
 }
 
 fn open_or_close(
@@ -456,6 +466,12 @@ pub fn install(app: &mut App) {
 mod tests {
     use super::*;
     use bevy::{camera::NormalizedRenderTarget, ecs::system::RunSystemOnce, picking::pointer};
+
+    #[test]
+    fn the_last_member_with_a_body_is_at_the_top() {
+        let has_body = |id| id != 3 && id != 5;
+        assert_eq!(arrange(vec![1, 2, 3, 4, 5], has_body), [4, 2, 1, 3, 5]);
+    }
 
     #[test]
     fn only_those_with_a_body_have_a_picture_and_that_of_the_dead_is_grey() {
