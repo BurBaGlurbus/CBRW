@@ -426,6 +426,19 @@ pub mod tests {
         assert_eq!(Value::always(3.0).at(0.7, 0.9), 3.0);
     }
 
+    /// All snow of the original has this curve.
+    #[test]
+    fn flakes_grow_at_once_and_melt_for_the_rest_of_their_life() {
+        let text = "[[[0,0,0],[0.08972502,1,0],[1,0,-0.33365482]]]";
+        let size: Value = serde_json::from_str(text).unwrap();
+        let size = |share| size.at(share, 0.0);
+        assert!(size(0.0).abs() < 1e-5);
+        assert!((size(0.089725) - 1.0).abs() < 1e-3);
+        assert!((size(0.5) - 0.61).abs() < 0.01, "{}", size(0.5));
+        assert!((size(0.75) - 0.23).abs() < 0.02, "{}", size(0.75));
+        assert!(size(1.0).abs() < 1e-5);
+    }
+
     #[test]
     fn colours_and_opacities_have_times_of_their_own() {
         let text = r#"{"colors":[[0.2,1,0,0],[0.4,0,1,0]],"alphas":[[0,1],[1,0]]}"#;
