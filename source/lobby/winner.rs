@@ -177,8 +177,12 @@ struct Progress {
 }
 
 impl Progress {
-    /// The cues of the next so many seconds.
-    fn step(&mut self, seconds: f32) -> &'static [(f32, Cue)] {
+    /// The cues of the next so many seconds. The first ones wait for the curtain, because nobody
+    /// would see most of the first shot behind it.
+    fn step(&mut self, seconds: f32, is_closed: bool) -> &'static [(f32, Cue)] {
+        if is_closed && self.given == 0 {
+            return &[];
+        }
         self.seconds += seconds;
         let due = SCRIPT.partition_point(|(time, _)| *time <= self.seconds);
         let cues = &SCRIPT[self.given..due];
@@ -224,6 +228,17 @@ impl Eye {
             place: shot.place,
             turn: shot.turn,
             fov: shot.fov,
+            shaker: None,
+        }
+    }
+
+    /// Sees everything that will be in the picture later, so that the graphics card gets it ready
+    /// behind the curtain.
+    fn far() -> Self {
+        Self {
+            place: FAR_PLACE,
+            turn: Quat::IDENTITY,
+            fov: FAR_FOV,
             shaker: None,
         }
     }
@@ -274,7 +289,7 @@ fn hear(
 fn spawn_eye(mut commands: Commands) {
     commands.spawn((
         DespawnOnExit(AppMode::WinScreen),
-        Eye::of(&SHOTS[0]),
+        Eye::far(),
         Camera3d::default(),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::BLACK),
@@ -285,7 +300,7 @@ fn spawn_eye(mut commands: Commands) {
             far: 1000.0,
             ..default()
         }),
-        focus(SHOTS[0].fov),
+        focus(FAR_FOV),
         // The profile "LobbyPP" has nothing but a depth of field.
         ManagedGraphicsCamera {
             bloom_intensity: 0.0,
@@ -375,13 +390,7 @@ fn play(
     let Some(progress) = &mut ceremony.progress else {
         return;
     };
-    // Nobody would see most of the first shot if it began behind the curtain.
-    let seconds = if fade.is_closed() {
-        0.0
-    } else {
-        time.delta_secs()
-    };
-    for (_, cue) in progress.step(seconds) {
+    for (_, cue) in progress.step(time.delta_secs(), fade.is_closed()) {
         if let Cue::Cut(_) | Cue::Dance = cue {
             for part in ceremony.lamp.drain(..) {
                 commands.entity(part).try_despawn();
@@ -554,18 +563,22 @@ mod tests {
     #[test]
     fn every_cue_comes_once() {
         let mut progress = Progress::default();
-        let mut cues = |seconds| -> Vec<Cue> {
-            let cues = progress.step(seconds);
+        let mut cues = |seconds, is_closed| -> Vec<Cue> {
+            let cues = progress.step(seconds, is_closed);
             cues.iter().map(|(_, cue)| *cue).collect()
         };
-        assert_eq!(cues(0.0), [Cue::Snow, Cue::Cut(0)]);
-        assert_eq!(cues(0.19), []);
-        assert_eq!(cues(0.02), [Cue::Lamp(0)]);
+        // The curtain is still closed.
+        assert_eq!(cues(1.5, true), []);
+        assert_eq!(cues(1.5, true), []);
+        assert_eq!(cues(0.0, false), [Cue::Snow, Cue::Cut(0)]);
+        assert_eq!(cues(0.19, false), []);
+        assert_eq!(cues(0.02, false), [Cue::Lamp(0)]);
         // The program was busy for a while.
-        assert_eq!(cues(1.0), [Cue::Cut(1), Cue::Lamp(1)]);
-        assert_eq!(cues(1.0), [Cue::Cut(2), Cue::Lamp(2)]);
-        assert_eq!(cues(1.0), [Cue::Dance]);
-        assert_eq!(cues(20.0), []);
+        assert_eq!(cues(1.0, false), [Cue::Cut(1), Cue::Lamp(1)]);
+        assert_eq!(cues(1.0, false), [Cue::Cut(2), Cue::Lamp(2)]);
+        // It falls again, and until then the show goes on.
+        assert_eq!(cues(1.0, true), [Cue::Dance]);
+        assert_eq!(cues(20.0, true), []);
     }
 
     #[test]
