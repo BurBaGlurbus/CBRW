@@ -8,6 +8,7 @@ use super::{
     glass::{self, GlassMaterial},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
+    screen::{self, Screen, ScreenData},
     shield,
 };
 use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
@@ -73,6 +74,8 @@ struct SceneData {
     parts: Vec<PartData>,
     #[serde(default)]
     air: AirData,
+    #[serde(default)]
+    screens: Vec<ScreenData>,
 }
 
 struct Batch {
@@ -98,6 +101,7 @@ pub struct LoadedMap {
     /// The other look of a part.
     open_looks: Vec<(usize, Look)>,
     air: Air,
+    screens: Vec<(Screen, Transform)>,
     level: BuiltLevel,
 }
 
@@ -193,6 +197,8 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         .map(|(part, paint)| (part, Look::new(paint, &mut textures)))
         .collect();
     let srgb = |[red, green, blue]: [f32; 3]| Color::srgb(red, green, blue);
+    let screens = scene.screens.into_iter();
+    let screens = screens.filter_map(|screen| screen.read(&folder)).collect();
     Ok(LoadedMap {
         id: scene.id,
         name: scene.name,
@@ -202,6 +208,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         ambient: srgb(scene.ambient),
         lights: scene.lights,
         air: scene.air.prepare(&mut textures),
+        screens,
         textures: textures.images,
         batches,
         open_looks,
@@ -282,6 +289,7 @@ impl LoadedMap {
         }
         self.air
             .spawn(commands, &assets.meshes, &images, &mut assets.paints);
+        screen::spawn(commands, self.screens);
         commands.insert_resource(looks);
         commands.insert_resource(walls);
         commands.insert_resource(GlobalAmbientLight {
@@ -496,6 +504,7 @@ fn fade_shadows(
 
 pub fn install(app: &mut App) {
     air::install(app);
+    screen::install(app);
     glass::install(app);
     shield::install(app);
     app.init_resource::<PartLooks>();

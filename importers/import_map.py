@@ -10,6 +10,7 @@ import numpy as np
 import UnityPy
 
 from map_air import read_air
+from map_screens import read_screens
 from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
@@ -431,6 +432,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "parts": rules.parts,
         "network": rules.facts(),
         "air": read_air(assets, scene, rules.scripts),
+        "screens": read_screens(source, scene, rules, lambda name, data: write_file(dest / name, data)),
     }
     write_file(dest / "scene.json", json.dumps(scene_data, allow_nan=False).encode())
     print(

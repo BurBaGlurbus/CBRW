@@ -141,13 +141,27 @@ def between_blocks(colors, axis):
     return 0.75 * colors.take(nearest, axis) + 0.25 * colors.take(other, axis)
 
 
+def halved(light):
+    """The mean of every four pixels: what a graphics card reads for a texture of half the size."""
+    rows, columns = light.shape
+    return light.reshape(rows // 2, 2, columns // 2, 2).mean((1, 3))
+
+
+def mean_of_blocks(colors, axis):
+    """What the two pixels of a block have on the average after `between_blocks`."""
+    blocks = np.arange(colors.shape[axis])
+    before, after = np.maximum(blocks - 1, 0), np.minimum(blocks + 1, blocks[-1])
+    return 0.75 * colors + 0.125 * (colors.take(before, axis) + colors.take(after, axis))
+
+
 def in_bytes(values):
     return np.clip(np.rint(values), 0, 255).astype(np.uint8)
 
 
-def read_film(source: Path, clip: dict):
-    """Every picture of a film as red, green, blue and opacity, with the first line on top.
-    Raises an `OSError` if nothing on this computer can decode it."""
+def read_film(source: Path, clip: dict, is_half=False):
+    """Every picture of a film as red, green, blue and opacity, with the first line on top, for a
+    texture that is as large as the film or half as wide and high. Raises an `OSError` if nothing
+    on this computer can decode it."""
     place = clip["m_ExternalResources"]
     with open(source / Path(place["m_Source"]).name, "rb") as file:
         file.seek(place["m_Offset"])
@@ -159,10 +173,13 @@ def read_film(source: Path, clip: dict):
         # The numbers are those of BT.601 in 64ths. Black is written as 16 and grey as 128.
         light = 74.0 * (bright[:height].astype(np.float32) - 16.0)
         colors = colors[: height // 2, : width // 2].astype(np.float32) - 128.0
-        blue, red = np.moveaxis(between_blocks(between_blocks(colors, 0), 1), 2, 0)
+        spread = mean_of_blocks if is_half else between_blocks
+        blue, red = np.moveaxis(spread(spread(colors, 0), 1), 2, 0)
         light, opacity = light[:, :width], light[:, width : 2 * width]
         if not has_opacity:
             opacity = np.full_like(light, 64.0 * 255.0)
+        if is_half:
+            light, opacity = halved(light), halved(opacity)
         green = light - 25.0 * blue - 52.0 * red
         picture = [light + 102.0 * red, green, light + 127.0 * blue, opacity]
         yield in_bytes(np.stack(picture, axis=2) / 64.0)

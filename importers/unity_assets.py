@@ -503,6 +503,7 @@ SCRIPTS = {
     46: "KingScoreboard",
     85: "WaitingCountdown",
     95: "ScrollingGroundController",
+    101: "RawImage",
     124: "Shaker",
     134: "RedLightStatue",
     148: "ItemGun",

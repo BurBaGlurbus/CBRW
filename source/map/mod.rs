@@ -6,6 +6,7 @@ pub mod glass;
 pub mod import;
 pub mod paint;
 pub mod scene;
+mod screen;
 pub mod shield;
 pub mod viewpoint;
 
