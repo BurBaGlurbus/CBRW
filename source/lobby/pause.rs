@@ -42,8 +42,9 @@ pub enum Pause {
     #[default]
     Closed,
     Menu,
-    /// Friends who can be invited directly. The original opens Steam's own window for this,
-    /// which only shows over programs that Steam has started.
+    /// Friends who can be invited directly. The original only has the lobby's code: nothing
+    /// calls its function for Steam's own window (`SteamManager.OpenFriendOverlayForGameInvite`
+    /// `0x114EFE0`).
     Friends,
 }
 

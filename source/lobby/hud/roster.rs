@@ -40,6 +40,8 @@ use fps_controller::{
 const LAYER: i32 = 15;
 const WIDTH: f32 = 960.0;
 const HEIGHT: f32 = 800.0;
+/// The original's window is not quite in the middle of the screen.
+const OFF_CENTER: [f32; 2] = [-1.465, 1.314];
 /// Width of everything inside the window.
 const INNER: f32 = WIDTH - 2.0 * GAP;
 /// Seconds between two looks at the players, and at their number.
@@ -166,8 +168,11 @@ fn open_or_close(
 }
 
 fn spawn(commands: &mut Commands, scene: AppMode) {
+    let [left, top] = OFF_CENTER.map(unit);
     let window = Node {
         position_type: PositionType::Relative,
+        left,
+        top,
         padding: UiRect::all(unit(GAP)),
         ..column(WIDTH, HEIGHT, GAP)
     };
