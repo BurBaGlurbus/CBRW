@@ -18,6 +18,7 @@ pub mod others;
 pub mod own;
 pub mod things;
 pub mod view;
+pub mod voice;
 
 use crate::controller::{FpsController, FpsLook, MovementEvents, Stance};
 use crate::net::client::{Client, News, OwnBody};
@@ -36,6 +37,7 @@ use map::MapWorld;
 use own::Absent;
 use std::collections::HashSet;
 use view::View;
+use voice::VoiceChat;
 
 /// Physics steps after which a new map's colliders can be found by rays.
 const STEPS_TO_SETTLE: u32 = 2;
@@ -297,6 +299,7 @@ pub struct Online {
     /// What the host has complained about: the packet and the reason. The log names each
     /// only once.
     complaints: HashSet<(&'static str, &'static str)>,
+    voice: VoiceChat,
     scene: Scene,
 }
 
@@ -318,6 +321,7 @@ impl Online {
     pub fn join(now: f64, link: Box<dyn Link>, streamer_mode: bool) -> Self {
         Self {
             client: Client::new(now, &*link, streamer_mode),
+            voice: VoiceChat::new(&*link),
             link,
             host: None,
             complaints: HashSet::new(),
@@ -492,6 +496,7 @@ fn exchange(
         }
         for player in host.take_dismissed() {
             online.client.dismiss(link, player);
+            online.voice.dismiss(link, player);
         }
     }
     if online.scene == Scene::Started {
@@ -501,6 +506,7 @@ fn exchange(
     for item in online.client.update(now, link, &incoming, own) {
         news.write(OnlineNews(item));
     }
+    online.voice.update(now, link, &incoming, &online.client);
 }
 
 /// Everybody alive in the safe zone, on the hill or behind the finish line.

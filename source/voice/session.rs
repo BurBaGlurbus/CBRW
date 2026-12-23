@@ -31,6 +31,8 @@ const PAUSE: f64 = 1.0;
 /// Whoever has been spoken to hears this player for so many seconds more, which leaves the end
 /// of the last word (`VoiceBroadcastTrigger`, "Activation" fader).
 const LINGER: f64 = 0.15;
+/// The last piece comes at once. Without it the microphone has gone.
+const LAST_PIECE: f64 = 0.5;
 /// How loud all voices travel, compared with what the microphone heard (`0xEE08E0`).
 const VOLUME: f32 = 2.0;
 /// One message cannot name more. With [`LONGEST_PIECE`] it still fits into a relay.
@@ -79,6 +81,8 @@ struct Line {
     to: PlayerId,
     /// When this player last wanted it.
     wanted: f64,
+    /// A piece has gone out. Nobody hears a speech whose first piece is the last one.
+    has_begun: bool,
     /// The next piece is the last one.
     is_closing: bool,
 }
@@ -142,6 +146,11 @@ impl Talk {
     /// has ended with an error, does not.
     pub fn knows(&self, player: PlayerId) -> bool {
         self.partners.contains_key(&player)
+    }
+
+    /// Whether anybody else takes part.
+    pub fn has_company(&self) -> bool {
+        !self.partners.is_empty()
     }
 
     /// Runs once in every frame with everything that `link` has received.
@@ -343,7 +352,7 @@ impl Talk {
             packing: member.packing,
         };
         self.partners
-            .retain(|_, other| other.number != partner.number);
+            .retain(|&other, of| other == player || of.number != partner.number);
         if self.partners.insert(player, partner) != Some(partner) {
             info!("Voice chat: player {} takes part", short(player));
             // What they have been told before may have come too early for them.
@@ -405,20 +414,34 @@ impl Talk {
     /// silent. Those who do not take part are left out.
     pub fn address(&mut self, now: f64, listeners: &[PlayerId]) {
         for &to in listeners {
-            let line = Line {
-                to,
-                wanted: now,
-                is_closing: false,
-            };
-            if let Some(open) = self.lines.iter_mut().find(|open| open.to == to) {
-                *open = line;
+            if let Some(line) = self.lines.iter_mut().find(|line| line.to == to) {
+                (line.wanted, line.is_closing) = (now, false);
             } else if self.partners.contains_key(&to) && self.lines.len() < MOST_LISTENERS {
-                self.lines.push(line);
+                self.lines.push(Line {
+                    to,
+                    wanted: now,
+                    has_begun: false,
+                    is_closing: false,
+                });
             }
         }
         for line in &mut self.lines {
-            line.is_closing |= now - line.wanted >= LINGER;
+            line.is_closing |= line.has_begun && now - line.wanted >= LINGER;
         }
+        self.hang_up(|line| now - line.wanted >= LINGER + LAST_PIECE);
+    }
+
+    /// The next speech to these listeners has another number.
+    fn hang_up(&mut self, is_over: impl Fn(&Line) -> bool) {
+        for line in self.lines.extract_if(.., |line| is_over(line)) {
+            let speech = self.speeches.entry(line.to).or_default();
+            *speech = (*speech + 1) % 128;
+        }
+    }
+
+    /// So many pieces will never come. The listeners take the numbers for the time.
+    pub fn skip(&mut self, pieces: u16) {
+        self.count = self.count.wrapping_add(pieces);
     }
 
     /// Whether somebody waits for the next piece of sound.
@@ -439,9 +462,9 @@ impl Talk {
             self.send(link, seat, speech, &lines, sound);
         }
         self.count = self.count.wrapping_add(1);
-        for line in self.lines.extract_if(.., |line| line.is_closing) {
-            let speech = self.speeches.entry(line.to).or_default();
-            *speech = (*speech + 1) % 128;
+        self.hang_up(|line| line.is_closing);
+        for line in &mut self.lines {
+            line.has_begun = true;
         }
     }
 

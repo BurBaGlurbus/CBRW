@@ -450,11 +450,11 @@ mod tests {
 
     fn hex(text: &str) -> Vec<u8> {
         let digits: Vec<u8> = text.bytes().filter(u8::is_ascii_hexdigit).collect();
-        let byte = |pair: &[u8]| {
+        let byte = |pair: &[u8; 2]| {
             let pair = str::from_utf8(pair).unwrap();
             u8::from_str_radix(pair, 16).unwrap()
         };
-        digits.chunks_exact(2).map(byte).collect()
+        digits.as_chunks().0.iter().map(byte).collect()
     }
 
     fn member(number: u16) -> Member {

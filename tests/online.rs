@@ -8,8 +8,9 @@ use bevy::prelude::*;
 use common::*;
 use fps_controller::controller::*;
 use fps_controller::net::convert::vector;
+use fps_controller::net::host::HostSettings;
 use fps_controller::net::items::{BAT, PISTOL, REVOLVER, SNOWBALL};
-use fps_controller::net::packet::{CHANNEL_FROM_HOST, HostPacket, ModeState};
+use fps_controller::net::packet::{CHANNEL_FROM_HOST, HostPacket, ModeState, PlayerId};
 use fps_controller::net::round::FULL_HEALTH;
 use fps_controller::net::tables::ModeKind;
 use fps_controller::net::transport::Incoming;
@@ -18,6 +19,8 @@ use fps_controller::online::Online;
 use fps_controller::online::combat::{CombatCue, Snowball};
 use fps_controller::online::things::DroppedItem;
 use fps_controller::online::view::View;
+use fps_controller::voice::microphone::Pieces;
+use fps_controller::voice::speech::{FRAME as SAMPLES, Packer, RATE};
 
 #[test]
 fn a_player_falls_into_the_lobby_and_everybody_sees_the_walk() {
@@ -545,4 +548,111 @@ fn a_friends_snowball_hits_this_player() {
     let burst = burst.expect("a burst");
     let gap = burst.xz().distance(game.position().xz());
     assert!((0.85..=0.95).contains(&gap), "body and ball: {gap}");
+}
+
+/// Two seconds of a loud tone, one piece for every 40 ms.
+fn tone() -> Vec<Vec<u8>> {
+    let mut packer = Packer::default();
+    let samples = (0..2 * RATE).map(|number| (number as f32 * 0.05).sin() * 0.5);
+    let samples: Vec<f32> = samples.collect();
+    let (pieces, _) = samples.as_chunks::<SAMPLES>();
+    let packed = pieces.iter().map(|piece| packer.pack(piece).unwrap());
+    packed.collect()
+}
+
+/// This player and the first bot say a tone at the same time, as long as they want to.
+fn talk(game: &mut Game, wants_to: bool) {
+    for sound in tone() {
+        for frame in 0..4 {
+            let eyes = game.camera().translation;
+            let now = game.now;
+            let is_ready = frame == 3;
+            let sounds = is_ready.then(|| sound.clone()).into_iter().collect();
+            let mut online = game.app.world_mut().resource_mut::<Online>();
+            online.speak(wants_to.then_some(eyes), &Pieces { skipped: 0, sounds });
+            let bot = &mut game.bots[0];
+            if wants_to {
+                bot.talk.address(now, &[ME]);
+            } else {
+                bot.talk.address(now, &[]);
+            }
+            if is_ready && bot.talk.is_speaking() {
+                bot.talk.speak(&mut bot.link, &sound);
+            }
+            game.frame();
+        }
+    }
+}
+
+/// How loud a player sounds now, before distance and direction count.
+fn loudness(game: &Game, player: PlayerId) -> f32 {
+    let mut speakers = game.online().voice().speakers();
+    let speaker = speakers.find(|(other, _)| *other == player);
+    speaker.map_or(0.0, |(_, speaker)| {
+        let samples = speaker.stream().take(RATE / 5);
+        samples.fold(0.0, |loudest, sample| loudest.max(sample.abs()))
+    })
+}
+
+#[test]
+fn voices_are_heard_nearby_and_come_from_their_players() {
+    let mut game = Game::practice(&[FRIEND, STRANGER]);
+    game.wait_for_everybody();
+    game.run(2.0);
+    let own = game.position();
+    let near = own + Vec3::X * 10.0;
+    game.bots[0].go_to(vector(near));
+    game.bots[1].go_to(vector(own + Vec3::X * 100.0));
+    game.run(1.0);
+    talk(&mut game, true);
+    assert!(game.bots[0].heard.len() >= 48);
+    assert!(game.bots[1].heard.is_empty(), "too far away");
+    let voice = game.online().voice();
+    assert!(voice.is_on_air() && voice.is_sounding(FRIEND));
+    assert!(!voice.is_sounding(STRANGER));
+    let place = game.online().voice_place(FRIEND).expect("a place");
+    assert!(place.distance(near) < 0.05, "{place}");
+    // Half as loud while this player speaks.
+    let loud = loudness(&game, FRIEND);
+    assert!((0.3..0.8).contains(&loud), "{loud}");
+
+    talk(&mut game, false);
+    assert!(!game.online().voice().is_on_air());
+    let last = game.bots[0].heard.last().unwrap();
+    assert!(last.is_last && last.count < 60, "{}", last.count);
+    // It ends with its last piece, and would do so without one after a while.
+    assert!(!game.online().voice().is_sounding(FRIEND));
+    let mut online = game.app.world_mut().resource_mut::<Online>();
+    online.voice_mut().mute(FRIEND, true);
+    talk(&mut game, true);
+    assert!(game.online().voice().is_sounding(FRIEND));
+    assert_eq!(loudness(&game, FRIEND), 0.0);
+}
+
+#[test]
+fn whoever_wants_to_hear_nobody_is_not_heard() {
+    let mut game = Game::practice(&[FRIEND]);
+    game.wait_for_everybody();
+    game.run(2.0);
+    let mut online = game.app.world_mut().resource_mut::<Online>();
+    online.voice_mut().set_deaf(true);
+    talk(&mut game, true);
+    assert!(game.bots[0].heard.is_empty());
+    assert_eq!(loudness(&game, FRIEND), 0.0);
+}
+
+#[test]
+fn a_lobby_without_voice_chat_is_silent() {
+    let settings = HostSettings {
+        proximity_chat: false,
+        ..default()
+    };
+    let mut game = Game::start(flat_map(), &[FRIEND], |link| {
+        Online::open(0.0, link, &settings, false)
+    });
+    game.wait_for_everybody();
+    game.run(2.0);
+    talk(&mut game, true);
+    assert!(game.bots[0].heard.is_empty());
+    assert!(!game.online().voice().is_sounding(FRIEND));
 }

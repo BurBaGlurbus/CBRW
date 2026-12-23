@@ -16,14 +16,13 @@ use fps_controller::{
         client::News,
         convert::vector,
         outfit::Worn,
-        round::{Effect, Remains},
+        round::{Effect, FALLEN, Remains},
     },
     online::{
         Online, OnlineNews, SceneThing,
         level::{Deadly, OfMap},
         loose,
         map::Volume,
-        view::FALLEN,
     },
 };
 use std::{array, f32::consts::PI};

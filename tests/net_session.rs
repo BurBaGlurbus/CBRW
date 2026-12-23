@@ -190,7 +190,7 @@ fn joining_follows_the_original_order() {
                 streamer_mode: false
             },
             ClientPacket::RequestAllPlayers,
-            ClientPacket::VoiceEnabled { enabled: false },
+            ClientPacket::VoiceEnabled { enabled: true },
         ]
     );
 }

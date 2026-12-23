@@ -10,6 +10,7 @@ use super::lobby::{self, Lobbies, LobbyEvent, LobbyInfo, Search, Visibility, key
 use super::outfit::Worn;
 use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId, short};
 use super::transport::{Connection, Incoming, Link};
+use crate::voice::wire as voice;
 use bevy::log::{info, warn};
 use items::Lists;
 use std::collections::{HashMap, VecDeque};
@@ -27,9 +28,13 @@ use steamworks::{
 /// `SendRateMin` and `SendRateMax` in bytes per second (`SteamManager.Start` `0x114F5F0`).
 const SEND_RATE: i32 = 250_000;
 
-/// The original's voice chat channels. This client has no voice chat, but Steam would keep
-/// every unread message, so they are emptied.
-const VOICE_CHANNELS: [u32; 2] = [144_984_105, 144_984_106];
+/// Everything that players send to each other: the game's packets and the voice chat.
+const CHANNELS: [u32; 4] = [
+    CHANNEL_FROM_HOST,
+    CHANNEL_TO_HOST,
+    voice::TO_SERVER,
+    voice::TO_CLIENTS,
+];
 
 /// Messages taken from Steam at once, as in `SteamPacketManager.CheckForPackets` `0x9B2FF0`.
 const BATCH: usize = 70;
@@ -496,7 +501,7 @@ impl Lobbies for Steam {
         }
         self.client.matchmaking().leave_lobby(left.id);
         // Late messages of the old lobby must not reach the next one.
-        for channel in [CHANNEL_FROM_HOST, CHANNEL_TO_HOST] {
+        for channel in CHANNELS {
             while !self
                 .messages
                 .receive_messages_on_channel(channel, BATCH)
@@ -612,7 +617,7 @@ impl Link for Steam {
 
     fn receive(&mut self) -> Vec<Incoming> {
         let mut received: Vec<Incoming> = self.to_self.drain(..).collect();
-        for channel in [CHANNEL_FROM_HOST, CHANNEL_TO_HOST] {
+        for channel in CHANNELS {
             let limit = received.len() + MOST_PER_POLL / 2;
             while received.len() < limit {
                 let batch = self.messages.receive_messages_on_channel(channel, BATCH);
@@ -628,9 +633,6 @@ impl Link for Steam {
                     break;
                 }
             }
-        }
-        for channel in VOICE_CHANNELS {
-            drop(self.messages.receive_messages_on_channel(channel, BATCH));
         }
         received
     }

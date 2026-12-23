@@ -8,7 +8,7 @@ use super::others::OtherPlayer;
 use crate::controller::{FpsCamera, FpsLook, FpsSettings};
 use crate::net::convert::vector;
 use crate::net::packet::PlayerId;
-use crate::net::round::{Remains, Round};
+use crate::net::round::{FALLEN, Remains, Round};
 use crate::shake::ShakePreset;
 use bevy::prelude::*;
 
@@ -17,10 +17,6 @@ const DEATH_SECONDS: f32 = 4.0;
 /// The camera flies this far up and back from where the player died.
 const DEATH_RISE: f32 = 2.0;
 const DEATH_RETREAT: f32 = 5.0;
-/// Where the figure of a body that falls over stands (the child "PlayerRagdoll" of
-/// "PlayerRagdollNew"), seen from the player who has died. The camera of the dead looks at this
-/// place, which the body leaves.
-pub const FALLEN: Vec3 = Vec3::new(0.911, 0.39, 0.0);
 /// `MoveCamera.SpectateCamera` `0x13724C0`.
 const ORBIT_DISTANCE: f32 = 10.0;
 const ORBIT_TURN_SPEED: f32 = 10.0;

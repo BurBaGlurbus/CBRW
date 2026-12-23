@@ -317,7 +317,8 @@ impl Session {
             self.send(link, &ClientPacket::GameModeLoaded);
         }
         self.request_spawn(link);
-        self.send(link, &ClientPacket::VoiceEnabled { enabled: false });
+        // Whether the own voice has any volume. Nobody reads it.
+        self.send(link, &ClientPacket::VoiceEnabled { enabled: true });
         true
     }
 

@@ -13,6 +13,10 @@ use super::tables::{ModeKind, NetMode, WAITING_ROOM, net_mode};
 use bevy::math::Vec3;
 use std::collections::{BTreeMap, HashMap};
 
+mod voices;
+
+pub use voices::{Death, FALLEN};
+
 /// `ServerConfig..cctor` `0x14152A0`: `roundStartFreeze`, `roundEndTimeout` and
 /// `gameOverTimeout`.
 pub const FREEZE_SECONDS: f32 = 11.0;
@@ -60,6 +64,8 @@ pub struct Player {
     /// The name must not be shown.
     pub streamer_mode: bool,
     pub alive: bool,
+    /// Nothing for the living.
+    pub death: Option<Death>,
     /// Pressed the ready button in the lobby.
     pub ready: bool,
     pub crouching: bool,
@@ -502,6 +508,9 @@ impl Round {
             if id != self.me {
                 player.body.turn(seconds);
             }
+            if let Some(death) = &mut player.death {
+                death.since += seconds;
+            }
         }
         // `ServerClock.Update` `0x1037CF0`.
         if self.phase != ModeState::Freeze || self.mode.kind == ModeKind::Practice {
@@ -644,8 +653,10 @@ impl Round {
                 killer,
                 direction,
             } => {
+                let remains = self.remains(killer);
                 if let Some(dead) = self.players.get_mut(&player).filter(|p| p.alive) {
                     dead.alive = false;
+                    dead.death = Some(Death::new(dead, killer, remains));
                     dead.item = None;
                     if self.phase == ModeState::Playing && killer != player {
                         *self.facts.kills.entry(killer).or_default() += 1;
@@ -875,6 +886,7 @@ impl Round {
                 number,
                 streamer_mode,
                 alive: true,
+                death: None,
                 ready: self.early_ready.remove(&id).unwrap_or(false),
                 crouching: false,
                 item: None,
@@ -895,6 +907,7 @@ impl Round {
             return;
         };
         player.alive = true;
+        player.death = None;
         player.body.place(position);
         if id == self.me {
             self.health = FULL_HEALTH;
@@ -1046,12 +1059,12 @@ mod tests {
     use super::super::wire::Blob;
     use super::*;
 
-    const ME: PlayerId = 10;
-    const ANN: PlayerId = 20;
-    const BOB: PlayerId = 30;
+    pub const ME: PlayerId = 10;
+    pub const ANN: PlayerId = 20;
+    pub const BOB: PlayerId = 30;
     const TAG: i32 = 4;
 
-    fn spawn(player: PlayerId) -> HostPacket {
+    pub fn spawn(player: PlayerId) -> HostPacket {
         HostPacket::SpawnPlayer {
             player,
             position: Vec3::new(player as f32, 2.0, 3.0),
@@ -1061,7 +1074,7 @@ mod tests {
         }
     }
 
-    fn round(mode: i32, players: &[PlayerId]) -> Round {
+    pub fn round(mode: i32, players: &[PlayerId]) -> Round {
         let mut round = Round::new(ME, mode, players.len(), LobbyRules::default());
         for &player in players {
             round.hear(spawn(player));
@@ -1069,7 +1082,7 @@ mod tests {
         round
     }
 
-    fn died(player: PlayerId) -> HostPacket {
+    pub fn died(player: PlayerId) -> HostPacket {
         HostPacket::PlayerDied {
             player,
             killer: NO_KILLER,

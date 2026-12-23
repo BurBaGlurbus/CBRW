@@ -23,6 +23,7 @@ use fps_controller::online::others::OtherPlayer;
 use fps_controller::online::own::Absent;
 use fps_controller::online::view::View;
 use fps_controller::online::{MapCue, Online, OnlineNews, OnlinePlugin};
+use fps_controller::voice::session::{Heard, Talk};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -45,18 +46,24 @@ pub struct Bot {
     pub client: Client,
     pub body: Option<OwnMovement>,
     pub news: Vec<News>,
+    pub talk: Talk,
+    /// Everything that was said to this player.
+    pub heard: Vec<Heard>,
 }
 
 impl Bot {
     pub fn new(lobby: &MemoryLobby, id: PlayerId, now: f64) -> Self {
         let link = lobby.join(id, &format!("Player {id}"));
         let client = Client::new(now, &link, false);
+        let talk = Talk::new(&link);
         Self {
             id,
             link,
             client,
             body: None,
             news: Vec::new(),
+            talk,
+            heard: Vec::new(),
         }
     }
 
@@ -70,6 +77,8 @@ impl Bot {
             movement,
             crouching: false,
         });
+        self.talk.update(now, &mut self.link, &incoming);
+        self.heard.extend_from_slice(self.talk.heard());
         let news = self.client.update(now, &mut self.link, &incoming, own);
         self.client.fixed_step(FRAME as f32);
         for item in news {

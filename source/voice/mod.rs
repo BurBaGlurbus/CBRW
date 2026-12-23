@@ -4,6 +4,7 @@
 //! Every player decides whom they speak to: whoever is near enough. A listener plays
 //! everything that arrives.
 
+pub mod babble;
 pub mod clean;
 pub mod filter;
 pub mod microphone;

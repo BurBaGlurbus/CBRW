@@ -535,7 +535,7 @@ impl Host {
                 let player = from;
                 self.tell_others(from, &HostPacket::PlayerReload { player, seconds });
             }
-            // Only read by a voice server that this client does not have.
+            // The original notes it, and never looks at it.
             ClientPacket::VoiceEnabled { .. } => {}
             ClientPacket::SerializedInventory { inventory } => {
                 if let Some(member) = self.members.get_mut(from) {

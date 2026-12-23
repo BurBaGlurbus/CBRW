@@ -211,6 +211,11 @@ impl Client {
         }
     }
 
+    /// What the host has said about the lobby.
+    pub fn rules(&self) -> LobbyRules {
+        self.rules
+    }
+
     /// Whether this player can do something in the round now.
     pub fn can_act(&self) -> bool {
         self.session.world_runs()

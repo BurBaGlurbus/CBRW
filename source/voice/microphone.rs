@@ -4,6 +4,7 @@
 //! voice chat, so that the filters know the room and the voice before the first word. What it
 //! hears stays in this module until the player is on air.
 
+use super::babble::babble;
 use super::clean::{BLOCK, Cleaner};
 use super::resample::Resampler;
 use super::speech::{FRAME, Packer, RATE};
@@ -13,6 +14,7 @@ use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// A gap in the recording that is longer than this (in seconds) is filled with silence,
@@ -25,6 +27,8 @@ const HEAD: usize = 2 * FRAME;
 const MOST_PIECES: usize = 25;
 /// How often the thread looks whether the microphone is still wanted.
 const LOOK_AROUND: Duration = Duration::from_millis(200);
+/// Seconds that a microphone that does not exist speaks, and that it is silent.
+const TURN: f64 = 3.0;
 
 /// What the player wants, and what the microphone has heard.
 #[derive(Default)]
@@ -67,9 +71,18 @@ pub struct Microphone(Arc<Desk>);
 impl Microphone {
     /// Opens it in a thread of its own, because that can take a moment.
     pub fn open() -> Self {
+        Self::start(listen)
+    }
+
+    /// One that only exists in this program and speaks by itself. No device is asked.
+    pub fn pretend() -> Self {
+        Self::start(pretend)
+    }
+
+    fn start(listen: fn(&Arc<Desk>) -> Result<(), String>) -> Self {
         let desk = Arc::new(Desk::default());
         let own = desk.clone();
-        let thread = std::thread::Builder::new().name("microphone".into());
+        let thread = thread::Builder::new().name("microphone".into());
         let result = thread.spawn(move || {
             if let Err(problem) = listen(&own) {
                 warn!("Voice chat: the microphone does not work: {problem}");
@@ -108,6 +121,17 @@ impl Microphone {
 /// What the device has recorded, and when it has said so.
 type Delivery = (Instant, Vec<f32>);
 
+/// What the system calls the microphone that this program would use. This does not open it.
+pub fn name() -> Option<String> {
+    let device = cpal::default_host().default_input_device();
+    device.as_ref().map(name_of)
+}
+
+fn name_of(device: &Device) -> String {
+    let name = device.description();
+    name.map_or_else(|_| "without a name".into(), |name| name.to_string())
+}
+
 /// Runs until nobody holds the other end of `desk`.
 fn listen(desk: &Arc<Desk>) -> Result<(), String> {
     let (sender, sounds) = channel();
@@ -135,6 +159,26 @@ fn listen(desk: &Arc<Desk>) -> Result<(), String> {
     Ok(())
 }
 
+/// Speaks and is silent in turns, for [`TURN`] seconds each.
+fn pretend(desk: &Arc<Desk>) -> Result<(), String> {
+    let speech = babble(TURN as f32, 140.0);
+    let mut recorder = Recorder::new(RATE as u32);
+    let begin = Instant::now();
+    let mut blocks = 0;
+    while Arc::strong_count(desk) > 1 {
+        let moment = (blocks * BLOCK) as f64 / RATE as f64;
+        if begin.elapsed().as_secs_f64() < moment {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let place = blocks * BLOCK % (2 * speech.len());
+        let sound = speech.get(place..place + BLOCK);
+        recorder.record(desk, moment, sound.unwrap_or(&[0.0; BLOCK]));
+        blocks += 1;
+    }
+    Ok(())
+}
+
 /// Lets the device record, and gives its samples per second.
 fn start(
     device: &Device,
@@ -143,10 +187,9 @@ fn start(
 ) -> Result<(Stream, u32), String> {
     let format = device.default_input_config();
     let format = format.map_err(|error| error.to_string())?;
-    let name = device.description();
-    let name = name.map_or_else(|_| "without a name".into(), |name| name.to_string());
     info!(
-        "Voice chat: listening to the microphone \"{name}\", {} Hz, {} channels, {}",
+        "Voice chat: listening to the microphone \"{}\", {} Hz, {} channels, {}",
+        name_of(device),
         format.sample_rate(),
         format.channels(),
         format.sample_format()
@@ -294,7 +337,6 @@ impl Recorder {
 
 #[cfg(test)]
 mod tests {
-    use super::super::clean::tests::babble;
     use super::super::speech::Unpacker;
     use super::super::wire::Packing;
     use super::*;
