@@ -304,7 +304,7 @@ fonts, and audio clips in `level0`, `sharedassets0.assets` (`sa0`), and
 
 ### Settings & map approximations
 
-- Unity's `QualitySettings.maxQueuedFrames` (`Input Delay`), `masterTextureLimit` (`Texture Resolution`), `softParticles`, and Steam Voice Chat (`Microphone usage`, `Deafen`) are stored and persisted in `target/settings.json` without an effect; Bevy/wgpu does not expose a direct runtime texture mip-bias or soft-particle toggle, and voice chat is not part of online play yet. `Chat` and `Streamer Mode` work online.
+- Unity's `QualitySettings.maxQueuedFrames` (`Input Delay`), `masterTextureLimit` (`Texture Resolution`), and `softParticles` are stored and persisted in `target/settings.json` without an effect; Bevy/wgpu does not expose a direct runtime texture mip-bias or soft-particle toggle. `Chat`, `Streamer Mode`, and the voice chat (`Microphone usage`, `Microphone button`, `Deafen Voice Chat`) work online.
 - MSAA is left off so `DepthOfField` and `ScreenSpaceAmbientOcclusion` stay compatible; the `Anti Aliasing` option maps `Off / x2 / x4 / x8` to disabling `Fxaa` or raising `Fxaa` sensitivity (`Medium / High / Ultra`).
 - `Max FPS` uses a lightweight end-of-frame sleeper when VSync is off and `fps_limit < 500`.
 - In the Map Explorer the moving parts, jump pads and bouncing things of a map work as in Practice. Stones and tiles that break, the rising lava, timers, signs and the sounds of the map need a lobby, for which Practice in the hosting window is enough.
@@ -364,6 +364,9 @@ The code is in `source/net` (the protocol, without Bevy's schedules), `source/on
 | `DetectItems` (be4710, outline bddf00), `PlayerInventory` (1019530, 101a4c0, 101aee0) | What can be used, four slots, 0.5 s until an item is ready | `online::things`, `net::hands` |
 | `MoveCamera` (136c720, 13724c0, 136fa40), `MapCamera` (124f3f0) | 4 s with the own body, then orbit or free flight; the flight over the map before a round | `online::view` |
 | `GameLoop` (e15aa0, e15680, e16180), `GameMode` (105cb90, 105c450, 105d330), `ServerHandle`, `GameServer` | The host: rounds, spawns, items, all modes | `net::host` |
+| `SteamworksP2PCommsNetwork` (114a7c0, 120fd60, 1359f30) with the library Dissonance 8.0.2 | The voice chat has messages of its own: big endian, on Steam's channels 144984105 (to the voice server, which is the host) and 144984106 (to everybody else) | `voice::wire`, `voice::session` |
+| `VoiceBroadcastTrigger` (f30490, f30920), `DissonancePlayer` (17f6040), `VoiceChatTransform` (151e230), `PlayerManager` (ee25c0) | To whom this player speaks, and where voices come from | `net::round::voices`, `online::voice` |
+| `PlayerVoice` (1529240, 1529070), `MicIcon` (1711da0) | Mouths that move, and the microphone beside the health | `figures::jaw`, `hud::status` |
 
 `source/net/packet.rs` lists all packets (0–36 from clients, 1–78 from the host) with their fields and says who sends them.
 
@@ -404,6 +407,19 @@ One person hosts a private lobby in the original (a host with mods, or one who k
 | `Movement comes straight from player … to …` | with the first packet 13 or 14 of each connection | whoever stands still while others see them walk has no connection to this player |
 
 Players appear only with the last four digits of their number. A host's own console says `Ignored … of player …: it …` once for each kind of packet that breaks a rule.
+
+The voice chat has lines of its own. The first two come in every lobby, also in one without voice chat, because the original does the same:
+
+| Line | It comes | If nothing follows |
+|---|---|---|
+| `Voice chat: the host has given this player the number …` | within 2 s after the way to the host is open | the host's game answers nobody on channel 144984105 |
+| `Voice chat: player … takes part` | once for everybody whom the host names | whoever is missing has a client without voice chat |
+| `Voice chat: listening to the microphone "…", …` | with the first other player who takes part | the lobby has no voice chat, `Microphone usage` is "Off", or this player is deaf |
+| `Voice chat: the microphone does not work: …` | instead, with the system's own words | the others are heard all the same |
+| `Voice chat: the host has begun a new session` | when the host's game has started its voice chat anew | the number comes again within 2 s |
+| `Ignored a voice message of player …: …` | once for each kind of message that cannot be read | |
+
+What to look at with the voice chat: whether the original hears this player at 5, 20 and 40 m as loudly as it hears the others; whether its own voice arrives, first through the host and, once it has greeted this player (every 23 s), straight from it; and whether both see each other's mouths move and stop.
 
 ### Physics
 
@@ -497,6 +513,19 @@ Players appear only with the last four digits of their number. A host's own cons
 - **Shaking** (`CameraShaker`): hits, pushes and shots ask for the setting "Camera Shake". Shaking ground (`ShakeWithPresetAndRatio` 11eb390: landing blocks, the crab) does not, and reaches every camera by its own distance, also that of somebody who watches.
 - Steps of others (`FootstepOnTouch` 1703c70): a ball of 0.166 m on each toe; every collider that it newly touches is one step, with smoke, and heard up to 20 m (10 m from 20 living players on). No map has an object with the tag "Grass", so the grass steps are never heard.
 
+### Voice chat
+
+- **The speaker decides who hears them.** Two players have a sphere around them, and while the spheres touch, the speaker keeps a channel to the other one. The radius is 40 m with up to five living players and shrinks with every further one: in a round to 10 m (35 players), in the waiting room to 5 m (27). The listener plays whatever arrives, from the body of the speaker: in full up to 9.2 m, with 0.82 at 20 m, and with 0.2 from 42 m on. The own voice makes the others half as loud.
+- The dead are heard for 3 s more and then not until the next map. They hear what is said near the player whom they watch, because their client tells the others who that is (packet 30). Lobbies without voice chat do not send it.
+- Everybody asks the host for a number (`0xAB52F0`), and the host names them to all (`0xFA5940`). Speech goes straight to each listener who can be reached, and through the host to the rest. **A message that ends too early ends the voice chat of an original** (`0xAA6D10`, `0xC06250`): it begins anew, and if that happens to a host, everybody else stays behind in the old one. This program sends nothing incomplete, and as a host it looks into everything before it passes it on.
+- Speech is Opus in pieces of 40 ms, and the number of a piece is its time. Nobody hears a speech whose first piece says that it is the last one, and a speech without a last piece blocks its line for a while.
+- **Mouths**: the jaw goes up and down between 87 and 125 degrees with 230 degrees per second as long as a voice sounds, however loud it is. Whoever is silent has it at 87 degrees. In lobbies without voice chat it hangs open at 100 degrees: no motion says anything about the jaw, and Unity puts the jaw of a human skeleton to the middle of its muscle then (worked out from the avatar, SA0 #603).
+- The original cleans the own voice with WebRTC. Its library was fed with noise, hum and speech of different loudness, and `voice::clean` comes close to what came out: the filter against rumble follows within 0.3 dB, noise gets 12 dB quieter, and speech leaves with -17 dB whatever the microphone gives. Noise and voices are told apart by RNNoise.
+- Of five versions of Opus for Rust, `opus1` behaved like the original's `opus.dll` in all measurements, also with lost and damaged pieces.
+- **Better than the original on purpose:** speech has 24 000 bits per second instead of 2400 (the library's quality "Toaster"), which every original can unpack; everything except speech is sent reliably, and whoever's introduction got lost is known from their own messages; a speech that is held up pauses and goes on instead of losing its rest; the reach follows the number of living players at once instead of every 15 s; whoever comes back to life in Dodgeball can speak again; the key does nothing while one writes a message; the settings name the microphone that is really used and not the first one of the list (`DisplayMic` `0x11BE0A0`); and the microphone is only open while somebody else takes part, the setting is not "Off" and the player is not deaf. The original opens it in every lobby.
+- The strength of the low pass behind every voice (6493 Hz, Q 2.0) is taken as the gain at its edge, as Unity's documentation has it; that was not measured.
+- The tests never open a microphone. `--demo-voices` lets the made-up guests babble and gives this player a made-up microphone, and the tour takes pictures of the icon, of a mouth in four phases, and of the button to mute somebody.
+
 ### Damage and deaths
 
 - Numbers (`CombatUtility.DamageNumbers` 11be1f0, prefab go237) rise 1.5 m, 0.4 m towards the shooter and up to 0.5 m aside, following with 12/s, and fade from 0.5 s to 1.25 s. A snowball's number goes straight up.
@@ -530,7 +559,7 @@ Players appear only with the last four digits of their number. A host's own cons
 
 ### Known differences
 
-- **Not there:** voice chat (and so the button to mute somebody), the mode Standoff, which no lobby can choose, a page to choose what to wear, the news about unboxed and dropped items (packets 14 and 73), the players' Steam pictures, "Inventory" in the pause menu, Steam's overlay window for invitations (friends are invited from a list instead), sounds that belong to maps (wind, sea, radios, the hum of walls of light), distance fog (34 of the 67 maps have it), reflections of the surroundings, the reverberation of the win screen's lamps.
+- **Not there:** the window that asks for a microphone at the first start (`MicPrompt`), the mode Standoff, which no lobby can choose, a page to choose what to wear, the news about unboxed and dropped items (packets 14 and 73), the players' Steam pictures, "Inventory" in the pause menu, Steam's overlay window for invitations (friends are invited from a list instead), sounds that belong to maps (wind, sea, radios, the hum of walls of light), distance fog (34 of the 67 maps have it), reflections of the surroundings, the reverberation of the win screen's lamps.
 - **Rolls differently everywhere, as in the original:** dropped items, bodies, boulders between two packets.
 - **Decided by geometry instead of by the solver:** being caught by the slab (more than 0.05 m inside a solid cell), the ring of the crab (a solid ring against a cylinder), what the eyes point at (ready button and snow piles are balls for the search).
 - **Left out:** seven of the eight tracers of a Double Barrel, which unmodified hosts punish anyway, the sounds of pushes and splashes in the Map Explorer, the push of the 90 m/s ball itself, the start turn of a dropped Double Barrel, shadows of the muzzle's light, rounded corners of trails, collisions of particles with anything but the map.
@@ -543,7 +572,7 @@ Players appear only with the last four digits of their number. A host's own cons
 
 ### Suggested next steps
 
-1. A private lobby with an original client: movement seen from both sides, one full round, then a capture as reference for the modes.
+1. A private lobby with an original client: movement seen and voices heard from both sides, one full round, then a capture as reference for the modes.
 2. Distance fog of the 34 maps: the values are in `scene.json` already.
 3. The setting "Texture Resolution": the original drops the largest `3 - setting` copies of every texture (`UpdateTextureQuality` 1053630), which `lod_min_clamp` can do now that the maps have smaller copies.
 4. The cylinder of the player's body, measured with `tests/sim.rs`.

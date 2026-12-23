@@ -66,7 +66,12 @@ CBRW/
     │   ├── client.rs, round.rs  # One player: what they may do, and what they know of the round
     │   ├── movement.rs          # When movement is sent, and how that of others is smoothed
     │   └── host/                # The lobby owner: rounds, spawns, items, rules of all modes
-    ├── online/                  # Connects net/ to the running game, headless (library)
+    ├── voice/                   # Voice chat, without Bevy (library)
+    │   ├── wire.rs, session.rs  # Its messages, and who takes part
+    │   ├── speech.rs            # Packing and unpacking of speech (Opus)
+    │   ├── microphone.rs, ...   # Listens to the own voice and cleans it
+    │   └── playback.rs          # Puts the voices of others back in order
+    ├── online/                  # Connects net/ and voice/ to the running game, headless (library)
     │   ├── own.rs, others.rs    # The bodies of this player and of the others
     │   ├── view.rs, controls.rs # The camera in life and death, and the keys
     │   ├── combat.rs, things.rs # Punches, weapons, snowballs, and what can be picked up
@@ -109,7 +114,7 @@ CBRW/
   - **Controls**: Click-to-rebind keyboard and mouse inputs for all 13 bindings plus Hold to crouch.
   - **Graphics**: Live Shadow Quality, Shadow Resolution, Shadow Distance, Shadow Cascades, Texture Resolution, Anti Aliasing (FXAA), Soft Particles, Bloom, Motion Blur, and Ambient Occlusion.
   - **Video**: Resolution + Apply, Fullscreen, Fullscreen Mode, VSync, and Max FPS (`30..500`).
-  - **Audio**: Master volume, Music volume, Microphone usage/key, and Deafen Voice Chat.
+  - **Audio**: Master volume, Music volume, Microphone usage and key, the microphone in use, and Deafen Voice Chat.
 - **Inventory**: smooth transition to the cosmetics camera; drag the character to spin it.
 
 ### Playing with others
@@ -120,7 +125,8 @@ The first time you open one of these windows, the program reads the pictures, so
 - **Join**: choose a lobby in the list, or enter its number. **Host**: choose a name, the number of players, who can see the lobby, and the maps and modes to draw from. The pause menu copies the lobby's number and invites friends.
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
 - **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone.
-- All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Voice chat and money do not exist here.
+- All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Money does not exist here.
+- **Voice chat**: hold `V` to speak, and those near you hear you, as you hear them. The microphone is only open in a lobby with voice chat while somebody else takes part, and nothing leaves this computer before you press the key. **Settings > Audio** changes the key, opens the line by voice instead, switches the microphone off, or makes you deaf to everybody (then you do not speak either). To mute one player, open the player list with `Tab` and click the three dots in their row.
 - Everybody wears their Steam items. You wear what you have put on in the original; this program has no page to change it.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
 - The console says what happens on the way into a lobby: which map the host names, who is connected, and why a connection fails. `NOTES.md` ("The first test with the original") explains the lines.
@@ -134,6 +140,7 @@ Without Steam or other people, `--demo-lobby` shows the same windows and rounds 
 | Left click | Punch, strike, shoot, or throw what you hold |
 | `1` `2` `3` `4` / `Q` | Choose an item / drop it |
 | `Enter` | Write into the chat (`Enter` sends, `Esc` closes) |
+| `V` (hold) | Speak (needs a lobby with voice chat) |
 | `Tab` (hold) | List of players |
 | `Esc` | Pause menu: number of the lobby, friends, settings, leave |
 | Left / right click, movement keys | While watching: the last / next player, or fly freely |
@@ -179,6 +186,7 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--demo-ping <ms>` | Messages in the made-up lobby need so long there and back, and one of twenty unreliable ones gets lost |
 | `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, `--demo-winner`, or `--demo-wardrobe` (everything that can be worn) |
 | `--demo-outfits` | Everybody in the made-up lobby has clothes of their own |
+| `--demo-voices` | The guests of the made-up lobby babble, and so does your own made-up microphone. The real one stays closed |
 | `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4), and the frame limit is lifted. Automatic runs log how many frames per second each screen had, and what the game, the drawing and the graphics card spent their time on |
 | `--hidden` | The window stays invisible, for the previews and tours that write pictures |
 | `--demo-monkey <minutes>` | An automatic player who presses random keys and buttons in made-up lobbies, while guests come and go, lines break and hosts vanish. Its window is invisible, and it changes no settings. The exit code is 0 if nothing went wrong |
