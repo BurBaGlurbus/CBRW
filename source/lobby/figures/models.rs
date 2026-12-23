@@ -1244,8 +1244,7 @@ mod tests {
         }
     }
 
-    /// Where weapons hit a body without a figure was read from the original's figure while it
-    /// stands. The boxes on the bones of this one have to be there, too.
+    /// Weapons hit a body that nobody draws where its figure would be if it stood still.
     #[test]
     #[ignore = "reads the original's files"]
     fn a_figure_is_hit_where_it_stands() {
@@ -1253,12 +1252,13 @@ mod tests {
         let mut skeleton = Skeleton::new(&player);
         let idle = player.motions[Clip::Idle as usize].at(0.0);
         skeleton.stand(player.avatar.as_ref().unwrap(), &idle);
-        for hurt_box in &HURT_BOXES {
+        let places = HURT_BOXES.iter().map(|hurt_box| {
             let bone = player.node(hurt_box.bone).unwrap();
             let center = skeleton.whole(bone) * hurt_box.center;
-            let away = center.distance(hurt_box.standing);
-            assert!(away < 0.05, "{}: {center}, {away} m", hurt_box.bone);
-        }
+            (hurt_box.bone, center, center.distance(hurt_box.standing))
+        });
+        let wrong: Vec<_> = places.filter(|(.., away)| *away > 0.01).collect();
+        assert!(wrong.is_empty(), "{wrong:.3?}");
     }
 
     #[test]

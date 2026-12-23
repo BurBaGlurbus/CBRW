@@ -113,8 +113,10 @@ mod tests {
     #[test]
     fn the_song_waits_rises_and_outlives_the_menu() {
         let clip = SamplesBuffer::new(2.try_into().unwrap(), 48_000.try_into().unwrap(), [0.5; 96]);
-        let mut settings = GameSettings::default();
-        settings.music = 5;
+        let settings = GameSettings {
+            music: 5,
+            ..default()
+        };
         let quarter = TimeUpdateStrategy::ManualDuration(Duration::from_millis(250));
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)

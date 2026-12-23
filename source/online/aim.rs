@@ -21,8 +21,8 @@ pub struct HurtBox {
     pub size: Vec3,
     /// `CombatUtility.HurtboxTagToDamageMultiplier` `0x11BE310`.
     factor: f32,
-    /// Its middle in a body that stands, from the position that is sent and in the axes of a
-    /// model that looks along -z. It counts as long as nobody draws a figure.
+    /// Its middle at the beginning of the motion "Idle", from the position that is sent and in
+    /// the axes of a model that looks along -z. It counts as long as nobody draws a figure.
     pub standing: Vec3,
 }
 
@@ -58,20 +58,20 @@ const SHIN: [[f32; 3]; 2] = [[0.0, 1.5048, -0.0179], [0.9641, 2.9646, 0.753]];
 #[rustfmt::skip]
 pub const HURT_BOXES: [HurtBox; 12] = [
     // Hips, upper chest, neck and head stand on each other.
-    hurt_box("Hips", [0.0, 0.3865, -0.0526], [2.6705, 2.4549, 1.7851], 1.0, [0.0, 0.229, 0.025]),
-    hurt_box("Upper Chest", [0.0, -0.1998, 0.0267], [2.8142, 2.1904, 1.7739], 1.0, [0.0, 0.989, -0.007]),
-    hurt_box("Neck", [0.0, 0.173, 0.0], [1.0348, 0.3527, 1.0], 2.0, [0.0, 1.359, 0.006]),
-    hurt_box("Head", [0.0, 1.0157, 0.0629], [1.6301, 2.4206, 1.9207], 2.0, [0.0, 1.775, -0.006]),
+    hurt_box("Hips", [0.0, 0.3865, -0.0526], [2.6705, 2.4549, 1.7851], 1.0, [0.001, 0.274, 0.053]),
+    hurt_box("Upper Chest", [0.0, -0.1998, 0.0267], [2.8142, 2.1904, 1.7739], 1.0, [-0.013, 1.034, 0.048]),
+    hurt_box("Neck", [0.0, 0.173, 0.0], [1.0348, 0.3527, 1.0], 2.0, [-0.021, 1.404, 0.052]),
+    hurt_box("Head", [0.0, 1.0157, 0.0629], [1.6301, 2.4206, 1.9207], 2.0, [-0.014, 1.815, -0.010]),
     // The arms hang down.
-    hurt_box("Upper Arm.L", UPPER_ARM[0], UPPER_ARM[1], 1.0, [-0.5, 1.02, 0.05]),
-    hurt_box("Upper Arm.R", UPPER_ARM[0], UPPER_ARM[1], 1.0, [0.5, 1.02, 0.05]),
-    hurt_box("Lower Arm.L", LOWER_ARM[0], LOWER_ARM[1], 1.0, [-0.56, 0.36, 0.0]),
-    hurt_box("Lower Arm.R", LOWER_ARM[0], LOWER_ARM[1], 1.0, [0.56, 0.36, 0.0]),
-    hurt_box("Leg.L", THIGH[0], THIGH[1], 0.75, [-0.25, -0.479, -0.01]),
-    hurt_box("Leg.R", THIGH[0], THIGH[1], 0.75, [0.25, -0.479, -0.01]),
+    hurt_box("Upper Arm.L", UPPER_ARM[0], UPPER_ARM[1], 1.0, [-0.513, 1.056, 0.090]),
+    hurt_box("Upper Arm.R", UPPER_ARM[0], UPPER_ARM[1], 1.0, [0.475, 1.070, 0.121]),
+    hurt_box("Lower Arm.L", LOWER_ARM[0], LOWER_ARM[1], 1.0, [-0.575, 0.379, -0.094]),
+    hurt_box("Lower Arm.R", LOWER_ARM[0], LOWER_ARM[1], 1.0, [0.577, 0.411, -0.098]),
+    hurt_box("Leg.L", THIGH[0], THIGH[1], 0.75, [-0.282, -0.424, -0.078]),
+    hurt_box("Leg.R", THIGH[0], THIGH[1], 0.75, [0.305, -0.412, -0.092]),
     // The left shin has the wrong tag in the original.
-    hurt_box("Foot.L", SHIN[0], SHIN[1], 1.0, [-0.306, -1.408, -0.034]),
-    hurt_box("Foot.R", SHIN[0], SHIN[1], 0.75, [0.306, -1.408, -0.034]),
+    hurt_box("Foot.L", SHIN[0], SHIN[1], 1.0, [-0.348, -1.333, -0.062]),
+    hurt_box("Foot.R", SHIN[0], SHIN[1], 0.75, [0.404, -1.323, -0.101]),
 ];
 
 /// The legs come last. Those of a crouching body without a figure: the knees are in front of
