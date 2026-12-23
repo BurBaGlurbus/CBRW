@@ -1,0 +1,72 @@
+//! `--from x,y,z,yaw,pitch,fov` lets `--map-preview` take its picture from another place than the
+//! start, to compare it with a picture of the original. The angles are in degrees. Yaw turns to the
+//! left and starts at -z, a positive pitch looks up, and the field of view is from top to bottom.
+
+use bevy::prelude::*;
+use fps_controller::controller::{FpsCamera, MovementEvents};
+
+const OPTION: &str = "--from";
+
+#[derive(Resource, Debug, PartialEq)]
+struct Viewpoint {
+    place: Transform,
+    fov: f32,
+}
+
+impl Viewpoint {
+    fn read(text: &str) -> Option<Self> {
+        let numbers: Option<Vec<f32>> = text.split(',').map(|part| part.parse().ok()).collect();
+        let [x, y, z, yaw, pitch, fov] = numbers?.try_into().ok()?;
+        let turn = Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0);
+        Some(Self {
+            place: Transform::from_xyz(x, y, z).with_rotation(turn),
+            fov: fov.to_radians(),
+        })
+    }
+}
+
+fn stand_there(
+    viewpoint: Res<Viewpoint>,
+    mut cameras: Query<(&mut Transform, &mut Projection), With<FpsCamera>>,
+) {
+    for (mut place, mut projection) in &mut cameras {
+        *place = viewpoint.place;
+        if let Projection::Perspective(lens) = &mut *projection {
+            lens.fov = viewpoint.fov;
+        }
+    }
+}
+
+pub fn install(app: &mut App) {
+    let mut options = std::env::args().skip_while(|option| option != OPTION);
+    let Some(text) = options.nth(1) else {
+        return;
+    };
+    let Some(viewpoint) = Viewpoint::read(&text) else {
+        warn!("{OPTION} needs x,y,z,yaw,pitch,fov");
+        return;
+    };
+    app.insert_resource(viewpoint).add_systems(
+        PostUpdate,
+        stand_there
+            .after(MovementEvents)
+            .before(TransformSystems::Propagate),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_viewpoint_is_six_numbers() {
+        let viewpoint = Viewpoint::read("1,2.5,-3,90,-30,60").unwrap();
+        assert_eq!(viewpoint.place.translation, Vec3::new(1.0, 2.5, -3.0));
+        // To the left and down.
+        let ahead = Vec3::new(-0.75_f32.sqrt(), -0.5, 0.0);
+        assert!(viewpoint.place.forward().abs_diff_eq(ahead, 1e-6));
+        assert_eq!(viewpoint.fov, 60.0_f32.to_radians());
+        assert_eq!(Viewpoint::read("1,2,3"), None);
+        assert_eq!(Viewpoint::read("a,2,3,4,5,6"), None);
+    }
+}

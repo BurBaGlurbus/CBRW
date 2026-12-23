@@ -4,6 +4,7 @@
 use super::{
     import::{MapEntry, ensure_catalog},
     scene::{self, LoadedMap, MapAssets},
+    viewpoint,
 };
 use crate::{
     AppMode,
@@ -162,6 +163,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
 
     if std::env::args_os().any(|s| s == "--map-preview") {
         app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
+        viewpoint::install(app);
     }
     Ok(())
 }
