@@ -5,4 +5,5 @@ pub mod copies;
 pub mod fade;
 pub mod hover;
 pub mod menu;
+pub mod shaders;
 pub mod writing;

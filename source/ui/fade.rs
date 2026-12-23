@@ -8,7 +8,11 @@
 //!   fades alpha `0 -> 1` over `0.5 s`, invokes the scene/mode switch at full black, waits one
 //!   rendered settle frame so synchronous map loading never skips the fade-in, then fades `1 -> 0`
 //!   over `0.5 s`.
+//!
+//! Before a new scene appears, the curtain waits for its shaders (see [`super::shaders`]). The
+//! original has them ready with the first frame.
 
+use super::shaders::{self, Missing};
 use crate::{AppMode, map::explorer::ActiveMap};
 use bevy::{picking::Pickable, prelude::*};
 
@@ -17,6 +21,13 @@ pub const STARTUP_FADE_IN_SECS: f32 = 2.0;
 
 /// `LoadMap` (`0xD3EC64`) / `ShowWinner` (`0xD40F16`) / lobby transition (`0xF793EE`): `0.5 s` each way.
 pub const SCENE_FADE_SECS: f32 = 0.5;
+
+/// The curtain opens after so many seconds even if the scene still lacks something.
+const LONGEST_WAIT_SECS: f32 = 4.0;
+
+/// A scene is complete when nothing has been missing for so many frames. What it needs is only
+/// known once it has been drawn, one frame after it has been built.
+const COMPLETE_FRAMES: u32 = 3;
 
 /// Smooth UI overlay / panel fade-in duration (`BgFade` / `CrossFadeAlpha`).
 pub const UI_OVERLAY_FADE_SECS: f32 = 0.15;
@@ -42,6 +53,26 @@ enum FadePhase {
     FadeIn,
 }
 
+/// The wait for a new scene behind the closed curtain.
+#[derive(Debug, Default)]
+struct Wait {
+    complete_frames: u32,
+    seconds: f32,
+}
+
+impl Wait {
+    /// One more frame has passed, in which so many shaders were missing. Returns whether the
+    /// curtain may open.
+    fn ends(&mut self, seconds: f32, missing: usize) -> bool {
+        self.seconds += seconds;
+        self.complete_frames = match missing {
+            0 => self.complete_frames + 1,
+            _ => 0,
+        };
+        self.complete_frames >= COMPLETE_FRAMES || self.seconds >= LONGEST_WAIT_SECS
+    }
+}
+
 /// Global Crab Game screen-fade controller (`FadeTransition.Instance`).
 #[derive(Resource, Debug)]
 pub struct FadeState {
@@ -50,6 +81,8 @@ pub struct FadeState {
     duration: f32,
     elapsed: f32,
     pending: Option<TransitionTarget>,
+    /// The new scene is not shown yet.
+    wait: Option<Wait>,
 }
 
 impl FadeState {
@@ -61,6 +94,7 @@ impl FadeState {
                 duration: STARTUP_FADE_IN_SECS,
                 elapsed: STARTUP_FADE_IN_SECS,
                 pending: None,
+                wait: None,
             }
         } else {
             Self {
@@ -69,6 +103,7 @@ impl FadeState {
                 duration: STARTUP_FADE_IN_SECS,
                 elapsed: 0.0,
                 pending: None,
+                wait: Some(Wait::default()),
             }
         }
     }
@@ -148,6 +183,7 @@ pub fn is_preview_run() -> bool {
 }
 
 pub fn install(app: &mut App) {
+    shaders::install(app);
     app.insert_resource(FadeState::new(is_preview_run()))
         .add_systems(Startup, spawn_fade_curtain)
         .add_systems(Update, (step_fade_transition, step_ui_fade_ins));
@@ -177,6 +213,7 @@ fn spawn_fade_curtain(mut commands: Commands, state: Res<FadeState>) {
 
 fn step_fade_transition(
     time: Res<Time>,
+    missing: Res<Missing>,
     mode: Res<State<AppMode>>,
     mut next_mode: ResMut<NextState<AppMode>>,
     mut active_map: Option<ResMut<ActiveMap>>,
@@ -229,12 +266,19 @@ fn step_fade_transition(
             if frames_left <= 1 {
                 state.phase = FadePhase::FadeIn;
                 state.elapsed = 0.0;
+                state.wait = Some(Wait::default());
             } else {
                 state.phase = FadePhase::HoldBlack(frames_left - 1);
             }
         }
         FadePhase::FadeIn => {
-            state.elapsed += dt;
+            let missing = missing.count();
+            state
+                .wait
+                .take_if(|wait| wait.ends(time.delta_secs(), missing));
+            if state.wait.is_none() {
+                state.elapsed += dt;
+            }
             let t = (state.elapsed / state.duration.max(0.001)).clamp(0.0, 1.0);
             state.alpha = 1.0 - smoothstep(t);
             if t >= 1.0 {
@@ -294,6 +338,8 @@ fn smoothstep(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::{state::app::StatesPlugin, time::TimeUpdateStrategy};
+    use std::time::Duration;
 
     #[test]
     fn fade_startup_and_scene_transition_timings() {
@@ -305,5 +351,58 @@ mod tests {
         s.start_transition(TransitionTarget::Mode(AppMode::Dorm));
         assert!(s.is_fading_out());
         assert!((s.duration - SCENE_FADE_SECS).abs() < 1e-5);
+    }
+
+    const FRAME: f32 = 1.0 / 60.0;
+
+    /// Goes to the dorm, which lacks shaders for so many seconds. Returns how many seconds
+    /// after the change of the scene the curtain begins to open, and when it is gone.
+    fn time_the_curtain(slow: f32) -> [f32; 2] {
+        let step = TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(FRAME));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<AppMode>()
+            .insert_resource(step);
+        install(&mut app);
+        let mut state = FadeState::new(true);
+        state.start_transition(TransitionTarget::Mode(AppMode::Dorm));
+        app.insert_resource(state);
+
+        let (mut seconds, mut opens) = (0.0, None);
+        loop {
+            app.update();
+            let world = app.world();
+            if *world.resource::<State<AppMode>>().get() != AppMode::Dorm {
+                continue;
+            }
+            let alpha = world.resource::<FadeState>().alpha();
+            if alpha < 1.0 {
+                opens.get_or_insert(seconds);
+            }
+            if alpha == 0.0 {
+                return [opens.unwrap(), seconds];
+            }
+            // What the scene lacks is known one frame after it has been built.
+            let is_missing = seconds > 0.0 && seconds < slow;
+            world.resource::<Missing>().set(3 * usize::from(is_missing));
+            seconds += FRAME;
+        }
+    }
+
+    #[test]
+    fn a_new_scene_appears_when_nothing_is_missing() {
+        let wait = COMPLETE_FRAMES as f32 * FRAME;
+        for (slow, expected) in [
+            (0.0, wait),
+            (1.5, 1.5 + wait),
+            // Something may never come.
+            (f32::MAX, LONGEST_WAIT_SECS),
+        ] {
+            let [opens, gone] = time_the_curtain(slow);
+            let late = opens - expected;
+            assert!((-FRAME..3.0 * FRAME).contains(&late), "{slow}: {opens}");
+            let fade = gone - opens;
+            assert!((fade - SCENE_FADE_SECS).abs() < 2.0 * FRAME, "{fade}");
+        }
     }
 }

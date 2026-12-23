@@ -28,6 +28,7 @@ pub use winner::Dancer;
 
 use super::{Panel, is_online};
 use crate::{
+    AppMode,
     effect::particles::{Rehearsal, rehearse},
     map::scene::Walls,
 };
@@ -55,7 +56,8 @@ fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Optio
 }
 
 /// A scene begins with a new camera, for which all materials get ready: those of the figures
-/// and effects, and those of the walls for what weapons break out of them.
+/// and effects, and those of the walls for what weapons break out of them. The main menu shows
+/// none of them.
 fn prepare(
     mut commands: Commands,
     workshop: Res<Workshop>,
@@ -91,5 +93,7 @@ pub fn install(app: &mut App) {
     crab::install(app);
     deaths::install(app);
     winner::install(app);
-    app.add_systems(Update, (order, prepare.run_if(is_online)));
+    let is_in_menu = in_state(AppMode::Menu);
+    let prepare = prepare.run_if(is_online).run_if(not(is_in_menu));
+    app.add_systems(Update, (order, prepare));
 }

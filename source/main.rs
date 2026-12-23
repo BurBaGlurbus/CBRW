@@ -86,6 +86,7 @@ fn main() -> std::io::Result<()> {
             add_default_deferred_lighting_plugin: false,
             ..default()
         })
+        .set(threads())
         .disable::<bevy::audio::AudioPlugin>();
     #[cfg(not(debug_assertions))]
     app.set_error_handler(outlive_failed_commands);
@@ -130,6 +131,19 @@ fn main() -> std::io::Result<()> {
     match app.run() {
         AppExit::Success => Ok(()),
         AppExit::Error(code) => std::process::exit(code.get().into()),
+    }
+}
+
+/// A new scene waits behind the black curtain for its shaders. Bevy prepares them on a quarter
+/// of the cores. On three quarters the first dorm is there about a quarter sooner, and the main
+/// menu in half the time. Nothing else has fewer threads for that.
+fn threads() -> TaskPoolPlugin {
+    let mut options = TaskPoolOptions::default();
+    options.async_compute.percent = 0.75;
+    options.async_compute.max_threads = 6;
+    options.compute.min_threads = bevy::tasks::available_parallelism().div_ceil(2);
+    TaskPoolPlugin {
+        task_pool_options: options,
     }
 }
 
