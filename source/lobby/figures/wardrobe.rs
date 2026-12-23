@@ -191,17 +191,10 @@ pub fn show_all(models: &Models, puppet: &Puppet, commands: &mut Commands) {
     }
 }
 
-/// Puts one thing on a skeleton. The result are its meshes.
-fn put_on(
-    garment: &Garment,
-    look: Look,
-    models: &Models,
-    puppet: &Puppet,
-    commands: &mut Commands,
-    dyes: &mut Dyes,
-) -> Vec<Entity> {
+/// Gives all parts of a thing their materials, one of them in the colours of this copy.
+fn painter(look: Look, dyes: &mut Dyes) -> impl FnMut(&Part, &mut EntityCommands) {
     let has_dye = look.color.is_some() || look.glow.is_some();
-    let paint = |part: &Part, mesh: &mut EntityCommands| {
+    move |part, mesh| {
         if has_dye
             && part.is_tinted
             && let Coat::Plain(usual) = &part.coat
@@ -211,7 +204,31 @@ fn put_on(
         } else {
             part.put_on(mesh);
         }
-    };
+    }
+}
+
+/// Shows a copy of a thing of its own (`MenuUiRecycleItemDisplay.SetMesh` `0xEB1A10`). There,
+/// tops have the colours of a copy, too. The result are its meshes.
+pub fn exhibit(
+    Worn { item, look }: Worn,
+    models: &Models,
+    commands: &mut Commands,
+    parent: Entity,
+    dyes: &mut Dyes,
+) -> Vec<Entity> {
+    models.exhibit(item, look.has_brand, commands, parent, painter(look, dyes))
+}
+
+/// Puts one thing on a skeleton. The result are its meshes.
+fn put_on(
+    garment: &Garment,
+    look: Look,
+    models: &Models,
+    puppet: &Puppet,
+    commands: &mut Commands,
+    dyes: &mut Dyes,
+) -> Vec<Entity> {
+    let paint = painter(look, dyes);
     match &garment.shapes[usize::from(look.has_brand)] {
         Shape::Soft(skin) => models.dress(skin, puppet, commands, paint),
         Shape::Stiff(parts) => models.player.node(HAT).map_or(Vec::new(), |node| {
@@ -228,6 +245,7 @@ mod tests {
     fn garment(place: Place, hat_place: Vec3, sinks: f32, stays: bool, height: f32) -> Garment {
         Garment {
             place,
+            middle: Vec3::ZERO,
             shapes: [Shape::Stiff(0..0), Shape::Stiff(0..0)],
             hat_place,
             sinks,

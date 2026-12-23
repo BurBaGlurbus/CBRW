@@ -14,12 +14,13 @@ from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, rea
 from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, tiled, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 10
+FORMAT = 11
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
 CRAB_LEVEL, CRAB_ASSETS = "level64", "sharedassets64.assets"
 WIN_SCREEN = "level55"
+MENU = "level0"
 
 # The prefab "OnlinePlayer": the object with the animator, and what the players wear.
 PLAYER_MODEL = 177
@@ -33,11 +34,13 @@ PLAYER_NODES = [
     "NamePosition", "Crown2", "PoleLeft", "PoleRight", "Fingers.L_end", "Fingers.R_end", HAT,
 ]
 # What players can own and wear (`CosmeticItem`): the numbers of the kinds that bend with the
-# body, and the renderer that shows each. The other kinds are the hat and boxes.
+# body, and the renderer that shows each. The other kinds are the hat, crates and rags.
 GARMENTS = {1: ("hair", 723), 3: ("face", 716), 4: ("shoes", 725), 7: ("top", 722), 8: ("backpack", 705)}
 HAT_KIND = 2
 # "White" and "BlackBrighter", which a brand adds to the materials of an item.
 BRAND = [(0, 81), (0, 67)]
+# "RoomModel" of the menu, in which one thing is looked at.
+SHOWROOM = 46
 AVATAR = 603
 
 # Bank, path id and name of every motion of the players that the game uses.
@@ -314,42 +317,52 @@ def garment_parts(store, scene, materials, tinted, geometry, binding):
     return parts
 
 
-def read_wardrobe(store, numbers):
-    """Everything that players can wear, by the number that Steam gives each item."""
+def middle_of(geometry):
+    """The middle of the box around a mesh (`Mesh.bounds`), in Bevy's axes."""
+    verts = geometry[0]
+    x, y, z = (verts.min(axis=0) + verts.max(axis=0)) / 2
+    return [float(x), float(y), -float(z)]
+
+
+def read_belongings(store, numbers):
+    """Everything that players can own, by the number that Steam gives each item: first what they
+    can wear, then crates and rags, which can only be looked at."""
     game, common = store.scene(GAME), store.scene(COMMON)
-    wardrobe = {}
+    wardrobe, stock = {}, {}
     for _, _, fields in Scripts(common).of("CosmeticItem"):
         number = fields.int()
         fields.text(), fields.text()  # name and description
         kind = fields.int()
-        if kind not in GARMENTS and kind != HAT_KIND:
-            continue
         fields.int(), fields.pointer()  # rarity and icon
         mesh, materials, tinted = fields.pointer(), fields.pointers(), fields.int()
         fields.int()  # what it can be exchanged for
         above, below, stays = fields.vector(), fields.vector(), fields.bool()
         geometry = store.assets.geometry(common.key, *mesh)
-        item, binding = {}, None
+        item, binding = dict(middle=middle_of(geometry)), None
+        assert number not in wardrobe and number not in stock, number
         if kind == HAT_KIND:
             verts = geometry[0]
-            item = dict(
+            item |= dict(
                 kind="hat",
                 sinks=float(below[1]),
                 stays=stays,
                 height=float(verts[:, 2].max() - verts[:, 2].min()),
             )
-        else:
+        elif kind in GARMENTS:
             name, path_id = GARMENTS[kind]
             joints = joints_of(game, game.tree(path_id), numbers)
             binding, poses = read_binding(store, common, mesh, len(joints))
-            item = dict(kind=name, joints=joints, poses=poses)
+            item |= dict(kind=name, joints=joints, poses=poses)
             if name == "hair":
                 item["hat_place"] = [float(above[0]), float(above[1]), -float(above[2])]
+        else:
+            item["parts"] = garment_parts(store, common, materials, tinted, geometry, None)
+            stock[number] = item
+            continue
         for name, worn in (("parts", materials), ("branded", materials + BRAND)):
             item[name] = garment_parts(store, common, worn, tinted, geometry, binding)
-        assert number not in wardrobe, number
         wardrobe[number] = item
-    return wardrobe
+    return wardrobe, stock
 
 
 def read_player(store):
@@ -385,7 +398,7 @@ def read_player(store):
         human_clips=clips,
         node_clips=[],
     )
-    return player, read_wardrobe(store, numbers)
+    return player, read_belongings(store, numbers)
 
 
 def read_clothes(store, player):
@@ -584,7 +597,7 @@ def main(source: Path, dest: Path):
     loader = BankLoader(source)
     store = Store(Assets(loader, textures))
     scene = dict(format=FORMAT)
-    player, scene["wardrobe"] = read_player(store)
+    player, (scene["wardrobe"], scene["stock"]) = read_player(store)
     scene["figures"] = dict(player=player, crab=read_crab(store))
     scene["clothes"] = read_clothes(store, player)
     scene["items"] = read_items(store)
@@ -599,6 +612,7 @@ def main(source: Path, dest: Path):
         name: store.material(items, dict(m_FileID=0, m_PathID=path_id))[0]
         for name, path_id in DECALS.items()
     }
+    scene["showroom"] = shown_parts(store, store.scene(MENU), SHOWROOM, np.eye(4))
     scene["swing"] = read_node_clip(store, store.scene(GAME), *SWING, {path_number(""): 0})
     scene["materials"] = store.materials
     for name in ("vertices", "skinned", "corners", "clips"):
