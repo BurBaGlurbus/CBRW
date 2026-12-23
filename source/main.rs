@@ -197,22 +197,29 @@ fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
 /// Eliminates multi-threaded work-stealing barrier overhead across lightweight schedules.
 struct SingleThreadedSchedulesPlugin;
 
+impl SingleThreadedSchedulesPlugin {
+    fn apply(world: &mut World) {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+        if let Some(mut schedules) = world.get_resource_mut::<Schedules>() {
+            for (_, schedule) in schedules.iter_mut() {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            }
+        }
+    }
+}
+
 impl Plugin for SingleThreadedSchedulesPlugin {
     fn build(&self, _app: &mut App) {}
 
-    fn cleanup(&self, app: &mut App) {
-        use bevy::ecs::schedule::SingleThreadedExecutor;
-        use bevy::render::RenderApp;
-        let apply = |world: &mut World| {
-            if let Some(mut schedules) = world.get_resource_mut::<Schedules>() {
-                for (_, schedule) in schedules.iter_mut() {
-                    schedule.set_executor(SingleThreadedExecutor::new());
-                }
-            }
-        };
-        apply(app.world_mut());
-        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
-            apply(render_app.world_mut());
+    /// Bevy moves the drawing to another thread in the first `cleanup`, and then it is out of
+    /// reach.
+    fn finish(&self, app: &mut App) {
+        if let Some(drawing) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            Self::apply(drawing.world_mut());
         }
+    }
+
+    fn cleanup(&self, app: &mut App) {
+        Self::apply(app.world_mut());
     }
 }
