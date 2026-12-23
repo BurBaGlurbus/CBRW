@@ -578,7 +578,12 @@ pub struct NoDynamicShadow;
 
 /// Marker on any 3D camera whose `Bloom`, `MotionBlur`, `SSAO`, `Fxaa`, and shadow filter
 /// should track `GameSettings` live.
+///
+/// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
+/// everything with other shaders as soon as there is fog, and leaves it out until they are
+/// ready. So a room would vanish for a moment when fog comes up in it.
 #[derive(Component)]
+#[require(DistanceFog { color: Color::NONE, ..default() })]
 pub struct ManagedGraphicsCamera {
     /// Base bloom intensity for `Fancy` mode (`Fast` uses half).
     pub bloom_intensity: f32,

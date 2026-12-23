@@ -78,29 +78,20 @@ pub(super) fn dress(
 /// The rest of `GameModeLights.ToggleLights` `0xD69280`: ambient light and fog. The light that
 /// the door and the ceiling lamps throw on the walls next to them goes out as well.
 pub(super) fn darken(
-    mut commands: Commands,
     online: Option<Res<Online>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut surfaces: ResMut<Assets<SurfaceMaterial>>,
-    cameras: Query<(Entity, Has<DistanceFog>), With<FpsCamera>>,
+    mut fogs: Query<&mut DistanceFog, With<FpsCamera>>,
 ) {
     let is_dark = is_dark(online.as_deref().and_then(Online::round));
-    for (camera, has_fog) in &cameras {
-        match (is_dark, has_fog) {
-            (true, false) => {
-                commands.entity(camera).insert(DistanceFog {
-                    color: Color::BLACK,
-                    falloff: FogFalloff::ExponentialSquared {
-                        density: FOG_DENSITY,
-                    },
-                    ..default()
-                });
-            }
-            (false, true) => {
-                commands.entity(camera).remove::<DistanceFog>();
-            }
-            _ => {}
-        }
+    for mut fog in &mut fogs {
+        *fog = DistanceFog {
+            color: if is_dark { Color::BLACK } else { Color::NONE },
+            falloff: FogFalloff::ExponentialSquared {
+                density: FOG_DENSITY,
+            },
+            ..default()
+        };
     }
     let brightness = AMBIENT * if is_dark { DARK_SHARE } else { 1.0 };
     if ambient.brightness != brightness {
