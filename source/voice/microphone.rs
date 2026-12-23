@@ -2,7 +2,10 @@
 //!
 //! As in the original the microphone is open for as long as the player can take part in the
 //! voice chat, so that the filters know the room and the voice before the first word. What it
-//! hears stays in this module until the player is on air.
+//! hears stays in this module until the player is on air. When the system uses another
+//! microphone by default, this program changes over to it. The original begins anew whenever
+//! Unity reports another sound device (`0x130FA10`) and when the recording has stopped
+//! (`0x131C390`).
 
 use super::babble::babble;
 use super::clean::{BLOCK, Cleaner};
@@ -11,6 +14,7 @@ use super::speech::{FRAME, Packer, RATE};
 use bevy::log::{info, warn};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, StreamError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,13 +24,20 @@ use std::time::{Duration, Instant};
 /// A gap in the recording that is longer than this (in seconds) is filled with silence,
 /// because the listeners take the number of a piece for its time.
 const GAP: f64 = 0.1;
+/// Beyond this the numbers are only skipped, because the listeners have closed the speech by
+/// then. A computer that has slept leaves hours behind.
+const LONGEST_GAP: f64 = 2.0;
 /// Samples from before the player was on air that are sent, too, if the voice itself has
 /// opened the way (80 ms). It takes 30 ms to be sure of a voice.
 const HEAD: usize = 2 * FRAME;
 /// So many pieces wait to be sent. Older ones would come too late anyway.
 const MOST_PIECES: usize = 25;
-/// How often the thread looks whether the microphone is still wanted.
+/// How often the thread looks whether the microphone is still wanted, and whether the system
+/// uses another one by now.
 const LOOK_AROUND: Duration = Duration::from_millis(200);
+const LOOK_FOR_ANOTHER: Duration = Duration::from_secs(2);
+/// A device that has recorded nothing for so long, not even silence, has died without saying so.
+const STILL: Duration = Duration::from_secs(5);
 /// Seconds that a microphone that does not exist speaks, and that it is silent.
 const TURN: f64 = 3.0;
 
@@ -63,6 +74,12 @@ impl Pieces {
         }
         self.sounds.push(sound);
     }
+
+    /// Only counts them, so that whatever comes after them keeps its time.
+    pub fn give_up(&mut self) {
+        self.skipped = self.skipped.wrapping_add(self.sounds.len() as u16);
+        self.sounds.clear();
+    }
 }
 
 /// The microphone that the system uses by default. It is closed when this is dropped.
@@ -84,9 +101,15 @@ impl Microphone {
         let own = desk.clone();
         let thread = thread::Builder::new().name("microphone".into());
         let result = thread.spawn(move || {
-            if let Err(problem) = listen(&own) {
-                warn!("Voice chat: the microphone does not work: {problem}");
-                own.is_broken.store(true, Ordering::Relaxed);
+            while Arc::strong_count(&own) > 1 {
+                own.has_voice.store(false, Ordering::Relaxed);
+                // Devices can deliver anything, and the codec is not written in Rust.
+                let result = catch_unwind(AssertUnwindSafe(|| listen(&own)));
+                if let Err(problem) = result.unwrap_or_else(|_| Err("this program failed".into())) {
+                    warn!("Voice chat: the microphone does not work: {problem}");
+                    own.is_broken.store(true, Ordering::Relaxed);
+                    break;
+                }
             }
         });
         if result.is_err() {
@@ -121,38 +144,64 @@ impl Microphone {
 /// What the device has recorded, and when it has said so.
 type Delivery = (Instant, Vec<f32>);
 
+fn default_device() -> Option<Device> {
+    cpal::default_host().default_input_device()
+}
+
 /// What the system calls the microphone that this program would use. This does not open it.
 pub fn name() -> Option<String> {
-    let device = cpal::default_host().default_input_device();
-    device.as_ref().map(name_of)
+    default_device().as_ref().map(name_of)
 }
 
-fn name_of(device: &Device) -> String {
-    let name = device.description();
-    name.map_or_else(|_| "without a name".into(), |name| name.to_string())
+/// The name that the system shows for a sound device.
+pub fn name_of(device: &Device) -> String {
+    let Ok(description) = device.description() else {
+        return "without a name".into();
+    };
+    // On Windows the first one only says what kind of device it is.
+    let whole = description.extended().first();
+    whole.map_or(description.name(), String::as_str).into()
 }
 
-/// Runs until nobody holds the other end of `desk`.
+fn is_another(device: &Device) -> bool {
+    let default = default_device().and_then(|default| default.id().ok());
+    default.is_some_and(|default| device.id().is_ok_and(|id| id != default))
+}
+
+/// Runs until nobody holds the other end of `desk`, or until the system uses another
+/// microphone by default.
 fn listen(desk: &Arc<Desk>) -> Result<(), String> {
     let (sender, sounds) = channel();
     let (failure, failures) = channel();
-    let device = cpal::default_host()
-        .default_input_device()
-        .ok_or("there is none")?;
+    let device = default_device().ok_or("there is none")?;
     let (stream, rate) = start(&device, sender, failure)?;
     let mut recorder = Recorder::new(rate);
     let begin = Instant::now();
+    let (mut heard, mut looked) = (begin, begin);
     while Arc::strong_count(desk) > 1 {
         if let Ok(problem) = failures.try_recv() {
             return Err(problem);
         }
         match sounds.recv_timeout(LOOK_AROUND) {
             Ok((moment, sound)) => {
+                heard = moment;
                 let moment = moment.saturating_duration_since(begin).as_secs_f64();
                 recorder.record(desk, moment, &sound);
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Err("it has ended".into()),
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() > STILL => {
+                return Err("it does not record anything".into());
+            }
+            Err(RecvTimeoutError::Timeout) => desk.has_voice.store(false, Ordering::Relaxed),
+            Err(RecvTimeoutError::Disconnected) => {
+                let problem = failures.try_recv();
+                return Err(problem.unwrap_or_else(|_| "it has ended".into()));
+            }
+        }
+        if looked.elapsed() > LOOK_FOR_ANOTHER {
+            looked = Instant::now();
+            if is_another(&device) {
+                break;
+            }
         }
     }
     drop(stream);
@@ -233,7 +282,8 @@ where
     stream.map_err(|error| error.to_string())
 }
 
-/// One channel out of all.
+/// One channel out of all. A single sample that is not a number would stay in the filters for
+/// ever.
 fn mix<T: SizedSample>(samples: &[T], channels: usize) -> Vec<f32>
 where
     f32: FromSample<T>,
@@ -242,7 +292,12 @@ where
     moments
         .map(|moment| {
             let sum: f32 = moment.iter().map(|&sample| f32::from_sample_(sample)).sum();
-            sum / channels as f32
+            let sample = sum / channels as f32;
+            if sample.is_finite() {
+                sample.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            }
         })
         .collect()
 }
@@ -286,7 +341,13 @@ impl Recorder {
         if let Some(speech) = &mut self.speech {
             speech.recorded += sound.len();
             let missing = moment - speech.since - speech.recorded as f64 / RATE as f64;
-            if missing > GAP {
+            if missing > LONGEST_GAP {
+                let mut pieces = desk.pieces();
+                pieces.give_up();
+                let missing = (missing * RATE as f64 / FRAME as f64) as u64;
+                pieces.skipped = pieces.skipped.wrapping_add(missing as u16);
+                self.speech = None;
+            } else if missing > GAP {
                 let missing = (missing * RATE as f64) as usize;
                 speech.recorded += missing;
                 self.rest.resize(self.rest.len() + missing, 0.0);
@@ -340,6 +401,7 @@ mod tests {
     use super::super::speech::Unpacker;
     use super::super::wire::Packing;
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     /// A microphone that only exists here. The tests never open a real one.
     struct Scene {
@@ -449,6 +511,21 @@ mod tests {
     }
 
     #[test]
+    fn a_computer_that_has_slept_does_not_send_its_dreams() {
+        let mut scene = Scene::new(RATE as u32);
+        scene.microphone.set_on_air(true, false);
+        let speech = babble(0.4, 150.0);
+        scene.record(&speech, RATE);
+        scene.now += 3600.0;
+        scene.record(&speech, RATE);
+        let pieces = scene.microphone.take();
+        assert!((9..=10).contains(&pieces.sounds.len()));
+        let hour = 3600 * 25;
+        let skipped = pieces.skipped.wrapping_sub(hour as u16);
+        assert!((9..=11).contains(&skipped), "{skipped}");
+    }
+
+    #[test]
     fn a_program_that_hangs_does_not_send_everything_later() {
         let mut scene = Scene::new(RATE as u32);
         scene.microphone.set_on_air(true, false);
@@ -457,6 +534,35 @@ mod tests {
         assert_eq!(pieces.sounds.len(), MOST_PIECES);
         assert_eq!(usize::from(pieces.skipped), 75 - MOST_PIECES);
         assert_eq!(scene.microphone.take(), Pieces::default());
+
+        let mut pieces = pieces;
+        pieces.give_up();
+        assert_eq!((pieces.skipped, pieces.sounds.len()), (75, 0));
+    }
+
+    #[test]
+    fn a_microphone_is_opened_again_until_it_fails() {
+        static TIMES: AtomicUsize = AtomicUsize::new(0);
+        let wait = |microphone: Microphone| {
+            let begin = Instant::now();
+            while !microphone.is_broken() {
+                assert!(
+                    begin.elapsed() < Duration::from_secs(30),
+                    "it goes on for ever"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // The system uses another one by default, and then there is none any more.
+        wait(Microphone::start(|_| {
+            if TIMES.fetch_add(1, Ordering::Relaxed) < 2 {
+                Ok(())
+            } else {
+                Err("there is none".into())
+            }
+        }));
+        assert_eq!(TIMES.load(Ordering::Relaxed), 3);
+        wait(Microphone::start(|_| panic!("on purpose")));
     }
 
     #[test]
@@ -464,5 +570,7 @@ mod tests {
         assert_eq!(mix(&[0.5_f32, -0.5, 1.0, 0.0], 2), [0.0, 0.5]);
         assert_eq!(mix(&[i16::MIN, 0], 1), [-1.0, 0.0]);
         assert_eq!(mix(&[128_u8, 0, 128], 1), [0.0, -1.0, 0.0]);
+        let nonsense = [f32::NAN, f32::INFINITY, -1e20, 0.25];
+        assert_eq!(mix(&nonsense, 1), [0.0, 0.0, -1.0, 0.25]);
     }
 }

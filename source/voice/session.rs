@@ -6,8 +6,9 @@
 //! be reached, and through the server to the rest ([`Message::Relay`]).
 //!
 //! The original sends all of this unreliably and repeats only its first question, so a message
-//! that gets lost there can be missing for long. Here everything except speech is sent
-//! reliably, and what an original has lost is learnt from the players themselves.
+//! that gets lost there can be missing for long. Here only speech, that question and the answer
+//! to a message of an old session are sent unreliably, and what an original has lost is learnt
+//! from the players themselves.
 
 use super::wire::{
     Channel, Flaw, LARGEST_MESSAGE, Member, Message, Packing, Piece, TO_CLIENTS, TO_SERVER,
@@ -18,6 +19,7 @@ use crate::net::packet::{Delivery, PlayerId, short};
 use crate::net::transport::{Connection, Incoming, Link};
 use bevy::log::info;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 /// Seconds until a guest asks the server again (`0xAB52F0`).
 const PATIENCE: f64 = 2.0;
@@ -40,8 +42,10 @@ const MOST_LISTENERS: usize = 64;
 /// Bytes of sound in one message.
 pub const LONGEST_PIECE: usize = 600;
 const _: () = assert!(26 + 6 * MOST_LISTENERS + LONGEST_PIECE <= LARGEST_MESSAGE);
-/// The log names so many useless messages.
+/// The log names so many useless messages, and so many other events. Others decide how often
+/// those happen.
 const MOST_FLAWS: usize = 20;
+const MOST_REMARKS: usize = 500;
 
 /// The place that the server has given this player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +98,11 @@ pub struct Talk {
     /// This player is the host.
     server: Option<Server>,
     seat: Option<Seat>,
+    /// The server may have given up the number of this player, so they ask for one again. The
+    /// old one is used until the answer comes.
+    needs_seat: bool,
+    /// The connection to the host was open in the last frame.
+    is_connected: bool,
     partners: BTreeMap<PlayerId, Partner>,
     /// What the server has said of others before its welcome arrived.
     early: Vec<(u32, Member)>,
@@ -115,6 +124,7 @@ pub struct Talk {
     count: u16,
     heard: Vec<Heard>,
     flaws: HashSet<(PlayerId, Flaw)>,
+    remarks: usize,
 }
 
 impl Talk {
@@ -126,6 +136,8 @@ impl Talk {
             host,
             server: (me == host).then(Server::new),
             seat: None,
+            needs_seat: true,
+            is_connected: false,
             partners: BTreeMap::new(),
             early: Vec::new(),
             members: BTreeMap::new(),
@@ -139,6 +151,7 @@ impl Talk {
             count: 0,
             heard: Vec::new(),
             flaws: HashSet::new(),
+            remarks: 0,
         }
     }
 
@@ -157,6 +170,7 @@ impl Talk {
     pub fn update(&mut self, now: f64, link: &mut dyn Link, incoming: &[Incoming]) {
         self.heard.clear();
         self.follow_members(link);
+        self.watch_connection(link);
         for message in incoming {
             let Incoming {
                 from,
@@ -167,7 +181,7 @@ impl Talk {
                 continue;
             }
             match channel {
-                TO_CLIENTS => self.hear(from, bytes),
+                TO_CLIENTS => self.hear(link, from, bytes),
                 TO_SERVER => {
                     let answer = self
                         .server
@@ -180,31 +194,46 @@ impl Talk {
                 _ => {}
             }
         }
-        match self.seat {
-            None if self.hello.is_due(now) => {
+        if self.needs_seat {
+            if self.hello.is_due(now) {
                 let hello = Message::Hello {
                     name: self.me.to_string(),
                     packing: Packing::OPUS,
                 };
                 link.send(self.host, TO_SERVER, Delivery::Unreliable, &hello.bytes());
             }
-            Some(seat) => {
-                if self.reminder.is_due(now) {
-                    self.introduce(link, seat);
-                }
-                if self.look.is_due(now) {
-                    self.greet(link, seat);
-                }
+        } else if let Some(seat) = self.seat {
+            if self.reminder.is_due(now) {
+                self.introduce(link, seat);
             }
-            None => {}
+            if self.look.is_due(now) {
+                self.greet(link, seat);
+            }
         }
     }
 
+    /// An original host gives up the number of a guest in the same moment in which it closes the
+    /// connection to them (`0x1156F20`). It still believes a guest who goes on to use the number
+    /// (`0xFA58B0`), and then the next one who comes gets the same.
+    fn watch_connection(&mut self, link: &dyn Link) {
+        if self.server.is_some() {
+            return;
+        }
+        let is_connected = link.connection(self.host) == Connection::Open;
+        self.needs_seat |= self.is_connected && !is_connected;
+        self.is_connected = is_connected;
+    }
+
     fn follow_members(&mut self, link: &mut dyn Link) {
+        let is_server = self.server.is_some();
+        let departures = |player| match player {
+            // This host is here without a break.
+            me if me == self.me && is_server => 0,
+            other => link.departures(other),
+        };
         let members = link.members().into_iter();
-        let mut present: BTreeMap<PlayerId, u32> = members
-            .map(|player| (player, link.departures(player)))
-            .collect();
+        let mut present: BTreeMap<PlayerId, u32> =
+            members.map(|player| (player, departures(player))).collect();
         self.dismissed
             .retain(|player, departures| present.get(player) == Some(departures));
         present.retain(|player, _| !self.dismissed.contains_key(player));
@@ -215,6 +244,7 @@ impl Talk {
         for (player, departures) in before {
             if self.members.get(&player) != Some(&departures) {
                 self.forget(player);
+                self.needs_seat |= player == self.me;
                 if let Some(server) = &mut self.server {
                     server.remove(link, player);
                 }
@@ -237,7 +267,7 @@ impl Talk {
 
     /// Everything that members receive from the server and from each other. An original
     /// believes everybody; the server's words only count here if they come from the host.
-    fn hear(&mut self, from: PlayerId, bytes: &[u8]) {
+    fn hear(&mut self, link: &dyn Link, from: PlayerId, bytes: &[u8]) {
         let is_server = from == self.host;
         let sits_in = |session: u32| self.seat.is_some_and(|seat| seat.session == session);
         match Message::read(bytes) {
@@ -260,14 +290,17 @@ impl Talk {
                     self.forget(player);
                 }
             }
-            // The server has started anew. An original stays silent then until it leaves.
+            // The server has started anew. An original does not mind (`0xC07120`): everybody
+            // stays in the old session and goes on talking directly, and whoever went to the new
+            // one would be alone there.
             Ok(Message::WrongSession { session })
-                if is_server && self.seat.is_some() && !sits_in(session) =>
+                if is_server && !self.needs_seat && !sits_in(session) =>
             {
-                info!("Voice chat: the host has begun a new session");
-                self.seat = None;
-                self.partners.clear();
-                self.greeted.clear();
+                let mut partners = self.partners.keys();
+                if !partners.any(|&player| link.connection(player) == Connection::Open) {
+                    self.remark(format_args!("the host has begun a new session"));
+                    self.needs_seat = true;
+                }
             }
             Ok(Message::Direct { session, number }) if sits_in(session) => {
                 self.believe(from, number);
@@ -289,13 +322,22 @@ impl Talk {
         }
     }
 
+    fn remark(&mut self, event: fmt::Arguments) {
+        if self.remarks < MOST_REMARKS {
+            self.remarks += 1;
+            info!("Voice chat: {event}");
+        }
+    }
+
     /// The server has given this player a number (`0xD86C50`).
     fn sit_down(&mut self, seat: Seat, members: Vec<Member>) {
         if self.seat != Some(seat) {
             let number = seat.number;
-            info!("Voice chat: the host has given this player the number {number}");
+            self.remark(format_args!(
+                "the host has given this player the number {number}"
+            ));
         }
-        self.seat = Some(seat);
+        (self.seat, self.needs_seat) = (Some(seat), false);
         // The states of all others follow.
         self.partners.clear();
         self.greeted.clear();
@@ -354,14 +396,15 @@ impl Talk {
         self.partners
             .retain(|&other, of| other == player || of.number != partner.number);
         if self.partners.insert(player, partner) != Some(partner) {
-            info!("Voice chat: player {} takes part", short(player));
+            self.remark(format_args!("player {} takes part", short(player)));
             // What they have been told before may have come too early for them.
             self.greeted.remove(&player);
         }
     }
 
     /// A player says which number they have. The server has said it before, but an original one
-    /// says it only once, and the message can get lost.
+    /// says it only once, and the message can get lost. That also counts for somebody whom the
+    /// server has just sent away: an original one does so before it welcomes them again.
     fn believe(&mut self, player: PlayerId, number: u16) {
         let is_taken = self
             .partners
@@ -571,16 +614,18 @@ impl Server {
         }
         match message {
             Message::Hello { name, packing } => self.welcome(now, link, from, &name, packing),
-            Message::State { member, .. } => {
-                let number = self.number(from);
-                if number == Some(member.number) && member.name == from.to_string() {
+            Message::State { member, .. } => match self.number(from) {
+                // They have been away for a moment, and may not know that they were.
+                None => self.welcome(now, link, from, &member.name, member.packing),
+                Some(number) if number == member.number && member.name == from.to_string() => {
                     let session = self.session;
                     let state = Message::State { session, member }.bytes();
                     for guest in &self.guests {
                         link.send(guest.player, TO_CLIENTS, Delivery::Reliable, &state);
                     }
                 }
-            }
+                Some(_) => {}
+            },
             Message::Relay { to, message, .. } => self.pass_on(link, from, &to, message),
             _ => {}
         }
@@ -985,8 +1030,10 @@ mod tests {
         talk.dismiss(link, BOB);
         party.run(0.1);
         assert!(!party.talk(HOST).knows(BOB));
-        party.say(BOB, &[HOST], &[1]);
-        party.run(3.0);
+        for _ in 0..30 {
+            party.say(BOB, &[HOST], &[1]);
+            party.run(1.0);
+        }
         assert_eq!(party.take_heard(HOST), []);
         assert!(!party.talk(HOST).knows(BOB));
 
@@ -997,17 +1044,67 @@ mod tests {
         party.number(BOB);
     }
 
+    /// This happens to an original host when somebody sends it an incomplete message.
     #[test]
-    fn a_new_session_is_noticed() {
-        let mut party = Party::new(&[HOST, ANN]);
-        party.seats.get_mut(&HOST).unwrap().talk.server = Some(Server::new());
-        // The next thing that Ann says to the server tells her.
-        party.run(26.0);
+    fn nobody_goes_into_a_new_session_alone() {
+        let mut party = Party::new(&[HOST, ANN, BOB]);
         let session = party.session();
-        assert_eq!(party.talk(ANN).seat.unwrap().session, session);
-        party.say(ANN, &[HOST], &[1]);
+        party.seats.get_mut(&HOST).unwrap().talk.server = Some(Server::new());
+        party.run(26.0);
+        for player in [HOST, ANN, BOB] {
+            assert_eq!(party.talk(player).seat.unwrap().session, session);
+        }
+        party.say(ANN, &[HOST, BOB], &[1]);
         party.run(0.1);
         assert_eq!(party.take_heard(HOST).len(), 1);
+        assert_eq!(party.take_heard(BOB).len(), 1);
+
+        // Whoever has nobody to talk to has nothing to lose.
+        let ann = &mut party.seats.get_mut(&ANN).unwrap().talk;
+        ann.partners.clear();
+        ann.reminder = Repeat::at_once(REMINDER);
+        party.run(0.5);
+        assert_ne!(party.talk(ANN).seat.unwrap().session, session);
+    }
+
+    #[test]
+    fn whoever_was_cut_off_from_the_host_does_not_use_the_old_number_again() {
+        let mut party = Party::new(&[HOST, ANN, BOB]);
+        party.lobby.block(ANN, HOST, true);
+        party.run(30.0);
+        // The two guests still hear each other.
+        party.say(ANN, &[BOB], &[1]);
+        party.run(0.1);
+        assert_eq!(party.take_heard(BOB).len(), 1);
+        party.lobby.take_sent();
+        party.lobby.block(ANN, HOST, false);
+        party.run(3.0);
+        let sent = party.lobby.take_sent();
+        let to_server = sent.iter().find(|sent| (sent.from, sent.to) == (ANN, HOST));
+        assert_eq!(to_server.map(kind), Some(4));
+        assert_eq!(party.number(ANN), 3);
+    }
+
+    #[test]
+    fn a_guest_whom_the_server_has_forgotten_gets_another_number() {
+        let mut party = Party::new(&[HOST, ANN, BOB]);
+        let server = party.seats.get_mut(&HOST).unwrap().talk.server.as_mut();
+        server.unwrap().guests.retain(|guest| guest.player != BOB);
+        party.run(26.0);
+        assert_eq!(party.number(BOB), 3);
+    }
+
+    #[test]
+    fn nobody_can_fill_the_log() {
+        let mut party = Party::new(&[HOST, ANN]);
+        let session = party.session();
+        for number in 100..10_100 {
+            let direct = Message::Direct { session, number };
+            party.forge(HOST, ANN, TO_CLIENTS, &direct);
+        }
+        party.run(0.1);
+        assert_eq!(party.talk(ANN).remarks, MOST_REMARKS);
+        assert_eq!(party.talk(ANN).partners.len(), 1);
     }
 
     #[test]

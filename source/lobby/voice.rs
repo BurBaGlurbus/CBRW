@@ -1,12 +1,15 @@
 //! The voice chat as the player uses it: the own microphone and its key, and the voices of the
 //! others in the world.
 
-use super::{demo, field::Typing, is_hidden, preview};
+use super::{WindowInput, demo, field::Typing, is_hidden, preview};
 use crate::{
     effect::curve::Key,
     sound::placed::{Reach, Spot, Tone, Track, Voice},
 };
-use bevy::prelude::*;
+use bevy::{
+    input::{InputSystems, keyboard::KeyboardFocusLost},
+    prelude::*,
+};
 use fps_controller::{
     controller::FpsCamera,
     net::packet::PlayerId,
@@ -18,6 +21,9 @@ use std::collections::BTreeSet;
 
 /// Seconds until a microphone that does not work is tried again.
 const RETRY: f64 = 10.0;
+/// More pieces than this at once come after a long frame, and can be from after the key was let
+/// go. The original throws away all of them then (`0xF28E50`).
+const MOST_AT_ONCE: usize = 4;
 /// After so many seconds of silence a voice is taken out of the world.
 const REST: f32 = 5.0;
 
@@ -85,6 +91,17 @@ impl OwnVoice {
     }
 }
 
+/// A mouse button that is let go over another window does not come up here, and the microphone
+/// would stay open. Bevy only thinks of the keys.
+fn let_go(
+    mut windows: MessageReader<KeyboardFocusLost>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+) {
+    if windows.read().count() > 0 {
+        mouse.release_all();
+    }
+}
+
 /// `VoiceBroadcastTrigger` asks for the key in every frame. The original does so even while the
 /// player writes a message.
 fn speak(
@@ -114,8 +131,12 @@ fn speak(
     } else {
         typing.0.is_none() && settings.keys.voip_key.pressed(&keys, &mouse)
     };
+    let mut pieces = microphone.take();
+    if !by_voice && !wants_to && pieces.sounds.len() > MOST_AT_ONCE {
+        pieces.give_up();
+    }
     let eyes = cameras.iter().next().map(GlobalTransform::translation);
-    online.speak(eyes.filter(|_| wants_to), &microphone.take());
+    online.speak(eyes.filter(|_| wants_to), &pieces);
     microphone.set_on_air(online.voice().is_on_air(), by_voice);
 }
 
@@ -189,6 +210,10 @@ fn speak_freely(mut settings: ResMut<GameSettings>) {
 
 pub fn install(app: &mut App) {
     app.init_resource::<OwnVoice>()
+        .add_systems(
+            PreUpdate,
+            let_go.after(InputSystems).before(WindowInput::Notices),
+        )
         .add_systems(PreUpdate, speak.after(OnlineSystems::Exchange))
         .add_systems(Update, listen);
     if demo::has_voices() && preview::is_wanted() {
@@ -220,6 +245,24 @@ mod tests {
             let is = crate::effect::curve::value_at(keys, distance / far);
             assert!((is - loudness).abs() < 6e-4, "{distance} m: {is}");
         }
+    }
+
+    #[test]
+    fn a_button_does_not_stay_pressed_in_another_window() {
+        let mut app = App::new();
+        app.add_message::<KeyboardFocusLost>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(Update, let_go);
+        let is_pressed = |app: &mut App| {
+            app.update();
+            let mouse = app.world().resource::<ButtonInput<MouseButton>>();
+            mouse.pressed(MouseButton::Back)
+        };
+        let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        mouse.press(MouseButton::Back);
+        assert!(is_pressed(&mut app));
+        app.world_mut().write_message(KeyboardFocusLost);
+        assert!(!is_pressed(&mut app));
     }
 
     #[test]
