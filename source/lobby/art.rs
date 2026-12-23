@@ -55,6 +55,11 @@ const FACES: [(&str, Face); 6] = [
 #[require(ImageNode)]
 pub struct Picture(pub &'static str);
 
+/// Takes the place of a [`Picture`] until that has been read, which takes about 20 seconds when
+/// the program is started for the first time.
+#[derive(Component)]
+pub struct StandIn(pub &'static str);
+
 /// What a mode is called and how it is played, in the original's words.
 #[derive(Deserialize, Debug, Clone)]
 pub struct ModeText {
@@ -320,6 +325,17 @@ fn show_pictures(art: Res<Art>, mut pictures: Query<(Ref<Picture>, &mut ImageNod
     }
 }
 
+fn show_stand_ins(art: Res<Art>, mut stand_ins: Query<(Ref<StandIn>, &mut Node)>) {
+    for (stand_in, mut node) in &mut stand_ins {
+        if stand_in.is_added() || art.is_changed() {
+            node.display = match art.picture(stand_in.0) {
+                Some(_) => Display::None,
+                None => Display::Flex,
+            };
+        }
+    }
+}
+
 pub fn install(app: &mut App) {
     app.init_resource::<Art>()
         .add_systems(
@@ -328,13 +344,41 @@ pub fn install(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            show_pictures.before(bevy::ui::UiSystems::Content),
+            (show_pictures, show_stand_ins).before(bevy::ui::UiSystems::Content),
         );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_letter_stands_in_for_a_picture_that_has_not_been_read() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Art>()
+            .add_systems(Update, show_stand_ins);
+        let hidden = Node {
+            display: Display::None,
+            ..default()
+        };
+        let show = |app: &mut App| {
+            let letter = app.world_mut().spawn((StandIn("exit"), hidden.clone()));
+            let letter = letter.id();
+            app.update();
+            letter
+        };
+        let look = |app: &App, letter| app.world().get::<Node>(letter).unwrap().display;
+        let early = show(&mut app);
+        assert_eq!(look(&app, early), Display::Flex);
+
+        let mut art = app.world_mut().resource_mut::<Art>();
+        art.pictures.insert("exit".into(), Handle::default());
+        let late = show(&mut app);
+        for letter in [early, late] {
+            assert_eq!(look(&app, letter), Display::None);
+        }
+    }
 
     #[test]
     fn every_map_has_its_place_on_the_sheet() {

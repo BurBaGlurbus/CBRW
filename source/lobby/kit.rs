@@ -1,7 +1,7 @@
 //! The pieces that the original's windows are made of. Their sizes, colours and `ColorBlock`s
 //! come from `level0` and `sharedassets0`; all lengths are in units of its 1920x1080 canvas.
 
-use super::art::Picture;
+use super::art::{Picture, StandIn};
 use crate::{
     map::paint::Cover,
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
@@ -274,18 +274,21 @@ pub fn tab(
 
 /// The red cross at the top right corner of a window.
 pub fn close_button(action: impl Component) -> impl Bundle {
-    picture_button(action, "exit", 35.0, CLOSE, tinted(CLOSE, 0.726), false)
+    let over = tinted(CLOSE, 0.726);
+    picture_button(action, ("exit", "X"), 35.0, CLOSE, over, false)
 }
 
 /// The arrows of a setting with a few values.
 fn arrow_button(action: impl Component, to_the_left: bool) -> impl Bundle {
     let over = SCROLL_ARROW_HIGHLIGHT;
-    picture_button(action, "arrow", 40.0, Color::WHITE, over, to_the_left)
+    let picture = ("arrow", if to_the_left { "<" } else { ">" });
+    picture_button(action, picture, 40.0, Color::WHITE, over, to_the_left)
 }
 
+/// The question of the first start is there before the pictures, so a letter stands in for them.
 fn picture_button(
     action: impl Component,
-    picture: &'static str,
+    (picture, letter): (&'static str, &'static str),
     size: f32,
     color: Color,
     over: Color,
@@ -303,16 +306,29 @@ fn picture_button(
             pressed,
             ..HoverChildImageTint::menu_text()
         },
-        children![(
-            Picture(picture),
-            Pickable::IGNORE,
-            covering(),
-            ImageNode {
-                color,
-                flip_x,
-                ..default()
-            },
-        )],
+        children![
+            (
+                Picture(picture),
+                Pickable::IGNORE,
+                covering(),
+                ImageNode {
+                    color,
+                    flip_x,
+                    ..default()
+                },
+            ),
+            (
+                StandIn(picture),
+                Pickable::IGNORE,
+                Node {
+                    display: Display::None,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..covering()
+                },
+                children![Caption::new(letter, 0.9 * size, color)],
+            )
+        ],
     )
 }
 
