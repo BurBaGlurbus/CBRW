@@ -1,6 +1,7 @@
 //! How fluently an automatic run shows its screens, and what its frames spend their time on.
 //! The log tells it when a screen goes. With a crowd (`--demo-crowd <n>`) nothing holds the
-//! frames back, so that they show how much time so many players cost.
+//! frames back, so that they show how much time so many players cost. `--pace <n>` does the same
+//! with the screen that the program starts with, and ends it after so many seconds.
 
 use super::demo;
 use crate::{AppMode, ui::shaders::Missing};
@@ -27,6 +28,11 @@ const LATE: f32 = 1.0 / 60.0;
 const NO_LIMIT: i32 = 500;
 /// Parts of a frame that take fewer milliseconds are not named.
 const WORTH_NAMING: f64 = 0.05;
+const OPTION: &str = "--pace";
+
+pub fn is_wanted() -> bool {
+    demo::option(OPTION).is_some()
+}
 
 #[derive(Default)]
 struct Frames {
@@ -257,12 +263,19 @@ fn lift_limit(mut settings: ResMut<GameSettings>, mut windows: Query<&mut Window
     }
 }
 
+fn end_in_time(time: Res<Time<Real>>, mut ends: MessageWriter<AppExit>) {
+    if demo::option(OPTION).is_some_and(|seconds| time.elapsed_secs() > seconds as f32) {
+        ends.write(AppExit::Success);
+    }
+}
+
 pub fn install(app: &mut App) {
     time_the_game(app);
     time_the_drawing(app);
     app.add_plugins(RenderDiagnosticsPlugin)
+        .add_systems(Update, end_in_time)
         .add_systems(Last, note_pace);
-    if demo::option("--demo-crowd").is_some() {
+    if is_wanted() || demo::option("--demo-crowd").is_some() {
         app.add_systems(Startup, lift_limit);
     }
 }

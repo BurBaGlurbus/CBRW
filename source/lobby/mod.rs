@@ -164,7 +164,7 @@ pub fn install(app: &mut App) {
     if monkey::is_wanted() {
         monkey::install(app);
     }
-    if preview::is_wanted() || monkey::is_wanted() {
+    if preview::is_wanted() || monkey::is_wanted() || pace::is_wanted() {
         pace::install(app);
     }
     if is_hidden() || is_preview_run() {
