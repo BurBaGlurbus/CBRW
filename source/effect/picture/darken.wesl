@@ -10,7 +10,8 @@ import CBRW::effect::picture::numbers::numbers;
 // "Hidden/PostProcessing/MultiScaleVO").
 @fragment
 fn darken(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let pixel = vec2<i32>(in.position.xy);
+    let place = vec2<u32>(in.position.xy);
+    let pixel = vec2<u32>(place.x, textureDimensions(openness).y - 1 - place.y);
     let hidden = 1.0 - textureLoad(openness, pixel, 0).r;
     let away = textureLoad(distances, pixel, 0).r * numbers.far - numbers.near;
     let fog = numbers.fog_density * away;

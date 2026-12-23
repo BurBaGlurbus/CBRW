@@ -1,6 +1,9 @@
 // How far away everything is, in smaller and smaller pictures. The occlusion looks at each of them
 // in the form of 16 tiles, one for each place in a square of 4 by 4 pixels, so that neighbours in
 // a tile are 4 pixels apart ("MultiScaleVODownsample1" and "MultiScaleVODownsample2").
+//
+// Unity's pictures begin with the lowest row. All pictures of the occlusion do that here too,
+// because the tiles go on where the number of rows does not divide by 64, and that shows.
 
 import CBRW::effect::picture::numbers::numbers;
 
@@ -24,11 +27,12 @@ const HAND: f32 = 0.9;
 
 // In parts of the original's far plane.
 fn distance_at(pixel: vec2<u32>) -> f32 {
-    if any(pixel >= textureDimensions(depth)) {
+    let size = textureDimensions(depth);
+    if any(pixel >= size) {
         return SKY;
     }
     // Of a pixel with several samples, the first one counts.
-    let raw = textureLoad(depth, pixel, 0);
+    let raw = textureLoad(depth, vec2<u32>(pixel.x, size.y - 1 - pixel.y), 0);
     if raw <= 0.0 || raw >= HAND {
         return SKY;
     }
@@ -65,7 +69,9 @@ fn measure(@builtin(global_invocation_id) texel: vec3<u32>) {
 @compute @workgroup_size(8, 8, 1)
 fn shrink(@builtin(global_invocation_id) texel: vec3<u32>) {
     let place = 2 * texel.xy;
-    var distance = SKY;
+    // Direct3D reads 0 outside of a picture, so there the tiles go on right before the eye. At
+    // 1440 rows this makes the upper edge of the picture up to 5 % darker.
+    var distance = 0.0;
     if all(place < textureDimensions(source)) {
         distance = textureLoad(source, place, 0).r;
     }

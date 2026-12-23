@@ -322,6 +322,34 @@ fn corners_are_as_dark_as_on_the_processor() {
     }
 }
 
+/// The recording has 1440 rows, and a band below its upper edge is darker than the same walls further
+/// down: the most, 2 to 5 %, some 50 rows below the edge. Nothing like it is at the lower edge.
+#[test]
+fn the_upper_edge_is_darker_as_in_the_recording() {
+    let half_width = (85.0_f32.to_radians() / 2.0).tan() * 16.0 / 9.0;
+    // A wall is as open in each column, so a narrow piece of the 2560 is enough.
+    let wall = Canvas::new(UVec2::new(64, 1440), |_| 0.005);
+    let openness = reference::openness(&wall, half_width * 64.0 / 2560.0);
+    let share = |rows: std::ops::Range<i32>| {
+        let sum: f32 = rows.clone().map(|y| openness.at(IVec2::new(32, y))).sum();
+        sum / rows.len() as f32
+    };
+    let bands: Vec<f32> = (0..15)
+        .map(|band| share(20 * band..20 * (band + 1)))
+        .collect();
+    let darkest = bands.iter().copied().fold(1.0, f32::min);
+    assert!((0.94..0.98).contains(&darkest), "{bands:?}");
+    let place = bands.iter().position(|&band| band == darkest);
+    assert!(
+        place.is_some_and(|place| (1..=3).contains(&place)),
+        "{bands:?}"
+    );
+    let others = [bands[14], share(720..1080), share(1300..1440)];
+    for other in others {
+        assert!((other - 1.0).abs() < 0.003, "{others:?}");
+    }
+}
+
 #[test]
 #[ignore = "needs a graphics card"]
 fn water_is_not_darkened() {
