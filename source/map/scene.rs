@@ -6,7 +6,7 @@
 use super::{
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
-    shield,
+    shield, water,
 };
 use crate::{
     light::{self, Fog, Lamp, LitMaterial},
@@ -510,6 +510,7 @@ fn fade_shadows(slabs: Query<&Slab>, mut suns: Query<&mut DirectionalLight, With
 
 pub fn install(app: &mut App) {
     shield::install(app);
+    water::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(
         Update,

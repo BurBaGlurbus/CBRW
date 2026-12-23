@@ -812,7 +812,7 @@ impl Models {
         let parts = self.parts[parts.clone()].iter();
         parts.filter_map(|part| match &part.coat {
             Coat::Plain(material) => Some((&part.mesh, material)),
-            Coat::Light(_) => None,
+            _ => None,
         })
     }
 

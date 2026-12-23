@@ -1,6 +1,9 @@
 //! Materials, textures and meshes as the importers write them. Maps and figures share them.
 
-use super::shield::ShieldMaterial;
+use super::{
+    shield::ShieldMaterial,
+    water::{Liquid, WaterMaterial},
+};
 use crate::{
     light::{LitMaterial, Mix, Shine},
     ui::copies::texture_with_smaller_copies,
@@ -37,6 +40,9 @@ pub struct Paint {
     /// Only walls of light have this second colour.
     #[serde(default)]
     edge: Option<[f32; 3]>,
+    /// What only water and lava have. The texture is their foam.
+    #[serde(default)]
+    liquid: Option<Liquid>,
     texture: Option<Picture>,
     /// The texture has no smaller copies and does not repeat.
     #[serde(default)]
@@ -87,6 +93,7 @@ impl Cover {
 pub enum Coat {
     Plain(Handle<LitMaterial>),
     Light(Handle<ShieldMaterial>),
+    Water(Handle<WaterMaterial>),
 }
 
 impl Coat {
@@ -94,6 +101,7 @@ impl Coat {
         match self {
             Self::Plain(material) => mesh.insert(MeshMaterial3d(material.clone())),
             Self::Light(material) => mesh.insert(MeshMaterial3d(material.clone())),
+            Self::Water(material) => mesh.insert(MeshMaterial3d(material.clone())),
         };
     }
 }
@@ -109,6 +117,7 @@ pub struct Surface {
 pub struct Paints<'w> {
     pub plain: ResMut<'w, Assets<LitMaterial>>,
     light: ResMut<'w, Assets<ShieldMaterial>>,
+    water: ResMut<'w, Assets<WaterMaterial>>,
 }
 
 /// A material whose textures are still numbers.
@@ -117,6 +126,7 @@ pub struct Look {
     cover: Cover,
     /// The two colours of a wall of light.
     shield: Option<[Vec4; 2]>,
+    liquid: Option<Liquid>,
     texture: Option<usize>,
     normal: Option<usize>,
     sheen: Option<usize>,
@@ -281,6 +291,7 @@ impl Look {
             height: read(paint.height.as_ref().map(|of| &of.0), Content::Green),
             cover: if paint.unlit { cover } else { Cover::Lit },
             shield,
+            liquid: paint.liquid.clone(),
             material: LitMaterial { base, extension },
         }
     }
@@ -303,6 +314,9 @@ impl Look {
                 rim,
                 pattern: texture,
             }));
+        }
+        if let Some(liquid) = self.liquid {
+            return Coat::Water(paints.water.add(WaterMaterial::new(liquid, texture)));
         }
         let mut material = self.material;
         material.base = StandardMaterial {
