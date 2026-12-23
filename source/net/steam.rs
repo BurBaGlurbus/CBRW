@@ -673,7 +673,7 @@ impl Link for Steam {
         self.lists.ask(owner, list);
     }
 
-    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+    fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         std::mem::take(&mut self.lists.read)
     }
 }

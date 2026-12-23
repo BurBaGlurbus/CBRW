@@ -1,7 +1,7 @@
 //! Steam's word on who owns what (`ISteamInventory`). Like `SteamInventory.Update` `0xD997D0`
 //! this asks one question after the other.
 
-use super::super::outfit::{Choice, Look, Worn};
+use super::super::outfit::{Choice, LONGEST_LIST, Look, Worn};
 use super::super::packet::{PlayerId, short};
 use bevy::log::{info, warn};
 use std::collections::VecDeque;
@@ -15,8 +15,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const MOST_ITEMS: usize = 3000;
 /// Nobody wears more than six. Whoever sends all that they own is read up to here.
 const MOST_WORN: usize = 64;
-/// The largest list or property that is taken from Steam.
-const LONGEST_LIST: u32 = 16 * 1024;
+/// The largest property that is taken from Steam.
 const LONGEST_TAGS: u32 = 1024;
 
 /// Steam is initialised as long as somebody has a [`Lists`], see [`Steam`](super::Steam).
@@ -59,7 +58,7 @@ impl Answer {
                 &mut size,
             )
         };
-        if !is_known || size > LONGEST_LIST {
+        if !is_known || size as usize > LONGEST_LIST {
             return None;
         }
         let mut list = vec![0_u8; size as usize];
@@ -159,8 +158,8 @@ pub struct Lists {
     asked: Option<Question>,
     /// What this player wears, signed.
     pub own: Vec<u8>,
-    /// What has been read and not been fetched.
-    pub read: Vec<(PlayerId, Vec<Worn>)>,
+    /// What has been read, or could not be, and has not been fetched.
+    pub read: Vec<(PlayerId, Option<Vec<Worn>>)>,
 }
 
 impl Lists {
@@ -205,10 +204,14 @@ impl Lists {
                     self.take(&question);
                 }
             }
-            state => info!(
-                "Steam cannot say what player {} wears: {state:?}",
-                short(question.owner)
-            ),
+            state => {
+                let owner = question.owner;
+                info!(
+                    "Steam cannot say what player {} wears: {state:?}",
+                    short(owner)
+                );
+                self.read.push((owner, None));
+            }
         }
         self.asked = None;
     }
@@ -247,6 +250,7 @@ impl Lists {
                 "Steam does not want to say what player {} wears",
                 short(owner)
             );
+            self.read.push((owner, None));
             return None;
         }
         Some(Question {
@@ -273,7 +277,7 @@ impl Lists {
         if question.is_own {
             self.own = answer.signed().unwrap_or_default();
         }
-        self.read.push((owner, items));
+        self.read.push((owner, Some(items)));
     }
 }
 

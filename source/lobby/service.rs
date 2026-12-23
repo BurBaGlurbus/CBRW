@@ -83,7 +83,7 @@ impl Link for Shared {
         self.lock().read_outfit(owner, list);
     }
 
-    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+    fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         self.lock().outfits()
     }
 }

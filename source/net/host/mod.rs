@@ -397,9 +397,12 @@ impl Host {
         for (player, _) in before.iter().filter(|visit| !present.contains(visit)) {
             self.unregister(*player);
         }
-        for (player, _) in present.iter().filter(|visit| !before.contains(visit)) {
-            if !self.banned.contains(*player) {
-                self.register(*player);
+        for &(player, _) in present.iter().filter(|visit| !before.contains(visit)) {
+            if self.banned.contains(player) {
+                // They could still speak to everybody.
+                self.dismissed.push(player);
+            } else {
+                self.register(player);
             }
         }
     }
@@ -410,6 +413,12 @@ impl Host {
             let reason = LeaveReason::Kicked.into();
             return self.send(player, &HostPacket::LobbyClosed { reason });
         }
+        self.name_map(player);
+    }
+
+    /// Also the answer to somebody for whom the first messages got lost. An original host does
+    /// not repeat the settings then (`0xBEB1E0`).
+    fn name_map(&mut self, player: PlayerId) {
         let (map, mode) = (self.map, self.mode);
         self.send(player, &HostPacket::LoadMap { map, mode });
         self.send(
@@ -491,10 +500,7 @@ impl Host {
                     member.ping = milliseconds;
                 }
             }
-            ClientPacket::RequestLoadMap => {
-                let (map, mode) = (self.map, self.mode);
-                self.send(from, &HostPacket::LoadMap { map, mode });
-            }
+            ClientPacket::RequestLoadMap => self.name_map(from),
             ClientPacket::StartedLoading => {
                 if let Some(member) = self.members.get_mut(from) {
                     member.loading = true;

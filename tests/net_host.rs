@@ -647,6 +647,38 @@ fn a_kicked_player_can_come_back_but_a_banned_one_cannot() {
     game.run(15.0);
     assert_eq!(game.seat(4).client.session().stage(), Stage::WaitingForMap);
     assert_eq!(game.seat(1).round().players().count(), 3);
+    // They could still talk to the others, so the host's own player ignores them.
+    assert!(!game.seat(1).client.session().is_member(4));
+}
+
+/// An original host says it only once, and never again if that gets lost.
+#[test]
+fn a_lobby_without_voice_chat_says_so_in_its_data_as_well() {
+    let settings = HostSettings {
+        proximity_chat: false,
+        ..HostSettings::default()
+    };
+    let mut game = Game::new(1, &settings);
+    game.join(2);
+    let has_voice_chat = |game: &mut Game| {
+        let now = game.now;
+        let seat = game.seat(2);
+        seat.client.update(now, &mut seat.link, &[], None);
+        seat.client.rules().proximity_chat
+    };
+    assert!(!has_voice_chat(&mut game), "nobody has said anything yet");
+    // Everything that the host says at first is lost.
+    let guest = game.seats.pop().unwrap();
+    game.frame();
+    game.seats.push(guest);
+    assert!(!game.seat(2).link.receive().is_empty());
+    assert!(!has_voice_chat(&mut game));
+    game.lobby.set_data(key::VOICE_CHAT, "True");
+    assert!(has_voice_chat(&mut game));
+
+    // The guest asks again, and the word of the host counts.
+    game.run(5.0);
+    assert!(!game.seat(2).client.rules().proximity_chat);
 }
 
 #[test]

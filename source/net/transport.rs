@@ -77,9 +77,9 @@ pub trait Link: Send + Sync {
     /// [`outfits`](Self::outfits).
     fn read_outfit(&mut self, _owner: PlayerId, _list: Vec<u8>) {}
 
-    /// The lists that have been read since the last call. A list that is damaged or belongs to
-    /// somebody else is not among them.
-    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+    /// What has become of the lists since the last call: the items, or nothing if there was no
+    /// answer. A list that belongs to somebody else is not among them.
+    fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         Vec::new()
     }
 }
@@ -283,7 +283,7 @@ pub struct MemoryLink {
     me: PlayerId,
     lobby: MemoryLobby,
     /// The lists that have been read and not been fetched.
-    read: Vec<(PlayerId, Vec<Worn>)>,
+    read: Vec<(PlayerId, Option<Vec<Worn>>)>,
 }
 
 impl Link for MemoryLink {
@@ -393,10 +393,10 @@ impl Link for MemoryLink {
 
     fn read_outfit(&mut self, owner: PlayerId, list: Vec<u8>) {
         let items = read_signed(owner, &list);
-        self.read.extend(items.map(|items| (owner, items)));
+        self.read.extend(items.map(|items| (owner, Some(items))));
     }
 
-    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+    fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         std::mem::take(&mut self.read)
     }
 }

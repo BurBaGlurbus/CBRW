@@ -10,6 +10,9 @@ use std::collections::HashMap;
 /// items (`CosmeticsManager.GetCosmetics` `0xFE8A70`).
 pub const PLACES: [&str; 6] = ["hair", "hat", "face", "shoes", "top", "backpack"];
 
+/// The longest list that is looked at, in bytes. Nobody wears more than six items.
+pub(super) const LONGEST_LIST: usize = 16 * 1024;
+
 /// The items that this player has chosen to wear, by the number that Steam gives every single
 /// copy. 0 is nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -106,7 +109,7 @@ impl Look {
 #[derive(Default)]
 pub struct Outfits {
     /// The last list of every player. The host sends all of them again with every map, and Steam
-    /// need not read them twice.
+    /// need not read them twice. Without an answer they are forgotten and asked about again.
     lists: HashMap<PlayerId, Vec<u8>>,
     known: HashMap<PlayerId, Vec<Worn>>,
 }
@@ -119,7 +122,8 @@ impl Outfits {
 
     /// The host has passed on the list of a player. An empty one says nothing.
     pub fn hear(&mut self, link: &mut dyn Link, player: PlayerId, list: Vec<u8>) {
-        if !list.is_empty() && self.lists.get(&player) != Some(&list) {
+        let is_new = self.lists.get(&player) != Some(&list);
+        if is_new && (1..=LONGEST_LIST).contains(&list.len()) {
             self.lists.insert(player, list.clone());
             link.read_outfit(player, list);
         }
@@ -127,9 +131,13 @@ impl Outfits {
 
     /// Takes over what Steam has read. Whoever left in the meantime is not known any more.
     pub fn update(&mut self, link: &mut dyn Link, is_member: impl Fn(PlayerId) -> bool) {
-        let outfits = link.outfits().into_iter();
-        self.known
-            .extend(outfits.filter(|(player, _)| is_member(*player)));
+        for (player, items) in link.outfits() {
+            if let Some(items) = items.filter(|_| is_member(player)) {
+                self.known.insert(player, items);
+            } else {
+                self.lists.remove(&player);
+            }
+        }
     }
 
     /// This player has left the lobby.
@@ -179,6 +187,29 @@ mod tests {
         assert_eq!(outfits.of(ANN), Some(&clothes[..]));
         hear(&mut outfits, BOB, signed(BOB, &[]));
         assert_eq!(outfits.of(BOB), None, "they are gone");
+    }
+
+    #[test]
+    fn a_list_without_an_answer_is_read_again() {
+        let mut link = MemoryLobby::new().join(1, "Me");
+        let mut outfits = Outfits::default();
+        let list = signed(ANN, &[(200, "")]);
+        // She has just left, and comes back with the same clothes.
+        outfits.hear(&mut link, ANN, list.clone());
+        outfits.update(&mut link, |_| false);
+        assert_eq!(outfits.of(ANN), None);
+        outfits.hear(&mut link, ANN, list);
+        outfits.update(&mut link, |_| true);
+        assert_eq!(outfits.of(ANN).map(<[Worn]>::len), Some(1));
+    }
+
+    #[test]
+    fn a_list_that_nobody_can_have_is_not_read() {
+        let mut link = MemoryLobby::new().join(1, "Me");
+        let mut outfits = Outfits::default();
+        outfits.hear(&mut link, ANN, vec![b'2'; LONGEST_LIST + 1]);
+        outfits.hear(&mut link, BOB, Vec::new());
+        assert!(outfits.lists.is_empty());
     }
 
     #[test]

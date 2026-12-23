@@ -50,6 +50,7 @@ pub struct LobbyInfo {
     pub players: u32,
     pub max_players: u32,
     pub state: LobbyState,
+    /// The original only crosses the microphone out if the lobby says "False" (`0x147BB70`).
     pub voice_chat: bool,
     pub host: HostKind,
     /// The host has switched a map or a mode off, perhaps one that a mod has added.
@@ -96,6 +97,12 @@ pub enum Refusal {
     UnmodifiedHost,
 }
 
+/// Without the setting it has one, as in the original (`0x1595F60`).
+pub fn has_voice_chat(setting: impl Fn(&str) -> Option<String>) -> bool {
+    let setting = setting(key::VOICE_CHAT);
+    setting.is_none_or(|on| !on.trim().eq_ignore_ascii_case("false"))
+}
+
 impl LobbyInfo {
     /// Reads a lobby through `setting`, which returns a lobby setting or `None`.
     pub fn read(
@@ -117,7 +124,7 @@ impl LobbyInfo {
                 Some(STATE_PLAYING) => LobbyState::Playing,
                 _ => LobbyState::Strange,
             },
-            voice_chat: setting(key::VOICE_CHAT).is_some_and(|on| on.eq_ignore_ascii_case("true")),
+            voice_chat: has_voice_chat(&setting),
             host: match setting(key::MODIFIED_HOST).as_deref() {
                 Some("True") => HostKind::Modified,
                 Some("False") => HostKind::Unmodified,
@@ -355,6 +362,8 @@ mod tests {
         assert!(info.state == LobbyState::Playing && info.voice_chat);
         assert!(info.maps.is_empty() && !info.reduced);
         assert_eq!(info.refusal(), None);
+        assert!(!lobby(&[("Voice Chat", "False")]).voice_chat);
+        assert!(lobby(&[]).voice_chat && lobby(&[("Voice Chat", "?")]).voice_chat);
     }
 
     #[test]

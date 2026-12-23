@@ -6,6 +6,7 @@
 
 use super::hands::Hands;
 use super::items::{HeldItem, Item, SNOWBALL, Slot};
+use super::lobby::{has_voice_chat, key};
 use super::movement::{Movement, MovementSender, OwnMovement, Whereabouts};
 use super::outfit::{Outfits, Worn};
 use super::packet::{ClientPacket, HostPacket, LoadingState, PlayerId};
@@ -69,9 +70,13 @@ pub enum News {
 pub struct Client {
     session: Session,
     rules: LobbyRules,
+    /// The host has told them.
+    knows_rules: bool,
     round: Option<Round>,
     hands: Hands,
     outfits: Outfits,
+    /// This player's own list, as it was in the last frame.
+    own_outfit: Vec<u8>,
     sender: Option<MovementSender>,
     /// Players alive when the last map ended: the next round is as long as they need.
     starters: usize,
@@ -92,9 +97,11 @@ impl Client {
         Self {
             session: Session::new(now, link, streamer_mode),
             rules: LobbyRules::default(),
+            knows_rules: false,
             round: None,
             hands: Hands::default(),
             outfits: Outfits::default(),
+            own_outfit: Vec::new(),
             sender: None,
             starters: 0,
             watched: None,
@@ -135,6 +142,17 @@ impl Client {
     ) -> Vec<News> {
         let seconds = (now - self.now) as f32;
         self.now = now;
+        if !self.knows_rules {
+            // An original host tells them only once, and Steam can lose the first messages of a
+            // connection. Nobody should be heard in a lobby that has no voice chat, or whose
+            // data have not arrived yet.
+            let is_known = link.lobby_data(key::VERSION).is_some();
+            let proximity_chat = is_known && has_voice_chat(|key| link.lobby_data(key));
+            self.set_rules(LobbyRules {
+                proximity_chat,
+                ..self.rules
+            });
+        }
         if let (Some(round), Some(own)) = (&mut self.round, own) {
             round.place_own_body(own.movement);
         }
@@ -143,8 +161,12 @@ impl Client {
             self.follow(event, link, &mut news);
         }
         // The host tells only the others when this player's clothes have changed.
-        let (me, own_outfit) = (link.me(), link.own_outfit());
-        self.outfits.hear(link, me, own_outfit);
+        let own_outfit = link.own_outfit();
+        if self.own_outfit != own_outfit {
+            self.own_outfit.clone_from(&own_outfit);
+            let me = link.me();
+            self.outfits.hear(link, me, own_outfit);
+        }
         let session = &self.session;
         self.outfits
             .update(link, |player| session.is_member(player));
@@ -214,6 +236,13 @@ impl Client {
     /// What the host has said about the lobby.
     pub fn rules(&self) -> LobbyRules {
         self.rules
+    }
+
+    fn set_rules(&mut self, rules: LobbyRules) {
+        self.rules = rules;
+        if let Some(round) = &mut self.round {
+            round.set_rules(rules);
+        }
     }
 
     /// Whether this player can do something in the round now.
@@ -472,14 +501,11 @@ impl Client {
                 proximity_chat,
                 max_players,
             }) => {
-                self.rules = LobbyRules {
+                self.knows_rules = true;
+                return self.set_rules(LobbyRules {
                     proximity_chat: proximity_chat != 0,
                     max_players: usize::try_from(max_players).unwrap_or_default(),
-                };
-                if let Some(round) = &mut self.round {
-                    round.set_rules(self.rules);
-                }
-                return;
+                });
             }
             Event::Host(HostPacket::RedLight { red, seconds }) => {
                 if let Some(sender) = self.sender.as_mut().filter(|_| red) {
@@ -495,6 +521,9 @@ impl Client {
                     player, inventory, ..
                 } = &packet
                     && *player != link.me()
+                    // Others could be named for ever. Whoever has just come is dressed when they
+                    // get their body.
+                    && self.session.is_member(*player)
                 {
                     self.outfits.hear(link, *player, inventory.0.clone());
                 }

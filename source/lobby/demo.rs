@@ -480,7 +480,7 @@ impl Link for Demo {
         }
     }
 
-    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+    fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         let visit = self.visit.as_mut();
         visit.map(|visit| visit.link.outfits()).unwrap_or_default()
     }
