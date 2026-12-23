@@ -218,7 +218,7 @@ class Assets:
         if "_Globalopacity" in floats and "_Maincolor" in colors:
             return self.wall_of_light(mkey, obj.peek_name(), colors, tex_envs["_Maintexture"])
         if "_DeepColor" in colors and "_ShallowColor" in colors:
-            return self.liquid(obj.peek_name(), colors["_DeepColor"]), [1.0, 1.0, 0.0, 0.0]
+            return self.liquid(mkey, obj.peek_name(), colors, floats, tex_envs["_FoamTexture"])
         shader = self.shader(mkey, tt["m_Shader"]["m_FileID"], tt["m_Shader"]["m_PathID"])
 
         def color(name, usual):
@@ -283,11 +283,43 @@ class Assets:
         )
         return material, [float(scale["x"]), float(scale["y"]), 0.0, 0.0]
 
-    @staticmethod
-    def liquid(name, color):
-        """Water and lava of the "Stylized/Water" shader, which light does not darken much.
-        Its colours for shallow and for far places are left out."""
-        return plain_material(name, [min(float(color[key]), 1.0) for key in "rgb"], glow=0.25)
+    def liquid(self, bank_key, name, colors, floats, foam):
+        """The shader "Stylized/Water", which `source/map/water.wesl` repeats. The game's four
+        materials with it leave out its sparkles, its light from below and its bending of what is
+        behind, and what they reflect is black."""
+        color = lambda slot: [float(colors[slot][key]) for key in "rgb"]
+
+        def wave(slot):
+            """How much further it is with each metre to the right and to the back, and with each
+            second, and how high it goes. The places count the other way round to the back."""
+            way, length = math.pi * floats[f"{slot}Direction"], floats[f"{slot}Wavelength"]
+            steps = (math.cos(way), -math.sin(way))
+            return [math.pi * step / length for step in steps] + [
+                float(floats[f"{slot}{what}"]) for what in ("Speed", "Amplitude")
+            ]
+
+        numbers = {
+            "depth_density": "_DepthDensity",
+            "distance_density": "_DistanceDensity",
+            "foam": "_FoamContribution",
+            "edge_depth": "_EdgeFoamDepth",
+            "foam_size": "_FoamScale",
+            "foam_speed": "_FoamSpeed",
+            "foam_shift": "_FoamNoiseScale",
+        }
+        liquid = {name: float(floats[slot]) for name, slot in numbers.items()} | dict(
+            deep=color("_DeepColor"),
+            far=color("_FarColor"),
+            shallow=color("_ShallowColor"),
+            edge=color("_EdgeFoamColor"),
+            waves=[wave("_Wave1"), wave("_Wave2")],
+        )
+        pointer = foam["m_Texture"]
+        key, picture = self.loader.get_obj(bank_key, pointer["m_FileID"], pointer["m_PathID"])
+        material = plain_material(name, liquid["deep"]) | dict(
+            unlit=True, liquid=liquid, texture=picture and self.texture(key, picture.path_id)
+        )
+        return material, [1.0, 1.0, 0.0, 0.0]
 
     @cache
     def geometry(self, bank_key, file_id, path_id):

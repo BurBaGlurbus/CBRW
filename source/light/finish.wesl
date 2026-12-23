@@ -2,8 +2,8 @@
 // colour as it is written, like the original, and ends with `finish`.
 //
 // The original's picture holds written colours too (`m_ActiveColorSpace` is gamma), and mixes
-// them like that. Bevy's picture holds light. Once it holds written colours as well, `finish` only
-// has to return what it gets.
+// them like that. Bevy's picture holds light. Once it holds written colours as well, `finish` and
+// `read_back` only have to return what they get.
 
 // The curve of sRGB, which the graphics card applies to the finished picture. Beyond white it goes
 // on, so that nothing is lost for the bloom.
@@ -30,4 +30,9 @@ fn finish(written: vec4<f32>) -> vec4<f32> {
     let over_white = to_light(min(written.rgb + 1.0 - written.a, one));
     let share = one + min(light, one) - over_white;
     return vec4<f32>(light, dot(share, vec3<f32>(1.0 / 3.0)));
+}
+
+// The other way round, for a surface that reads what is behind it from the picture.
+fn read_back(picture: vec3<f32>) -> vec3<f32> {
+    return to_written(picture);
 }

@@ -7,7 +7,10 @@ use super::{
     formula::{Arriving, Ways, fades, shown, to_light, to_written},
     in_hand, lit, sun,
 };
-use crate::shadow;
+use crate::{
+    map::water::{self, Liquid, WaterMaterial},
+    shadow,
+};
 use bevy::{
     app::PluginGroupBuilder,
     asset::RenderAssetUsages,
@@ -39,6 +42,8 @@ const GAP: f32 = 1.3;
 /// Half the width of a plate, and of a wall that hides it.
 const HALF: f32 = 0.45;
 const WALL: f32 = 0.6;
+/// What shines through a plate is so many times as far away.
+const BEHIND: f32 = 1.02;
 /// Half the width of a square on a plate, in pixels, and all of it.
 const EVEN: i32 = 24;
 const LINE: usize = 2 * EVEN as usize + 1;
@@ -128,6 +133,8 @@ struct Plate {
     is_in_hand: bool,
     /// The colour of its corners.
     corners: Option<Vec4>,
+    /// It is a plate of water instead, with foam of this colour everywhere.
+    water: Option<(WaterMaterial, Vec3)>,
 }
 
 impl Plate {
@@ -144,12 +151,19 @@ impl Plate {
             behind: None,
             is_in_hand: false,
             corners: None,
+            water: None,
         }
     }
 
     /// The colour in its middle. What is behind it shines through as [`finish`] lets it. `shade`
     /// is how much of the sun does not arrive.
     fn expected(&self, place: Vec3, shade: f32) -> Vec3 {
+        if let Some((WaterMaterial { liquid, .. }, foam)) = &self.water {
+            let depth = self.behind.map_or(1e5, |_| -place.z * (BEHIND - 1.0));
+            let below = Vec3::splat(self.behind.unwrap_or(0.0));
+            let water = liquid.shown(below, depth, place.length(), *foam);
+            return FOG.color.lerp(water, FOG.leaves(-place.z)).min(Vec3::ONE);
+        }
         let normal = self.turn * Vec3::Z;
         let leaning = self.turn * self.lean.extend((1.0 - self.lean.length_squared()).sqrt());
         let from = |lamp: Lamp, at: Vec3| {
@@ -364,9 +378,41 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
     plates.push(Plate {
         turn: Quat::from_rotation_y(-1.1),
         is_even: true,
-        ..Plate::new("steep", white)
+        ..Plate::new("steep", white.clone())
     });
+
+    let foam = add(&[[102, 51, 0, 255]], TextureFormat::Rgba8Unorm);
+    for (name, behind, edge_depth) in [
+        ("water", Some(0.5), 0.05),
+        ("edge of water", Some(0.5), 1.0),
+        ("deep water", None, 1.0),
+    ] {
+        let material = WaterMaterial::new(liquid(edge_depth), foam.clone());
+        plates.push(Plate {
+            behind,
+            water: Some((material, Vec3::new(0.4, 0.2, 0.0))),
+            ..Plate::new(name, white.clone())
+        });
+    }
     plates
+}
+
+/// Water without waves, which would move the plate.
+fn liquid(edge_depth: f32) -> Liquid {
+    Liquid {
+        deep: Vec3::new(0.1, 0.2, 0.6),
+        depth_density: 3.0,
+        far: Vec3::new(0.6, 0.1, 0.1),
+        distance_density: 0.02,
+        shallow: Vec3::new(0.2, 0.9, 1.4),
+        foam: 0.5,
+        edge: Vec3::new(0.3, 0.2, 0.1),
+        edge_depth,
+        waves: [Vec4::ZERO; 2],
+        foam_size: 5.0,
+        foam_speed: 0.02,
+        foam_shift: 0.32,
+    }
 }
 
 fn build(
@@ -375,6 +421,7 @@ fn build(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<LitMaterial>>,
     mut in_hands: ResMut<Assets<HandMaterial>>,
+    mut waters: ResMut<Assets<WaterMaterial>>,
 ) {
     commands.spawn((
         Camera3d::default(),
@@ -435,7 +482,9 @@ fn build(
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, corners);
         }
         let mut entity = commands.spawn((Mesh3d(meshes.add(mesh)), transform, NoFrustumCulling));
-        if plate_of.is_in_hand {
+        if let Some((water, _)) = &plate_of.water {
+            entity.insert(MeshMaterial3d(waters.add(water.clone())));
+        } else if plate_of.is_in_hand {
             entity.insert(MeshMaterial3d(in_hands.add(in_hand(&plate_of.material))));
         } else {
             entity.insert(MeshMaterial3d(materials.add(plate_of.material.clone())));
@@ -446,7 +495,7 @@ fn build(
             commands.spawn((
                 Mesh3d(wall.clone()),
                 MeshMaterial3d(materials.add(material)),
-                Transform::from_translation(place * 1.02),
+                Transform::from_translation(place * BEHIND),
             ));
         }
         if plate_of.shade != Shade::Nothing {
@@ -618,6 +667,7 @@ pub fn run(plugins: PluginGroupBuilder) -> AppExit {
         .insert_resource(bevy::winit::WinitSettings::continuous());
     super::install(&mut app);
     shadow::install(&mut app);
+    water::install(&mut app);
     app.insert_resource(GameSettings::default())
         .add_systems(Startup, build)
         .add_systems(Update, take_picture)

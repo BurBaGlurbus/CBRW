@@ -9,6 +9,7 @@ use super::{
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
     sky::{self, Skies, Sky, SkyData},
+    water,
 };
 use crate::{
     light::{self, Fog, Lamp, LitMaterial},
@@ -532,6 +533,7 @@ pub fn install(app: &mut App) {
     grass::install(app);
     shield::install(app);
     sky::install(app);
+    water::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(
         Update,

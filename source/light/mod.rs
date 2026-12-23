@@ -41,7 +41,8 @@ const MOST_LAMPS: usize = 32;
 const ROWS: usize = 3;
 /// Unity's vertex lights fall to 1 / 26 at the end of their range.
 const FADING: f32 = 25.0;
-const LAMPS: Handle<ShaderBuffer> = uuid_handle!("0b6f6a5e-52c1-4a0f-8d1b-5f1c3f1f7a40");
+/// What a shader has to know at the corners of a mesh, where it cannot ask Bevy: [`table`].
+pub const LAMPS: Handle<ShaderBuffer> = uuid_handle!("0b6f6a5e-52c1-4a0f-8d1b-5f1c3f1f7a40");
 const THIN: Handle<Shader> = uuid_handle!("7a1c55c2-3f0e-4d3b-9b39-64f1a0c8d2e7");
 
 /// A surface of the original. What Bevy's material has no name for is in [`Shine`]; of the other
@@ -286,26 +287,29 @@ impl Lamp {
     }
 }
 
-/// The table of lamps as `standard.wesl` reads it: their number, and the rows of each.
-fn table(lamps: impl Iterator<Item = [Vec4; ROWS]>) -> Vec<[f32; 4]> {
+/// The table of lamps as `standard.wesl` reads it: their number and the density of the fog, and
+/// the rows of each.
+fn table(lamps: impl Iterator<Item = [Vec4; ROWS]>, density: f32) -> Vec<[f32; 4]> {
     let mut table = vec![[0.0; 4]; 1 + ROWS * MOST_LAMPS];
     let mut count = 0;
     for (rows, lamp) in table[1..].as_chunks_mut::<ROWS>().0.iter_mut().zip(lamps) {
         *rows = lamp.map(|row| row.to_array());
         count += 1;
     }
-    table[0][0] = count as f32;
+    table[0] = [count as f32, density, 0.0, 0.0];
     table
 }
 
-/// Tells the shader where the lamps are.
+/// Tells the shaders where the lamps are and how dense the fog is.
 fn gather_lamps(
     lamps: Query<(&Lamp, &GlobalTransform, &InheritedVisibility)>,
+    fogs: Query<&Fog>,
     buffers: Option<ResMut<Assets<ShaderBuffer>>>,
     mut last: Local<Vec<[f32; 4]>>,
 ) {
     let shining = lamps.iter().filter(|(.., is_seen)| is_seen.get());
-    let table = table(shining.map(|(lamp, place, _)| lamp.rows(place)));
+    let density = fogs.iter().next().map_or(0.0, |fog| fog.density);
+    let table = table(shining.map(|(lamp, place, _)| lamp.rows(place)), density);
     if *last == table {
         return;
     }
@@ -321,15 +325,17 @@ fn gather_lamps(
 
 /// Modules that other shaders import have to be there before them, and to stay.
 #[derive(Resource)]
-struct Library(#[expect(dead_code, reason = "keeps them loaded")] [Handle<Shader>; 2]);
+struct Library(#[expect(dead_code, reason = "keeps them loaded")] [Handle<Shader>; 3]);
 
 pub fn install(app: &mut App) {
     embedded_asset!(app, "source", "finish.wesl");
+    embedded_asset!(app, "source", "fog.wesl");
     embedded_asset!(app, "source", "shine.wesl");
     embedded_asset!(app, "source", "standard.wesl");
     let server = app.world().resource::<AssetServer>();
     let library = [
         server.load("embedded://CBRW/light/finish.wesl"),
+        server.load("embedded://CBRW/light/fog.wesl"),
         server.load("embedded://CBRW/light/shine.wesl"),
     ];
     let thin = Shader::from_wesl(include_str!("thin.wesl"), "embedded://CBRW/light/thin.wesl");
@@ -394,9 +400,9 @@ mod tests {
         ];
         assert_eq!(rows, expected);
         for (given, kept) in [(0, 0), (3, 3), (MOST_LAMPS + 5, MOST_LAMPS)] {
-            let table = table(std::iter::repeat_n(rows, given));
+            let table = table(std::iter::repeat_n(rows, given), 0.5);
             assert_eq!(table.len(), 1 + ROWS * MOST_LAMPS);
-            assert_eq!(table[0][0], kept as f32);
+            assert_eq!(table[0][..2], [kept as f32, 0.5]);
             assert_eq!(
                 table[ROWS * MOST_LAMPS][3],
                 if kept == MOST_LAMPS { 1.0 } else { 0.0 }

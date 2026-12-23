@@ -14,15 +14,15 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import CBRW::light::finish::{finish, to_written};
+import CBRW::light::fog::in_fog;
 import CBRW::light::shine::{ADDED, GLASS, PLAIN_REFLECTION, VEIL, shine};
 import CBRW::shadow::sun::sun_shadow;
 
-@if(DISTANCE_FOG)
-import bevy_pbr::render::mesh_view_bindings::fog;
 @if(SKINNED)
 import bevy_pbr::render::skinning;
 
-// How many lamps there are, and then three rows for each (`Lamp::rows` in `mod.rs`).
+// How many lamps there are and how dense the fog is, and then three rows for each lamp (`table`
+// in `mod.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> lamps: array<vec4<f32>>;
 
 // The units of `mod.rs`: a sun of this many lux and an ambient light of this many nits are as bright
@@ -174,24 +174,6 @@ fn sun_arriving(number: u32, corner: Corner) -> f32 {
     // The strength of the shadow travels where other colours keep their opacity.
     let strength = (*sun).color.a / SUN;
     return mix(1.0 - strength, 1.0, sun_shadow(number, corner.place.xyz));
-}
-
-// Metres in front of the eye.
-fn depth_of(place: vec4<f32>) -> f32 {
-    let turned = view.view_from_world;
-    return -dot(vec4<f32>(turned[0].z, turned[1].z, turned[2].z, turned[3].z), place);
-}
-
-// Fog that gets thicker with the square of the distance. `share` is how much of the picture the
-// surface covers.
-fn in_fog(color: vec3<f32>, share: f32, place: vec4<f32>) -> vec3<f32> {
-@if(DISTANCE_FOG) {
-    let thickness = depth_of(place) * fog.be.x;
-    let left = mix(1.0, exp(-thickness * thickness), fog.base_color.a);
-    return mix(to_written(fog.base_color.rgb) * share, color, left);
-}
-@if(!DISTANCE_FOG)
-    return color;
 }
 
 @fragment
