@@ -188,6 +188,22 @@ impl Art {
         }
     }
 
+    /// The main menu does not wait for its pictures: they are read while it is built.
+    pub fn take_menu_pictures(&mut self, images: &mut Assets<Image>) {
+        let folder = folder().with_file_name("menu");
+        for (file, size, name) in MENU_PICTURES {
+            if self.pictures.contains_key(name) {
+                continue;
+            }
+            match read_picture(&folder, file, size) {
+                Ok(image) => {
+                    self.pictures.insert(name.to_owned(), images.add(image));
+                }
+                Err(error) => warn!("The main menu lacks {file}: {error}"),
+            }
+        }
+    }
+
     /// The same for all that is needed in a lobby.
     pub fn ask(&mut self) {
         self.ask_for_pictures();
@@ -393,10 +409,11 @@ fn take_art(
     } = read.contents;
     (art.modes, art.items, art.chat_words) = (modes, items, chat_words);
     art.goods = goods;
-    let pictures = read.pictures.into_iter();
-    art.pictures = pictures
-        .map(|(name, image)| (name, images.add(image)))
-        .collect();
+    for (name, image) in read.pictures {
+        // The main menu may have brought some of them.
+        let place = art.pictures.entry(name);
+        place.or_insert_with(|| images.add(image));
+    }
     let named = sounds.into_iter().zip(read.sounds);
     art.sounds = named.map(|(name, clip)| (name, clips.add(clip))).collect();
     for ((name, face), (_, atlas)) in FACES.into_iter().zip(read.atlases) {

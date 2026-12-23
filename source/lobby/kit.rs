@@ -3,9 +3,11 @@
 
 mod drop_down;
 mod tabs;
+mod word;
 
 pub use drop_down::{ListPlace, ListStyle, OpenLists, Silent, open_list};
 pub use tabs::{Tab, over, tab};
+pub use word::word;
 
 use super::art::{Picture, StandIn};
 use crate::{
@@ -221,15 +223,20 @@ pub fn quiet_colors(shades: Shades) -> impl Bundle {
     )
 }
 
-/// `UiButtonKids`: one colour with dark edges and a text that fits into it. Text with several
-/// lines keeps its size.
+/// `UiButtonKids`: one colour with dark edges and a text that fits into it.
 pub fn button(
     action: impl Component,
     text: &str,
-    [width, height]: [f32; 2],
+    size: [f32; 2],
     letters: f32,
     color: Color,
 ) -> impl Bundle {
+    let colors = button_colors(Shades::new(color, BUTTONS));
+    (action, colors, plate(text, size, letters))
+}
+
+/// What a button looks like, but for its colour. Text with several lines keeps its size.
+pub fn plate(text: &str, [width, height]: [f32; 2], letters: f32) -> impl Bundle {
     let room = width - 8.0;
     let letters = if text.contains('\n') {
         letters
@@ -242,12 +249,7 @@ pub fn button(
     } else {
         caption.fitting(room, 12.0)
     };
-    (
-        action,
-        centered(width, height),
-        button_colors(Shades::new(color, BUTTONS)),
-        children![edges(), caption],
-    )
+    (centered(width, height), children![edges(), caption])
 }
 
 /// `Gloss`.
