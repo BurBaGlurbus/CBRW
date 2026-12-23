@@ -4,6 +4,7 @@
 use super::{
     import::{MapEntry, ensure_catalog},
     scene::{self, LoadedMap, MapAssets},
+    sky_preview,
 };
 use crate::{
     AppMode,
@@ -160,7 +161,10 @@ pub fn install(app: &mut App) -> io::Result<()> {
             ),
         );
 
-    if std::env::args_os().any(|s| s == "--map-preview") {
+    let has = |flag: &str| std::env::args_os().any(|arg| arg == flag);
+    if has("--sky-preview") {
+        app.add_systems(Update, sky_preview::preview.run_if(in_state(AppMode::Map)));
+    } else if has("--map-preview") {
         app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
     }
     Ok(())

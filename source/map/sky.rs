@@ -85,6 +85,13 @@ pub struct SkyMaterial {
     picture: Option<Handle<Image>>,
 }
 
+impl SkyMaterial {
+    /// For how many seconds the picture has been turning.
+    pub fn age(&self, time: &Time) -> f32 {
+        time.elapsed_secs_wrapped() - self.look.start
+    }
+}
+
 impl Material for SkyMaterial {
     fn vertex_shader() -> ShaderRef {
         "embedded://CBRW/map/sky.wesl".into()
@@ -290,6 +297,21 @@ mod tests {
         assert_eq!(picture.texture_descriptor.size.depth_or_array_layers, 6);
         let view = picture.texture_view_descriptor.unwrap();
         assert_eq!(view.dimension, Some(TextureViewDimension::Cube));
+    }
+
+    #[test]
+    fn it_turns_from_the_start_of_the_map_on() {
+        let sky = Sky {
+            picture: cube(vec![0; 96], 4),
+            ..Sky::from(day())
+        };
+        let (mut app, material) = shown(sky, CompressedImageFormats::BC);
+        assert!(material.picture.is_some());
+        assert_eq!(material.look.tint, Vec3::new(0.75, 1.0, 1.25));
+        assert_eq!(material.age(app.world().resource::<Time>()), 0.0);
+        app.update();
+        let age = material.age(app.world().resource::<Time>());
+        assert!((age - 0.2).abs() < 1e-4, "{age}");
     }
 
     #[test]
