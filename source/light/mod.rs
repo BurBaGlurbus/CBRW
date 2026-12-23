@@ -9,8 +9,6 @@
 mod formula;
 pub mod preview;
 
-pub use formula::finish;
-
 use crate::shadow::move_casters;
 use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages, embedded_asset, uuid_handle},

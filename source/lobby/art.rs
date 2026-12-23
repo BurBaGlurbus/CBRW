@@ -7,6 +7,7 @@ use crate::{
     map::import::{ensure_map_imported, has_format, is_map_imported, python},
     sound::{PcmClip, decode_pcm_chunk},
     ui::{
+        canvas::PICTURE_FORMAT,
         caption::{Face, MoreFonts},
         copies::with_smaller_copies,
         menu::FontData,
@@ -16,7 +17,7 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{CompressedImageFormats, ImageSampler, ImageType},
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{Extent3d, TextureDimension},
 };
 use fps_controller::net::{loot::Rarity, tables::MAPS, wardrobe::Kind};
 use serde::Deserialize;
@@ -332,9 +333,8 @@ fn without_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
         height,
         depth_or_array_layers: 1,
     };
-    let format = TextureFormat::Rgba8UnormSrgb;
     let usage = RenderAssetUsages::RENDER_WORLD;
-    let mut image = Image::new(size, TextureDimension::D2, pixels, format, usage);
+    let mut image = Image::new(size, TextureDimension::D2, pixels, PICTURE_FORMAT, usage);
     image.sampler = ImageSampler::linear();
     image
 }
@@ -343,11 +343,12 @@ fn without_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
 pub fn map_picture(map: i32) -> Option<Image> {
     let file = folder().join(format!("maps/{map}.png"));
     let bytes = fs::read(file).ok()?;
+    let is_light = false;
     Image::from_buffer(
         &bytes,
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
-        true,
+        is_light,
         ImageSampler::linear(),
         RenderAssetUsages::RENDER_WORLD,
     )

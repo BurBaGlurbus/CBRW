@@ -13,6 +13,7 @@ use super::{
     treatment::{Samples, Still, Treatment},
 };
 use bevy::{
+    camera::{CompositingSpace, NormalizedRenderTarget},
     core_pipeline::prepass::ViewPrepassTextures,
     ecs::query::QueryData,
     prelude::*,
@@ -21,7 +22,7 @@ use bevy::{
         extract_component::DynamicUniformIndex,
         render_resource::TextureView,
         renderer::{RenderAdapter, RenderDevice, ViewQuery},
-        view::{ViewDepthStencilTexture, ViewTarget},
+        view::{ResolvedCompositingSpace, ViewDepthStencilTexture, ViewTarget},
     },
 };
 
@@ -121,21 +122,34 @@ impl Steps {
     }
 }
 
-/// Bevy would put the colour behind everything else into the picture as light.
-pub fn fill_with_written_colours(
-    mut eyes: Query<&mut ExtractedCamera, With<Treatment>>,
+/// The picture holds written colours to the end, and the interface is mixed with them. Bevy knows
+/// such pictures (`CompositingSpace::Srgb`): it fills them with a written colour at first, and its last
+/// pass turns them into light for the window. But it has them for flat cameras only, because its own
+/// materials write light.
+pub fn keep_written_colours(
+    mut eyes: Query<(&mut ExtractedCamera, &mut ResolvedCompositingSpace), With<Treatment>>,
     everywhere: Res<ClearColor>,
 ) {
-    for mut camera in &mut eyes {
-        let color = match camera.clear_color {
-            ClearColorConfig::None => continue,
-            ClearColorConfig::Default => everywhere.0,
-            ClearColorConfig::Custom(color) => color,
-        };
-        let [red, green, blue, alpha] = color.to_srgba().to_f32_array();
-        let written = Color::linear_rgba(red, green, blue, alpha);
-        camera.clear_color = ClearColorConfig::Custom(written);
+    for (mut camera, mut space) in &mut eyes {
+        if let Some(NormalizedRenderTarget::Window(_)) = camera.target {
+            space.0 = Some(CompositingSpace::Srgb);
+        } else {
+            // This one hangs in a window of the interface, which wants written colours as well. So
+            // the last pass must not touch them, and only the first colour needs help.
+            camera.clear_color = written(camera.clear_color, everywhere.0);
+        }
     }
+}
+
+/// Bevy takes it for light and puts these numbers into the picture as they are.
+fn written(color: ClearColorConfig, everywhere: Color) -> ClearColorConfig {
+    let color = match color {
+        ClearColorConfig::None => return color,
+        ClearColorConfig::Default => everywhere,
+        ClearColorConfig::Custom(color) => color,
+    };
+    let [red, green, blue, alpha] = color.to_srgba().to_f32_array();
+    ClearColorConfig::Custom(Color::linear_rgba(red, green, blue, alpha))
 }
 
 /// A camera and what it has drawn.

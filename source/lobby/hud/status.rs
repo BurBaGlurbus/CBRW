@@ -9,6 +9,7 @@ use crate::{
         kit::{black, covering, glass, placed, rgb, shown, sized, white},
     },
     ui::{
+        canvas::Dial,
         caption::{Caption, Face},
         menu::unit,
     },
@@ -22,13 +23,10 @@ use fps_controller::{
     },
     online::{Online, OnlineNews},
 };
-use std::f32::consts::TAU;
 
 const RED_EDGES: Color = rgb(0x730000);
 const HEALTH: Color = rgb(0x40FF00);
 const RING: f32 = 85.0;
-/// `HollowCircle`: the ring is 51 of the 500 pixels wide.
-const RING_WIDTH: f32 = RING * 51.0 / 500.0;
 /// Width and height of the places for the ring and the microphone.
 const CORNER: f32 = 100.0;
 
@@ -175,33 +173,15 @@ fn spawn_health(row: &mut ChildSpawnerCommands) {
         ));
         place.spawn((
             Health(FULL_HEALTH as f32),
+            Picture("ring"),
+            Dial(1.0),
             Pickable::IGNORE,
-            Node {
-                border: UiRect::all(unit(RING_WIDTH)),
-                border_radius: BorderRadius::MAX,
-                ..ring
-            },
-            health_ring(1.0),
+            tint(HEALTH),
+            ring,
         ));
         let number = Caption::new("", 32.0, Color::WHITE).face(Face::Item);
         place.spawn((HealthNumber, number));
     });
-}
-
-/// The ring fills from the top against the clock.
-fn health_ring(share: f32) -> BorderGradient {
-    let start = TAU * (1.0 - share.clamp(0.0, 1.0));
-    let stop = |color, angle| AngularColorStop::new(color, angle);
-    let empty = HEALTH.with_alpha(0.0);
-    BorderGradient::from(ConicGradient::new(
-        UiPosition::CENTER,
-        vec![
-            stop(empty, 0.0),
-            stop(empty, start),
-            stop(HEALTH, start),
-            stop(HEALTH, TAU),
-        ],
-    ))
 }
 
 /// `TopRightStatusUi`: the clock, those to be afraid of, and the others.
@@ -273,7 +253,7 @@ fn health(round: &Round) -> f32 {
 fn show_health(
     time: Res<Time<Real>>,
     online: Res<Online>,
-    mut rings: Query<(&mut Health, &mut BorderGradient)>,
+    mut rings: Query<(&mut Health, &mut Dial)>,
     mut numbers: Query<&mut Caption, With<HealthNumber>>,
 ) {
     let Some(goal) = online.round().map(health) else {
@@ -286,7 +266,7 @@ fn show_health(
             Caption::set(&mut number, &text, Color::WHITE);
         }
         if (next - health.0).abs() > 0.001 {
-            *ring = health_ring(next / FULL_HEALTH as f32);
+            ring.0 = next / FULL_HEALTH as f32;
             health.0 = next;
         }
     }

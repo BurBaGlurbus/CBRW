@@ -3,9 +3,9 @@
 //!
 //! The original computes with colours as they are written on the screen, and so does everything here:
 //! all shaders of the world end with `finish` of `source/light/finish.wesl`, which puts such a
-//! colour into the picture, and all steps go on with them. The last one turns the picture into
-//! light, because Bevy draws the interface on it in light. A material or a camera of Bevy's own
-//! does not fit to that, which the tests watch over.
+//! colour into the picture, and all steps go on with them. The interface is mixed with them, too
+//! (`crate::ui::canvas`), and only then the picture is turned into light for the screen. A material
+//! or a camera of Bevy's own does not fit to that, which the tests watch over.
 
 mod art;
 mod bloom;
@@ -20,7 +20,7 @@ mod profile;
 mod reference;
 mod steps;
 #[cfg(test)]
-mod studio;
+pub mod studio;
 #[cfg(test)]
 mod tests;
 mod treatment;
@@ -89,7 +89,7 @@ fn install_steps(app: &mut App) {
         .add_systems(ExtractSchedule, numbers::extract)
         .add_systems(
             Render,
-            steps::fill_with_written_colours
+            steps::keep_written_colours
                 .in_set(RenderSystems::PrepareViews)
                 .before(prepare_view_targets),
         )

@@ -21,6 +21,7 @@ use super::{
 use crate::{
     effect::picture::{self, Lens},
     ui::{
+        canvas::PICTURE_FORMAT,
         caption::{Caption, Face},
         fade::Wait,
         menu::unit,
@@ -36,7 +37,6 @@ use bevy::{
         pointer::{PointerId, PointerLocation},
     },
     prelude::*,
-    render::render_resource::TextureFormat,
     window::PrimaryWindow,
 };
 use fps_controller::net::{
@@ -282,8 +282,8 @@ fn furnish(
     }
 
     let [width, height] = PICTURE;
-    let format = TextureFormat::Rgba8UnormSrgb;
-    let picture = images.add(Image::new_target_texture(width, height, format, None));
+    let picture = Image::new_target_texture(width, height, PICTURE_FORMAT, None);
+    let picture = images.add(picture);
     for mut photo in &mut photos {
         photo.image = picture.clone();
     }

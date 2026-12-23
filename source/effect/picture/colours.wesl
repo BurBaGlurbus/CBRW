@@ -1,6 +1,5 @@
 // The original computes with colours as they are written on the screen (`m_ActiveColorSpace` is
-// gamma). Bevy's interface and the screen want light, so the finished picture is turned into it at
-// the very end. Beyond white both curves go on.
+// gamma), and makes light out of them only for the bloom. Beyond white both curves go on.
 
 fn to_light(written: vec3<f32>) -> vec3<f32> {
     let color = max(written, vec3<f32>(0.0));

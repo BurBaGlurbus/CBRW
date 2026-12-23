@@ -1,5 +1,6 @@
 //! Smaller copies of pictures (mipmaps), for pictures that show far smaller than they are.
 
+use super::canvas::PICTURE_FORMAT;
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
@@ -7,10 +8,10 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-/// Makes a picture out of its pixels and adds copies of half the size, a quarter and so on.
+/// Makes a picture of the interface out of its pixels and adds copies of half the size, a quarter
+/// and so on.
 pub fn with_smaller_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
-    let format = TextureFormat::Rgba8UnormSrgb;
-    with_copies(pixels, [width, height], format, u32::MAX, average)
+    with_copies(pixels, [width, height], PICTURE_FORMAT, u32::MAX, average)
 }
 
 /// The same for a square picture that has one number for each pixel, with only so many copies.

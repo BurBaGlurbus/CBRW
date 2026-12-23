@@ -1,12 +1,16 @@
 //! A camera without a window, for tests. It takes a picture that the test hands it, or sees what the
-//! test puts in front of it, and gives the finished picture back.
+//! test puts in front of it, and gives the finished picture back, with the interface on it. All
+//! colours are as they are written.
 
 use super::{
     art::Art,
     install_steps,
     treatment::{Lens, Treatment, camera},
 };
-use crate::ui::shaders::{self, Missing};
+use crate::ui::{
+    canvas,
+    shaders::{self, Missing},
+};
 use bevy::{
     anti_alias::AntiAliasPlugin,
     asset::RenderAssetUsages,
@@ -34,8 +38,6 @@ use bevy::{
         view::ViewTarget,
     },
     tasks::tick_global_task_pools_on_main_thread,
-    ui::UiPlugin,
-    ui_render::UiRenderPlugin,
     window::ExitCondition,
     winit::WinitPlugin,
 };
@@ -123,8 +125,6 @@ fn new_app() -> App {
         .disable::<PipelinedRenderingPlugin>()
         .disable::<PostProcessPlugin>()
         .disable::<AntiAliasPlugin>()
-        .disable::<UiPlugin>()
-        .disable::<UiRenderPlugin>()
         .disable::<WinitPlugin>()
         .disable::<AudioPlugin>()
         .disable::<LogPlugin>();
@@ -139,6 +139,7 @@ fn new_app() -> App {
         );
     shaders::install(&mut app);
     install_steps(&mut app);
+    canvas::install(&mut app);
     app.sub_app_mut(RenderApp).add_systems(
         Core3d,
         hang_up
@@ -253,8 +254,29 @@ impl Studio {
             .id()
     }
 
+    /// Lays something of the interface over the picture.
+    pub fn cover(&mut self, node: impl Bundle) -> Entity {
+        let camera = UiTargetCamera(self.camera);
+        self.app.world_mut().spawn((camera, node)).id()
+    }
+
+    /// Keeps a picture for the interface.
+    pub fn keep(&mut self, picture: Image) -> Handle<Image> {
+        let world = self.app.world_mut();
+        world.resource_mut::<Assets<Image>>().add(picture)
+    }
+
+    pub fn remove(&mut self, thing: Entity) {
+        self.app.world_mut().despawn(thing);
+    }
+
+    /// Changes something that is there already.
+    pub fn change(&mut self, thing: Entity, components: impl Bundle) {
+        self.app.world_mut().entity_mut(thing).insert(components);
+    }
+
     pub fn put(&mut self, thing: Entity, place: Transform) {
-        self.app.world_mut().entity_mut(thing).insert(place);
+        self.change(thing, place);
     }
 
     pub fn aim(&mut self, place: Transform, projection: PerspectiveProjection) {

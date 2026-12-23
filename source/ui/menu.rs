@@ -17,6 +17,7 @@ use crate::{
         MenuAudioHandles, PcmClip, UiSfxCooldown, decode_pcm_chunk, derive_hover_clip, play_btn_sfx,
     },
     ui::{
+        canvas::PICTURE_FORMAT,
         fade::{FadeState, UiFadeIn},
         hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
         snow::{self, SnowData},
@@ -457,7 +458,7 @@ fn load_ui_image(
         },
         TextureDimension::D2,
         data,
-        TextureFormat::Rgba8UnormSrgb,
+        PICTURE_FORMAT,
         RenderAssetUsages::default(),
     ))
 }
@@ -597,7 +598,7 @@ pub fn render_sdf_text(
         },
         TextureDimension::D2,
         out,
-        TextureFormat::Rgba8UnormSrgb,
+        PICTURE_FORMAT,
         RenderAssetUsages::default(),
     ));
     (handle, width as f32, height as f32)

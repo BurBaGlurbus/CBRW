@@ -64,10 +64,10 @@ fn with_noise(written: vec3<f32>, pixel: vec4<f32>) -> vec3<f32> {
     return written + sign(noise) * (1.0 - sqrt(1.0 - abs(noise))) / 255.0;
 }
 
-// The original's picture ends here in the 8 bits of the screen.
+// The original's picture ends here in the 8 bits of the screen, before the interface comes.
 fn finished(written: vec3<f32>, pixel: vec4<f32>) -> vec4<f32> {
     let seen = clamp(with_noise(written, pixel), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(to_light(seen), 1.0);
+    return vec4<f32>(round(255.0 * seen) / 255.0, 1.0);
 }
 
 // Something else comes between the bloom and the end.

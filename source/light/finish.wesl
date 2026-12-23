@@ -1,7 +1,7 @@
 // How colours get into the picture. Every shader that draws something in the world computes its
 // colour as it is written, like the original, and writes it as it is. So the picture holds written
-// colours, and mixes them like that (`m_ActiveColorSpace` is gamma). Only the last step of the
-// picture (`source/effect/picture`) turns them into light.
+// colours, and mixes them like that (`m_ActiveColorSpace` is gamma). Only Bevy's last pass turns them
+// into light for the screen, when the interface is on them (`source/effect/picture`).
 
 // The curve of sRGB, which the graphics card applies to the finished picture. Beyond white it goes
 // on, so that nothing is lost for the bloom.

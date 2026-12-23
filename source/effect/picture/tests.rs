@@ -16,22 +16,24 @@ use std::{fs, path::PathBuf};
 
 /// Where this module is.
 const HERE: &str = "source/effect/picture";
+/// The picture has half floats, whose last digit is worth this much of the 255 steps of the screen
+/// in its brighter half.
+const LAST_DIGIT: f32 = 255.0 / 2048.0;
 
 fn light(written: f32) -> f32 {
     Color::srgb(written, 0.0, 0.0).to_linear().red
 }
 
-/// As the screen shows it, from 0 to 255.
-fn shade(light: f32) -> f32 {
-    255.0 * Color::linear_rgb(light, 0.0, 0.0).to_srgba().red
+fn written(light: f32) -> f32 {
+    Color::linear_rgb(light, 0.0, 0.0).to_srgba().red
 }
 
-/// The picture that a camera makes out of these greys.
+/// The picture that a camera makes out of these greys. From here on they go from 0 to 255.
 fn develop(studio: &mut Studio, greys: &[f32]) -> Vec<f32> {
     let picture: Vec<_> = greys.iter().map(|&grey| [grey, grey, grey, 1.0]).collect();
     let developed = studio.develop(&picture);
     assert!(developed.iter().all(|pixel| pixel[3] == 1.0));
-    developed.iter().map(|pixel| pixel[1]).collect()
+    developed.iter().map(|pixel| 255.0 * pixel[1]).collect()
 }
 
 /// All files of the game's source whose names end like this, with what is in them.
@@ -76,8 +78,8 @@ fn colouring(shader: &str) -> impl Iterator<Item = &str> {
 fn everything_in_the_world_ends_with_the_colours_of_the_original() {
     let mut count = 0;
     for (path, shader) in sources("wesl") {
-        // The steps work with the whole picture.
-        if path.starts_with(HERE) {
+        // The steps work with the whole picture, and the interface is no part of the world.
+        if path.starts_with(HERE) || path.ends_with("ui/canvas.wesl") {
             continue;
         }
         for body in colouring(&shader) {
@@ -98,7 +100,34 @@ fn everything_in_the_world_ends_with_the_colours_of_the_original() {
     }
 }
 
-/// Nobody turns the picture of another camera into light.
+/// The interface has one shader for written colours. Bevy would draw all this with others, which mix
+/// light.
+#[test]
+fn nothing_of_the_interface_needs_another_shader() {
+    let shapes = [
+        ["Box", "Shadow"],
+        ["Background", "Gradient"],
+        ["Border", "Gradient"],
+        ["Ui", "Material"],
+        ["Material", "Node"],
+        ["NodeImageMode::", "Sliced"],
+        ["NodeImageMode::", "Tiled"],
+        ["Rgba8Unorm", "Srgb"],
+    ];
+    // It has a picture of its own, without an interface.
+    let known = ["source/light/preview.rs", "source/ui/canvas.rs"];
+    for (path, text) in sources("rs") {
+        for shape in shapes.map(|parts| parts.concat()) {
+            let is_known = known.iter().any(|known| path.ends_with(known));
+            assert!(
+                is_known || !text.contains(&shape),
+                "{path:?}: `ui::canvas` knows no {shape}"
+            );
+        }
+    }
+}
+
+/// The picture of another camera would hold light, and be filled with it.
 #[test]
 fn every_camera_of_the_world_has_a_treatment() {
     let known = [HERE, "source/light/preview.rs"];
@@ -112,7 +141,7 @@ fn every_camera_of_the_world_has_a_treatment() {
 
 #[test]
 #[ignore = "needs a graphics card"]
-fn colours_leave_as_light() {
+fn colours_leave_as_they_are_written() {
     let mut studio = Studio::new([16, 16], Treatment::default());
     // Below the middle nothing shines.
     for (shines, count) in [(true, 128), (false, 256)] {
@@ -122,9 +151,8 @@ fn colours_leave_as_light() {
         });
         let greys: Vec<f32> = (0..256).map(|at| (at % count) as f32 / 255.0).collect();
         for (before, after) in greys.iter().zip(develop(&mut studio, &greys)) {
-            let after = shade(after);
             assert!(
-                (255.0 * before - after).abs() < 0.3,
+                (255.0 * before - after).abs() <= LAST_DIGIT,
                 "{before} became {after}"
             );
         }
@@ -134,11 +162,20 @@ fn colours_leave_as_light() {
 #[test]
 #[ignore = "needs a graphics card"]
 fn noise_moves_a_colour_by_less_than_the_screen_can_show() {
-    let mut studio = Studio::new([8, 8], Treatment::default());
+    const COUNT: u32 = 1024;
+    let mut studio = Studio::new([32, 32], Treatment::default());
+    // Everything between two colours of the screen. The noise says how many become the brighter
+    // one.
+    let between = (0..COUNT).map(|at| (102.0 + (at as f32 + 0.5) / COUNT as f32) / 255.0);
+    let between: Vec<f32> = between.collect();
     // `sign(n) * (1 - sqrt(1 - |n|))` for n = -1, -0.498, 0.498 and 1.
     for (noise, step) in [(0, -1.0), (64, -0.2915), (191, 0.2915), (255, 1.0)] {
         studio.redecorate(|art, images| art.set_noise(images, noise));
-        let moved = shade(develop(&mut studio, &[0.4; 64])[0]) - 102.0;
+        let seen = develop(&mut studio, &between);
+        let is_whole = |shade: &f32| (shade - shade.round()).abs() < 0.1;
+        assert!(seen.iter().all(is_whole), "{seen:?}");
+        let mean = seen.iter().sum::<f32>() / COUNT as f32;
+        let moved = mean - 102.5;
         assert!((moved - step).abs() < 0.05, "{noise} moved it by {moved}");
     }
 }
@@ -172,9 +209,9 @@ fn lamps_shine_as_on_the_processor() {
             let own = picture.pixels[place].to_array();
             let added = glow.pixels[place] * Vec3::new(2.0, 1.2, 1.0);
             for ((own, added), after) in own.into_iter().zip(added.to_array()).zip(pixel) {
-                let expected = shade((light(own) + added).min(1.0));
+                let expected = 255.0 * written((light(own) + added).min(1.0));
                 lit += usize::from(expected > 255.0 * own + 5.0);
-                let after = shade(*after);
+                let after = 255.0 * after;
                 let place = [place % 96, place / 96];
                 assert!(
                     (expected - after).abs() < 1.0,
@@ -217,12 +254,9 @@ fn plain() -> Treatment {
     }
 }
 
-/// How bright each pixel is written, from 0 to 1.
+/// How bright each pixel is, from 0 to 1.
 fn greys(picture: &[[f32; 4]]) -> Vec<f32> {
-    picture
-        .iter()
-        .map(|pixel| shade(pixel[1]) / 255.0)
-        .collect()
+    picture.iter().map(|pixel| pixel[1]).collect()
 }
 
 const EYE: Vec3 = Vec3::new(0.0, 1.6, 0.0);
@@ -287,14 +321,15 @@ fn corners_are_as_dark_as_on_the_processor() {
     assert!(darkest < 0.75, "nothing is darker than {darkest}");
     let mut studio = Studio::new(SIZE.to_array(), Treatment::default());
     build_the_room(&mut studio, GREY);
-    // The first of several samples does not lie in the middle of the pixel.
+    // Half of one is what the 255 steps of the screen take. The first of several samples does not
+    // lie in the middle of the pixel.
     for (msaa, has_prepass, tolerance, most) in [
-        (Msaa::Off, false, 0.5, 50),
-        (Msaa::Sample2, false, 1.5, 400),
-        (Msaa::Sample4, false, 1.5, 400),
-        (Msaa::Sample8, false, 1.5, 400),
-        (Msaa::Sample4, true, 1.5, 400),
-        (Msaa::Off, true, 0.5, 50),
+        (Msaa::Off, false, 1.0, 50),
+        (Msaa::Sample2, false, 2.0, 400),
+        (Msaa::Sample4, false, 2.0, 400),
+        (Msaa::Sample8, false, 2.0, 400),
+        (Msaa::Sample4, true, 2.0, 400),
+        (Msaa::Off, true, 1.0, 50),
     ] {
         studio.equip(msaa);
         if has_prepass {
@@ -353,7 +388,7 @@ fn the_upper_edge_is_darker_as_in_the_recording() {
 #[test]
 #[ignore = "needs a graphics card"]
 fn water_is_not_darkened() {
-    const WATER: f32 = 0.3;
+    const WATER: f32 = 0.2;
     let mut studio = Studio::new(SIZE.to_array(), Treatment::default());
     build_the_room(&mut studio, 0.4);
     // It meets both walls, where the corners would take light away from it.
@@ -681,9 +716,9 @@ fn a_kept_picture_is_shown_until_the_shaders_are_there() {
     let mut studio = Studio::new([8, 8], Treatment::default());
     let [old, new] = [0.2, 0.4].map(|grey| [grey; 64]);
     studio.equip(Still::Keeps);
-    assert!((shade(develop(&mut studio, &old)[0]) - 51.0).abs() < 0.3);
+    assert!((develop(&mut studio, &old)[0] - 51.0).abs() < 0.1);
     studio.equip(Still::Shows(UVec2::splat(8), Wait::default()));
-    assert!((shade(develop(&mut studio, &new)[0]) - 51.0).abs() < 0.3);
+    assert!((develop(&mut studio, &new)[0] - 51.0).abs() < 0.1);
     studio.equip(Still::Off);
-    assert!((shade(develop(&mut studio, &new)[0]) - 102.0).abs() < 0.3);
+    assert!((develop(&mut studio, &new)[0] - 102.0).abs() < 0.1);
 }

@@ -120,9 +120,9 @@ mod tests {
         let mut studio = Studio::new([16, 8], treatment);
         for (grey, pixel) in greys.iter().zip(studio.develop(&picture)) {
             let expected = written(graded(0.574_349 * light(*grey)));
-            let seen = written(pixel[1]);
-            let error = 255.0 * (expected - seen).abs();
-            assert!(error < 0.3, "{grey} became {seen}, not {expected}");
+            // It leaves in the 255 steps of the screen.
+            let error = 255.0 * (expected - pixel[1]).abs();
+            assert!(error < 0.8, "{grey} became {}, not {expected}", pixel[1]);
         }
     }
 
@@ -138,7 +138,10 @@ mod tests {
             thickness: 0.2 * GAME.thickness,
             ..GAME
         };
-        const GREY: f32 = 0.4;
+        const GREY: f32 = 0.8;
+        // The picture leaves in the 255 steps of the screen, so each number may be wrong by half of
+        // one of them.
+        const STEP: f32 = 1.0 / (255.0 * GREY);
         let mut studio = Studio::new([240, 160], Treatment::default());
         let plane = Plane3d::default().mesh().size(40.0, 40.0);
         let wall = Quat::from_rotation_x(FRAC_PI_2);
@@ -149,16 +152,18 @@ mod tests {
         let [once, twice, thin] = [&GAME, &TWICE, &THIN].map(|profile| {
             studio.treat(Treatment {
                 profile,
+                shines: false,
                 ..default()
             });
-            let greys = studio.look().into_iter().map(|pixel| written(pixel[1]));
+            let greys = studio.look().into_iter().map(|pixel| pixel[1]);
             greys.map(|grey| 1.0 - grey / GREY).collect::<Vec<f32>>()
         });
         let darkest = once.iter().copied().fold(0.0, f32::max);
         assert!(darkest > 0.1, "{darkest}");
         for (once, twice) in once.iter().zip(twice) {
             // What was found at several sizes is multiplied.
-            let expected = 2.0 * once - once * once - 0.01..2.0 * once + 0.01;
+            let error = 0.01 + 1.5 * STEP;
+            let expected = 2.0 * once - once * once - error..2.0 * once + error;
             assert!(expected.contains(&twice), "{once}, {twice}");
         }
         // Whatever is nearer than a thin thing hides less.

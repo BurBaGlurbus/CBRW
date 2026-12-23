@@ -3,12 +3,15 @@
 //! Sans, as in the original. A text with a letter that is missing there too uses a font of the
 //! system.
 
-use super::menu::{FontData, GlyphInfo, MenuFonts, sample_sdf, unit};
+use super::{
+    canvas::PICTURE_FORMAT,
+    menu::{FontData, GlyphInfo, MenuFonts, sample_sdf, unit},
+};
 use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages},
     picking::Pickable,
     prelude::*,
-    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    render::render_resource::{Extent3d, TextureDimension},
     text::{FontAtlasSet, FontSource, FontWeight, LineBreak, TextLayoutInfo},
     ui::UiSystems,
     window::PrimaryWindow,
@@ -800,7 +803,7 @@ impl Canvas {
             },
             TextureDimension::D2,
             self.into_bytes(),
-            TextureFormat::Rgba8UnormSrgb,
+            PICTURE_FORMAT,
             RenderAssetUsages::RENDER_WORLD,
         )
     }

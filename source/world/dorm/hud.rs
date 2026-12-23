@@ -1,7 +1,7 @@
 //! Positions use the reference recording's 1440p canvas, anchored to edges or center.
 use super::*;
-use crate::lobby::kit::black;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use crate::ui::canvas::PICTURE_FORMAT;
+use bevy::render::render_resource::{Extent3d, TextureDimension};
 
 #[derive(Component)]
 pub(super) struct Bar;
@@ -31,7 +31,7 @@ fn rgba(images: &mut Assets<Image>, width: u32, height: u32, data: Vec<u8>) -> H
         },
         TextureDimension::D2,
         data,
-        TextureFormat::Rgba8UnormSrgb,
+        PICTURE_FORMAT,
         RenderAssetUsages::default(),
     ))
 }
@@ -82,7 +82,7 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
     // Behind an item it is half as bright, and the lower quarter of that box fades away.
     let shade = |row: i32| {
         let strength = ((63.5 - row as f32) / 16.).min(1.);
-        (black(0.502 * strength).alpha() * 255.).round() as u8
+        (0.502 * strength * 255.).round() as u8
     };
     let fade = rgba(
         &mut images,
@@ -205,8 +205,7 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
                     s.spawn((
                         rect(137. - w, 10., w, 21.),
                         ImageNode {
-                            // Half of white over the colours of the wall, mixed as light.
-                            color: Color::srgba(1., 1., 1., if selected { 1. } else { 0.4 }),
+                            color: Color::srgba(1., 1., 1., if selected { 1. } else { 0.5 }),
                             ..ImageNode::new(digits[i].clone())
                         },
                     ));

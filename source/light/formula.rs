@@ -30,18 +30,6 @@ pub fn to_written(light: Vec3) -> Vec3 {
     })
 }
 
-/// The light that stands for what a surface adds to the picture, and the share that it takes away
-/// from the light behind it. Only the interface needs this: Bevy mixes it with the finished picture
-/// as light, and the original as written colours. The share is chosen so that the result is right
-/// over black and over white, for greys exactly.
-pub fn finish(written: Vec4) -> Vec4 {
-    let added = written.truncate();
-    let light = to_light(added);
-    let over_white = to_light((added + 1.0 - written.w).min(Vec3::ONE));
-    let share = 1.0 + light.min(Vec3::ONE) - over_white;
-    light.extend(share.element_sum() / 3.0)
-}
-
 /// What reaches a place of a surface.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Arriving {
@@ -397,22 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn the_interface_mixes_light_like_written_colours() {
-        for (shade, opacity) in [(1.0, 0.5), (0.3, 0.8), (0.0, 0.4), (0.7, 1.0)] {
-            for mix in [Mix::Blend, Mix::Veil, Mix::Add] {
-                let written = mixed(mix, Vec3::splat(shade), opacity);
-                let light = finish(written);
-                for behind in [0.0, 1.0] {
-                    let expected = (written.x + behind * (1.0 - written.w)).min(1.0);
-                    let found = light.x + to_light(Vec3::splat(behind)).x * (1.0 - light.w);
-                    let found = to_written(Vec3::splat(found)).x.min(1.0);
-                    assert!(
-                        (found - expected).abs() < 1e-3,
-                        "{written} over {behind}: {found}"
-                    );
-                }
-            }
-        }
+    fn light_becomes_the_same_colour_again() {
         for number in 0..=30 {
             let written = Vec3::splat(number as f32 / 10.0);
             assert!(

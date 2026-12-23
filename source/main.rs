@@ -86,6 +86,7 @@ fn main() -> std::io::Result<()> {
     sound::loudspeaker::open(&mut app, lobby::is_hidden());
     light::install(&mut app);
     effect::install(&mut app)?;
+    ui::canvas::install(&mut app);
 
     if test_level() {
         app.add_systems(Startup, spawn_player);

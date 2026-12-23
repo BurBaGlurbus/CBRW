@@ -15,7 +15,7 @@ use crate::{
         menu::unit,
     },
 };
-use bevy::{ecs::hierarchy::ChildSpawnerCommands, prelude::*};
+use bevy::{camera::CompositingSpace, ecs::hierarchy::ChildSpawnerCommands, prelude::*};
 use fps_controller::{
     net::tables::{net_map, net_mode},
     online::{Online, view::View},
@@ -67,6 +67,9 @@ fn spawn_camera(mut commands: Commands) {
             clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
         },
+        // The interface puts written colours into the picture (`crate::ui::canvas`). Cameras of the
+        // world see to that themselves.
+        CompositingSpace::Srgb,
         Msaa::Off,
     ));
 }

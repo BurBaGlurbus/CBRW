@@ -3,7 +3,6 @@
 
 use super::art::{Picture, StandIn};
 use crate::{
-    light::finish,
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
         caption::{self, Caption, Opacity, Side},
@@ -53,12 +52,9 @@ pub const fn rgb(hex: u32) -> Color {
     )
 }
 
-/// A translucent colour that covers what is behind it as in the original.
+/// A colour that takes the place of this share of what is behind it.
 pub fn glass(color: Color, alpha: f32) -> Color {
-    let added = color.to_srgba().to_vec3() * alpha;
-    let light = finish(added.extend(alpha));
-    let [red, green, blue] = (light.truncate() / light.w.max(1e-6)).to_array();
-    Color::linear_rgba(red, green, blue, light.w)
+    color.with_alpha(alpha)
 }
 
 pub fn black(alpha: f32) -> Color {
@@ -121,18 +117,15 @@ pub fn covering() -> Node {
     }
 }
 
-/// A black picture over the whole box. The original darkens colours as they are written, and
-/// leaves `(1 - darkness)^2.2` of the light behind them. Three layers come close to that.
+/// A black picture over the whole box.
 pub fn spawn_shade(parent: &mut ChildSpawnerCommands, picture: &'static str, darkness: f32) {
-    for share in [1.0, 1.0, 0.2] {
-        let color = Color::BLACK.with_alpha(share * darkness);
-        parent.spawn((
-            Picture(picture),
-            ImageNode { color, ..default() },
-            Pickable::IGNORE,
-            covering(),
-        ));
-    }
+    let color = black(darkness);
+    parent.spawn((
+        Picture(picture),
+        ImageNode { color, ..default() },
+        Pickable::IGNORE,
+        covering(),
+    ));
 }
 
 /// Its content stands one below the other, from the top.
@@ -848,28 +841,4 @@ pub fn install(app: &mut App) {
         // Texts are drawn after this.
         show_groups.before(caption::CaptionSystems),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// What the screen shows where a translucent colour lies over a grey, as it is written.
-    fn over(ground: f32, color: Color) -> f32 {
-        let light = Color::srgb(ground, ground, ground).to_linear().red;
-        let color = color.to_linear();
-        let mixed = light + (color.red - light) * color.alpha;
-        Color::linear_rgb(mixed, mixed, mixed).to_srgba().red
-    }
-
-    #[test]
-    fn translucent_colours_mix_as_in_the_original() {
-        for ground in [0.0, 0.25, 0.5, 1.0] {
-            assert!((over(ground, black(0.5)) - 0.5 * ground).abs() < 0.02);
-            // Light over a middle grey comes out up to 0.1 darker than in the original.
-            let goal = ground + (1.0 - ground) * 0.5;
-            assert!((over(ground, white(0.5)) - goal).abs() < 0.1);
-        }
-        assert_eq!(glass(rgb(0x730000), 0.0).alpha(), 0.0);
-    }
 }
