@@ -464,6 +464,8 @@ struct Reader {
     skinned: Vec<SkinVertex>,
     corners: Vec<u32>,
     clips: Vec<f32>,
+    /// Which materials have a relief. Their meshes have to say which way the texture lies.
+    reliefs: Vec<bool>,
     meshes: Vec<RawPart>,
     bind_poses: Vec<Vec<Mat4>>,
 }
@@ -489,6 +491,9 @@ fn read() -> io::Result<Read> {
     let words = |name: &str| -> io::Result<Vec<[u8; 4]>> {
         Ok(fs::read(folder.join(name))?.as_chunks().0.to_vec())
     };
+    let mut textures = Textures::new(folder.join("textures"));
+    let looks = contents.materials.iter();
+    let looks: Vec<Look> = looks.map(|paint| Look::new(paint, &mut textures)).collect();
     let corners = words("corners.bin")?.into_iter();
     let clips = words("clips.bin")?.into_iter();
     let mut reader = Reader {
@@ -496,6 +501,7 @@ fn read() -> io::Result<Read> {
         skinned: fs::read(folder.join("skinned.bin"))?.as_chunks().0.to_vec(),
         corners: corners.map(u32::from_le_bytes).collect(),
         clips: clips.map(f32::from_le_bytes).collect(),
+        reliefs: looks.iter().map(Look::has_normal_map).collect(),
         meshes: Vec::new(),
         bind_poses: Vec::new(),
     };
@@ -519,12 +525,8 @@ fn read() -> io::Result<Read> {
     let pieces = pieces.collect::<io::Result<_>>()?;
     let swing = reader.node_motion(&contents.swing)?;
 
-    let mut textures = Textures::new(folder.join("textures"));
-    let materials = contents.materials.iter();
     Ok(Read {
-        looks: materials
-            .map(|paint| Look::new(paint, &mut textures))
-            .collect(),
+        looks,
         wardrobe,
         clothes: contents.clothes,
         images: textures.images,
@@ -564,11 +566,15 @@ impl Reader {
         Ok(slice(&self.corners, first, count)?.to_vec())
     }
 
+    fn has_relief(&self, part: &PartData) -> bool {
+        self.reliefs.get(part.material) == Some(&true)
+    }
+
     fn parts(&mut self, parts: &[PartData]) -> io::Result<Parts> {
         let first = self.meshes.len();
         for part in parts {
             let vertices = slice(&self.vertices, part.vertices[0], part.vertices[1])?;
-            let mesh = build_mesh(vertices, self.corners(part)?, false);
+            let mesh = build_mesh(vertices, self.corners(part)?, self.has_relief(part));
             self.meshes.push(part.with(mesh));
         }
         Ok(first..self.meshes.len())
@@ -578,7 +584,7 @@ impl Reader {
         let first = self.meshes.len();
         for part in parts {
             let vertices = slice(&self.skinned, part.vertices[0], part.vertices[1])?;
-            let mesh = build_skin(vertices, self.corners(part)?);
+            let mesh = build_skin(vertices, self.corners(part)?, self.has_relief(part));
             self.meshes.push(part.with(mesh));
         }
         Ok(first..self.meshes.len())
@@ -724,7 +730,7 @@ impl PartData {
     }
 }
 
-fn build_skin(vertices: &[SkinVertex], corners: Vec<u32>) -> Mesh {
+fn build_skin(vertices: &[SkinVertex], corners: Vec<u32>, has_relief: bool) -> Mesh {
     let float = |vertex: &SkinVertex, at: usize| {
         f32::from_le_bytes([vertex[at], vertex[at + 1], vertex[at + 2], vertex[at + 3]])
     };
@@ -737,7 +743,7 @@ fn build_skin(vertices: &[SkinVertex], corners: Vec<u32>) -> Mesh {
         joints.push(array::from_fn(|number| joint(vertex, 32 + 2 * number)));
         weights.push(array::from_fn(|number| float(vertex, 40 + 4 * number)));
     }
-    build_mesh(&plain, corners, false)
+    build_mesh(&plain, corners, has_relief)
         .with_inserted_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
             VertexAttributeValues::Uint16x4(joints),
@@ -1034,6 +1040,13 @@ mod tests {
         assert_eq!(read.wardrobe.len(), 78);
         let parts = read.meshes.iter();
         assert!(parts.filter(|part| part.is_tinted).count() >= 78);
+        // Bat, bomb, pipe, stick, ball of fire, crab, the buckles of the backpacks and three
+        // hats, each hat also with the logo of a brand.
+        let parts = read.meshes.iter();
+        let in_relief = parts.filter(|part| read.looks[part.material].has_normal_map());
+        assert_eq!(in_relief.clone().count(), 19);
+        let mut meshes = in_relief.map(|part| &part.mesh);
+        assert!(meshes.all(|mesh| mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)));
         assert_eq!(read.player.motions.len(), Clip::Dance as usize + 1);
         assert_eq!(read.crab.node_motions.len(), 10);
         let mut swing = [Transform::IDENTITY];
