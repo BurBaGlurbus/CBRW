@@ -1,5 +1,5 @@
 //! Headless simulation checks of the controller's feel numbers.
-use avian3d::prelude::*;
+use avian3d::{collision::collider::contact_query, prelude::*};
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use fps_controller::controller::*;
 use fps_controller::shake::ShakePreset;
@@ -562,6 +562,107 @@ fn floor_seams_do_not_pop_player() {
         wall_end.z > 10.4,
         "wall at z=10.5 should block player, ended at z={:.2}",
         wall_end.z
+    );
+}
+
+/// Numbers for corners that already stand three by three.
+fn three_by_three(corners: &[Vec3]) -> Vec<[u32; 3]> {
+    let count = corners.len() as u32 / 3;
+    (0..count)
+        .map(|triangle| [0, 1, 2].map(|corner| triangle * 3 + corner))
+        .collect()
+}
+
+/// Where a wall stands in the middle of a floor, three triangles share an edge, and a sheet with
+/// two sides has every triangle twice. The floor carries a player all the same.
+#[test]
+fn a_mesh_keeps_all_its_triangles() {
+    let [left, right, back, front, top] = [
+        [-4.0, 10.0, 0.0],
+        [4.0, 10.0, 0.0],
+        [0.0, 10.0, -4.0],
+        [0.0, 10.0, 4.0],
+        [0.0, 14.0, 0.0],
+    ]
+    .map(Vec3::from);
+    let floor = [left, right, back];
+    let wall_on_a_floor = [[left, right, top], floor, [right, left, front]].concat();
+    let sheet = [[left, back, right], floor].concat();
+    for corners in [wall_on_a_floor, sheet] {
+        let triangles = three_by_three(&corners);
+        let mesh = build_solid_trimesh(corners, triangles).unwrap();
+        let (mut app, p) = app_at(Vec3::new(0.0, 12.0, -1.3));
+        app.world_mut()
+            .spawn((Transform::default(), RigidBody::Static, mesh));
+        run(&mut app, 0.5);
+        let height = pos(&app, p).y - 10.0;
+        assert!((height - RESTING).abs() < 0.01, "stands at {height}");
+    }
+}
+
+/// The triangles of all solid meshes of an imported map, corner by corner.
+fn meshes_of(map: &std::path::Path) -> Vec<Vec<Vec3>> {
+    let scene = std::fs::read(map.join("scene.json")).unwrap();
+    let scene: serde_json::Value = serde_json::from_slice(&scene).unwrap();
+    let numbers: Vec<f32> = std::fs::read(map.join("colliders.bin"))
+        .unwrap()
+        .chunks_exact(4)
+        .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+        .collect();
+    let colliders = scene["colliders"].as_array().unwrap().iter();
+    colliders
+        .filter(|collider| collider["shape"] == "mesh")
+        .map(|mesh| {
+            let [first, count] =
+                ["offset", "count"].map(|key| mesh[key].as_u64().unwrap() as usize);
+            let corners = numbers[first * 3..(first + count) * 3].chunks_exact(3);
+            corners.map(Vec3::from_slice).collect()
+        })
+        .collect()
+}
+
+/// A little ball just above every floor triangle has to feel ground below it.
+#[test]
+#[ignore = "requires imported maps"]
+fn no_floor_of_the_maps_has_a_hole() {
+    let mut holes = Vec::new();
+    for map in std::fs::read_dir("target/maps").unwrap() {
+        let map = map.unwrap().path();
+        if !map.join("colliders.bin").exists() {
+            continue;
+        }
+        for corners in meshes_of(&map) {
+            let mesh = build_solid_trimesh(corners.clone(), three_by_three(&corners)).unwrap();
+            for triangle in corners.chunks_exact(3) {
+                let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
+                let area = (b - a).cross(c - a) * 0.5;
+                if area.length() < 0.01 || area.normalize().y < 0.7 {
+                    continue;
+                }
+                let place = (a + b + c) / 3.0 + area.normalize() * 0.005;
+                let mut ground = Vec::new();
+                contact_query::contact_manifolds(
+                    &Collider::sphere(0.01),
+                    place,
+                    Quat::IDENTITY,
+                    &mesh,
+                    Vec3::ZERO,
+                    Quat::IDENTITY,
+                    0.0,
+                    &mut ground,
+                );
+                if !ground.iter().any(|contact| contact.normal.y < -0.5) {
+                    holes.push((map.file_name().unwrap().to_owned(), place, area.length()));
+                }
+            }
+        }
+    }
+    let area: f32 = holes.iter().map(|hole| hole.2).sum();
+    assert!(
+        holes.is_empty(),
+        "{} holes, {area} m2, for example {:?}",
+        holes.len(),
+        &holes[..holes.len().min(5)]
     );
 }
 

@@ -21,7 +21,7 @@
 //! Every vector from the game is mirrored on Z. Yaw and pitch keep Bevy's sign
 //! convention (mouse right turns right, mouse up looks up).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 
 use avian3d::prelude::*;
@@ -755,7 +755,12 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
 /// Welds coincident vertices (0.1 mm tolerance), removes degenerate triangles,
 /// and builds a triangle-mesh collider with `TrimeshFlags::FIX_INTERNAL_EDGES`
 /// so sliding across flat/coplanar floor triangle edges never triggers ghost
-/// upward bumps. Falls back cleanly for non-manifold map meshes.
+/// upward bumps.
+///
+/// Parry could also delete triangles that do not belong to a closed surface. The
+/// maps are full of those: walls that stand in the middle of a floor, so that
+/// three triangles share an edge, and sheets with a front and a back. Deleting
+/// them left 986 holes in all maps, 170 of them in floors.
 pub fn build_solid_trimesh(vertices: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Option<Collider> {
     if vertices.is_empty() || indices.is_empty() {
         return None;
@@ -779,6 +784,7 @@ pub fn build_solid_trimesh(vertices: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Optio
     }
 
     let mut clean_tris: Vec<[u32; 3]> = Vec::with_capacity(indices.len());
+    let mut known = HashSet::with_capacity(indices.len());
     for [a, b, c] in indices {
         let (Some(&ia), Some(&ib), Some(&ic)) = (
             remap.get(a as usize),
@@ -796,26 +802,17 @@ pub fn build_solid_trimesh(vertices: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Optio
         if (vb - va).cross(vc - va).length_squared() < 1e-10 {
             continue;
         }
-        clean_tris.push([ia, ib, ic]);
+        // The same triangle twice, looking the same way.
+        let turned = [[ia, ib, ic], [ib, ic, ia], [ic, ia, ib]];
+        if known.insert(turned.into_iter().min()) {
+            clean_tris.push([ia, ib, ic]);
+        }
     }
     if clean_tris.is_empty() {
         return None;
     }
 
-    let preferred = TrimeshFlags::FIX_INTERNAL_EDGES
-        | TrimeshFlags::DELETE_BAD_TOPOLOGY_TRIANGLES
-        | TrimeshFlags::DELETE_DEGENERATE_TRIANGLES
-        | TrimeshFlags::DELETE_DUPLICATE_TRIANGLES;
-    if let Ok(col) =
-        Collider::try_trimesh_with_config(welded_verts.clone(), clean_tris.clone(), preferred)
-    {
-        return Some(col);
-    }
-    let fallback = TrimeshFlags::MERGE_DUPLICATE_VERTICES
-        | TrimeshFlags::DELETE_DEGENERATE_TRIANGLES
-        | TrimeshFlags::DELETE_DUPLICATE_TRIANGLES;
-    Collider::try_trimesh_with_config(welded_verts.clone(), clean_tris.clone(), fallback)
-        .or_else(|_| Collider::try_trimesh(welded_verts, clean_tris))
+    Collider::try_trimesh_with_config(welded_verts, clean_tris, TrimeshFlags::FIX_INTERNAL_EDGES)
         .ok()
 }
 
