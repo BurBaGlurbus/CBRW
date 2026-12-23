@@ -146,7 +146,8 @@ enum Room {
     Free,
     /// Longer lines break here, and the text always takes the whole width.
     Lines { width: f32 },
-    /// A longer line gets smaller letters, down to this size.
+    /// A longer line gets smaller letters, down to this size. If that is not enough, it ends
+    /// with an ellipsis.
     Fit { width: f32, smallest: f32 },
     /// Longer lines break, and too many lines get smaller letters.
     Block { box_size: Vec2, smallest: f32 },
@@ -370,13 +371,6 @@ fn set_letters<'a>(fonts: &Fonts<'a>, caption: &Caption, size: f32) -> Option<Ve
         letters.push(Letter { x: pen, ..letter });
         pen = next;
     }
-    if let Room::Cut { width } = caption.room {
-        let width = width * size / caption.size;
-        if line_width(&letters) > width {
-            let dots = letter(fonts, ELLIPSIS, size, Color::WHITE);
-            cut(&mut letters, dots, spacing, width);
-        }
-    }
     Some(letters)
 }
 
@@ -541,8 +535,18 @@ impl Cell {
 
 /// Places the letters of a text whose units are `scale` large. `None` if one of them is missing.
 pub(super) fn lay_out<'a>(fonts: &Fonts<'a>, caption: &Caption, scale: f32) -> Option<Layout<'a>> {
+    // A line that has been made to fit is as wide as its room, and rounding must not cost it a
+    // letter.
+    const NEARLY: f32 = 1.001;
     let letter_size = fitting_size(fonts, caption)? * scale;
-    let letters = set_letters(fonts, caption, letter_size)?;
+    let mut letters = set_letters(fonts, caption, letter_size)?;
+    if let Some(width) = caption.longest_line().map(|width| NEARLY * width * scale)
+        && line_width(&letters) > width
+    {
+        let dots = letter(fonts, ELLIPSIS, letter_size, Color::WHITE);
+        let spacing = caption.letter_spacing() * letter_size;
+        cut(&mut letters, dots, spacing, width);
+    }
     let widest = caption.width().map(|width| width * scale);
     let lines = break_lines(&letters, widest);
     let width = widest.unwrap_or_else(|| {
@@ -1117,15 +1121,37 @@ mod tests {
         let fonts = fonts(&font);
         let count = |text: &str, size: f32| {
             let caption = Caption::new(text, 0.4, Color::WHITE).cut(1.1);
-            let letters = set_letters(&fonts, &caption, size).unwrap();
-            assert!(line_width(&letters) <= 1.1 * size / 0.4);
-            letters.len()
+            let layout = lay_out(&fonts, &caption, size / 0.4).unwrap();
+            assert!(layout.size.x <= 1.1 * size / 0.4);
+            layout.letters.len()
         };
         // Five letters have room. The last one is the ellipsis if there are more.
         for size in [0.4, 1.0, 38.0, 128.0] {
             assert_eq!(count("abab", size), 4);
             assert_eq!(count("ababa", size), 5);
             assert_eq!(count("abababab", size), 5);
+        }
+    }
+
+    #[test]
+    fn a_line_whose_letters_cannot_get_smaller_is_cut() {
+        let font = font("ab…");
+        let fonts = fonts(&font);
+        for scale in [0.71, 1.0, 1.333] {
+            for (number, size, left) in [
+                (10, 20.0, 10),
+                (13, 15.385, 13),
+                (20, 10.0, 20),
+                // The last one is the ellipsis.
+                (21, 10.0, 20),
+                (32, 10.0, 20),
+            ] {
+                let caption = Caption::new("a".repeat(number), 20.0, Color::WHITE);
+                let layout = lay_out(&fonts, &caption.fitting(100.0, 10.0), scale).unwrap();
+                assert_eq!(layout.letters.len(), left, "{number} letters");
+                assert!((layout.letter_size / scale - size).abs() < 0.001);
+                assert!((layout.size.x / scale - 100.0).abs() < 0.01);
+            }
         }
     }
 
