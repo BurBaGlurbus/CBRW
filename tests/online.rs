@@ -16,7 +16,9 @@ use fps_controller::net::tables::ModeKind;
 use fps_controller::net::transport::Incoming;
 use fps_controller::online::MapCue;
 use fps_controller::online::Online;
+use fps_controller::online::aim::{Bones, HURT_BOXES};
 use fps_controller::online::combat::{CombatCue, Snowball};
+use fps_controller::online::others::OtherPlayerModel;
 use fps_controller::online::things::DroppedItem;
 use fps_controller::online::view::View;
 use fps_controller::voice::microphone::Pieces;
@@ -411,6 +413,55 @@ fn a_revolver_hits_beside_the_aim_and_throws_the_shooter_back() {
     assert!(matches!(game.map_cues(), [MapCue::Bounced { .. }]));
     let velocity = game.get::<LinearVelocity>().0;
     assert!((velocity.z - 8.0).abs() < 1.0, "{velocity}");
+}
+
+/// The boxes hang on the bones of the figure, wherever its motion takes them.
+#[test]
+fn a_shot_hits_a_body_where_it_is_seen() {
+    let mut game = Game::practice(&[FRIEND]);
+    game.wait_for_everybody();
+    // Too far beside the aim for a body that stands still.
+    let beside = Vec3::new(1.5, STANDING, 10.0);
+    game.bots[0].go_to(beside);
+    arm(&mut game, PISTOL);
+    let shoot = |game: &mut Game| {
+        // The recoil of the last shot is over by then.
+        game.run(2.0);
+        game.stand_at(0.0, 0.0);
+        game.forget_cues();
+        game.click(MouseButton::Left);
+        game.frame();
+        game.cues().iter().find_map(|cue| match cue {
+            CombatCue::Hurt { damage, place, .. } => Some((*damage, *place)),
+            _ => None,
+        })
+    };
+    assert_eq!(shoot(&mut game), None);
+
+    game.run(2.0);
+    game.stand_at(0.0, 0.0);
+    game.frame();
+    let eyes = game.camera();
+    let ahead = eyes.translation + eyes.forward() * 10.0;
+    let world = game.app.world_mut();
+    let mut models = world.query::<(Entity, &OtherPlayerModel)>();
+    let model = models.iter(world).find(|(_, model)| model.0 == FRIEND);
+    let model = model.unwrap().0;
+    let aim_at = |game: &mut Game, name: &str| {
+        let hurt_box = HURT_BOXES.iter().find(|hurt_box| hurt_box.bone == name);
+        let world = game.app.world_mut();
+        let mut bone = |place| world.spawn(Transform::from_translation(place)).id();
+        let near = bone(ahead - hurt_box.unwrap().center);
+        let far = bone(vector(beside));
+        let bones = Bones::find(|bone| Some(if bone == name { near } else { far }));
+        world.entity_mut(model).insert(bones.unwrap());
+        shoot(game).unwrap_or_else(|| panic!("{name} is in the way"))
+    };
+    let (chest, place) = aim_at(&mut game, "Upper Chest");
+    assert!(place.distance(ahead) < 1.0, "{place}, {ahead}");
+    let (head, _) = aim_at(&mut game, "Head");
+    let (leg, _) = aim_at(&mut game, "Leg.L");
+    assert_eq!((head, leg), (2 * chest, chest * 3 / 4));
 }
 
 #[test]

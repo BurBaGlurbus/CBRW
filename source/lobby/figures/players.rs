@@ -28,6 +28,7 @@ use fps_controller::{
     },
     online::{
         Online, OnlineNews,
+        aim::Bones,
         others::{Footing, OtherPlayerModel},
         own::Absent,
     },
@@ -160,7 +161,11 @@ fn make_dolls(
     };
     for entity in &bare {
         let doll = Doll::new(models, &mut commands, entity);
+        let bones = Bones::find(|bone| Some(doll.puppet.nodes[models.player.node(bone)?]));
         commands.entity(entity).insert(doll);
+        if let Some(bones) = bones {
+            commands.entity(entity).insert(bones);
+        }
     }
 }
 

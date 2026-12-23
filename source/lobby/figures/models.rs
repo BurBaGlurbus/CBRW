@@ -1140,9 +1140,10 @@ pub fn read_corners(skins: &[&str], pose: impl Fn(&Figure) -> Vec<Mat4>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{human::tests::check_stored_body, moves::Clip},
+        super::{human::tests::check_stored_body, moves::Clip, skeleton::Skeleton},
         *,
     };
+    use fps_controller::online::aim::HURT_BOXES;
 
     /// A corner of a skin that hangs on these joints.
     fn corner(joints: [u16; 4], weights: [f32; 4]) -> SkinVertex {
@@ -1240,6 +1241,23 @@ mod tests {
             });
             let found = 0.5 * (least + most);
             assert!(found.distance(middle) < 0.01, "{item}: {found}, {middle}");
+        }
+    }
+
+    /// Where weapons hit a body without a figure was read from the original's figure while it
+    /// stands. The boxes on the bones of this one have to be there, too.
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn a_figure_is_hit_where_it_stands() {
+        let player = read().unwrap().player;
+        let mut skeleton = Skeleton::new(&player);
+        let idle = player.motions[Clip::Idle as usize].at(0.0);
+        skeleton.stand(player.avatar.as_ref().unwrap(), &idle);
+        for hurt_box in &HURT_BOXES {
+            let bone = player.node(hurt_box.bone).unwrap();
+            let center = skeleton.whole(bone) * hurt_box.center;
+            let away = center.distance(hurt_box.standing);
+            assert!(away < 0.05, "{}: {center}, {away} m", hurt_box.bone);
         }
     }
 

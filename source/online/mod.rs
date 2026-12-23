@@ -5,7 +5,7 @@
 //! The game inserts [`Online`] when it is in a lobby, builds the maps that [`OnlineNews`]
 //! asks for and removes the resource again when the lobby is over.
 
-mod aim;
+pub mod aim;
 pub mod combat;
 pub mod controls;
 pub mod doors;
