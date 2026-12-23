@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 const FRICTION: f32 = 0.6;
 /// `Rigidbody.angularDrag`, and Unity's limit in radians per second.
 const SPIN_DRAG: f32 = 0.05;
-const FASTEST_SPIN: f32 = 7.0;
+pub(super) const FASTEST_SPIN: f32 = 7.0;
 
 /// The collider and the mass of an item's prefab.
 struct Body {

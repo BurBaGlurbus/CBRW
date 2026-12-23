@@ -4,9 +4,11 @@
 //! it in another thread while the loading screen shows.
 
 use super::{
+    air::{self, Air, AirData},
     grass::{self, Grass, GrassMaterial, Meadow},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
+    screen::{self, Screen, ScreenData},
     shield,
     sky::{self, Skies, Sky, SkyData},
     water,
@@ -102,6 +104,10 @@ struct SceneData {
     #[serde(default)]
     parts: Vec<PartData>,
     grass: Option<Grass>,
+    #[serde(default)]
+    air: AirData,
+    #[serde(default)]
+    screens: Vec<ScreenData>,
 }
 
 struct Batch {
@@ -130,6 +136,8 @@ pub struct LoadedMap {
     /// The other look of a part.
     open_looks: Vec<(usize, Look)>,
     grass: Option<Meadow>,
+    air: Air,
+    screens: Vec<(Screen, Transform)>,
     level: BuiltLevel,
 }
 
@@ -229,6 +237,8 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         color: fog.color,
         density: fog.density,
     };
+    let screens = scene.screens.into_iter();
+    let screens = screens.filter_map(|screen| screen.read(&folder)).collect();
     Ok(LoadedMap {
         id: scene.id,
         name: scene.name,
@@ -239,6 +249,8 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         fog: scene.fog.map(fog),
         lights: scene.lights,
         far_shadows: scene.far_shadows,
+        air: scene.air.prepare(&mut textures),
+        screens,
         textures: textures.images,
         batches,
         open_looks,
@@ -331,6 +343,9 @@ impl LoadedMap {
             let lights = [sun, self.ambient];
             grass.spawn(commands, &mut assets.meshes, &mut assets.grasses, lights);
         }
+        self.air
+            .spawn(commands, &assets.meshes, &images, &mut assets.paints);
+        screen::spawn(commands, self.screens);
         commands.insert_resource(looks);
         commands.insert_resource(walls);
         commands.insert_resource(light::ambient(self.ambient));
@@ -530,7 +545,9 @@ fn fade_shadows(slabs: Query<&Slab>, mut suns: Query<&mut DirectionalLight, With
 }
 
 pub fn install(app: &mut App) {
+    air::install(app);
     grass::install(app);
+    screen::install(app);
     shield::install(app);
     sky::install(app);
     water::install(app);

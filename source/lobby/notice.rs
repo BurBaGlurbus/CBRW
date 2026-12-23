@@ -6,8 +6,9 @@ use super::{
     journey::{Journey, Travel},
     kit::{
         BLUE, CLOSE, GAP, Presses, WAITING, WINDOW, black, button, close_button, column, rgb,
-        screen, sized, spinner,
+        screen, sized,
     },
+    waiting::waiting_mark,
 };
 use crate::ui::{
     caption::{Caption, Face},
@@ -184,7 +185,7 @@ fn show_joining(
                 (
                     header,
                     children![
-                        (left, children![title, spinner(36.0, WAITING)]),
+                        (left, children![title, waiting_mark(40.0, WAITING)]),
                         close_button(Action::StopJoining),
                     ],
                 ),

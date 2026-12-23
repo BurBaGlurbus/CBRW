@@ -1,5 +1,8 @@
 //! What the effects of the original consist of, as `importers/unity_particles.py` writes it.
 //! Everything is in Bevy's axes and seen from the object that emits.
+//!
+//! Most particles move with this object. Those of a system with a [`System::stretch`] stay where
+//! they are in the world.
 
 use crate::effect::curve::{Key, value_at};
 use bevy::prelude::*;
@@ -20,6 +23,12 @@ impl Value {
         curves
             .next()
             .map_or(first, |second| first.lerp(second, chance))
+    }
+
+    /// The largest number of its keys.
+    pub fn most(&self) -> f32 {
+        let keys = self.0.iter().flatten();
+        keys.map(|&(_, number, _)| number).fold(0.0, f32::max)
     }
 
     #[cfg(test)]
@@ -108,6 +117,8 @@ pub enum Alignment {
     View,
     World,
     Carrier,
+    /// To those of somebody at the place of the eye who looks at it.
+    Facing,
 }
 
 /// Where a mesh is in the files.
@@ -188,9 +199,13 @@ pub struct System {
     pub(super) place: Vec3,
     pub(super) facing: Quat,
     pub(super) scale: f32,
+    /// The size of the object if its particles stay in the world when it moves on
+    /// (`simulationSpace`). See [`System::source`].
+    #[serde(default)]
+    pub(super) stretch: Option<Vec3>,
     pub seconds: f32,
     pub loops: bool,
-    /// It starts as if it had run for one cycle (`prewarm`).
+    /// It starts as if it had always run (`prewarm`).
     pub has_past: bool,
     pub delay: f32,
     /// Its time goes by so many times as fast.
@@ -207,8 +222,10 @@ pub struct System {
     pub push: Value,
     pub size: Vec<Value>,
     pub turn: Vec<Value>,
-    /// The colour comes from any place of it.
+    /// The colour comes from any place of it, or from that of the system's time.
     pub color: Gradient,
+    #[serde(default)]
+    pub color_by_time: bool,
     pub gravity: Value,
     /// What changes with the share of its life that has passed.
     pub size_by_age: Option<Value>,
@@ -228,13 +245,30 @@ pub struct System {
 }
 
 impl System {
-    /// Where the emitter is, seen from the effect.
+    /// Where the emitter is, seen from the effect. Particles that stay in the world are seen
+    /// from there.
     pub fn standing(&self) -> Transform {
+        if self.stretch.is_some() {
+            return Transform::IDENTITY;
+        }
         Transform {
             translation: self.place,
             rotation: self.facing.normalize(),
             scale: Vec3::splat(self.scale),
         }
+    }
+
+    /// The emitter of particles that stay in the world, and where it stands at first.
+    ///
+    /// Its size stretches the places where particles start along its own axes, but neither
+    /// their speed nor what pushes them. The pictures are stretched along the axes of the world
+    /// (`ShapeModule::Start`, `GenerateParticleGeometry` of Unity 2022, whose names are known).
+    pub fn source(&self) -> Option<Transform> {
+        self.stretch.map(|stretch| Transform {
+            translation: self.place,
+            rotation: self.facing.normalize(),
+            scale: stretch,
+        })
     }
 }
 
@@ -323,6 +357,7 @@ pub mod tests {
             place: Vec3::ZERO,
             facing: Quat::IDENTITY,
             scale: 1.0,
+            stretch: None,
             seconds: 1.0,
             loops: false,
             has_past: false,
@@ -337,6 +372,7 @@ pub mod tests {
             size: vec![Value::always(1.0)],
             turn: vec![Value::always(0.0)],
             color: Gradient::plain(Vec4::ONE),
+            color_by_time: false,
             gravity: Value::always(0.0),
             size_by_age: None,
             color_by_age: None,
@@ -350,6 +386,16 @@ pub mod tests {
             light: None,
             look: None,
             trail: None,
+        }
+    }
+
+    /// A system whose particles stay in the world.
+    pub fn staying(system: System, source: Transform) -> System {
+        System {
+            place: source.translation,
+            facing: source.rotation,
+            stretch: Some(source.scale),
+            ..system
         }
     }
 
@@ -376,6 +422,7 @@ pub mod tests {
         assert_eq!(value.at(1.0, 0.0), 2.0);
         assert_eq!(value.at(0.5, 1.0), 5.0);
         assert_eq!(value.at(1.0, 0.5), 3.5);
+        assert_eq!(value.most(), 5.0);
         assert_eq!(Value::always(3.0).at(0.7, 0.9), 3.0);
     }
 
