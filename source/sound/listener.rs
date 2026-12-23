@@ -48,13 +48,14 @@ pub(super) fn clear() -> Edge {
     Edge::new(CLEAR)
 }
 
-/// Whoever has died in the water hears dully until the next round, because the body of the
-/// original stays as it was. Where nobody has a body, the listener is another one.
+/// Whoever dies in the water hears clearly again, because the original only asks a body that is
+/// there (`activeInHierarchy`), and `GameManager.PlayerDied` `0xE28C10` puts it away. Where nobody
+/// has a body, the listener is another one.
 fn dive(time: Res<Time>, hearing: Res<Hearing>, players: Query<&FpsController>) {
     let last = hearing.0.get();
     let next = match players.iter().next() {
         Some(player) => {
-            let goal = if player.underwater {
+            let goal = if player.underwater && !player.dead {
                 DULL * CLEAR
             } else {
                 CLEAR
@@ -139,6 +140,20 @@ mod tests {
             .get_mut::<FpsController>(diver)
             .unwrap()
             .underwater = true;
+        assert!(wait(&mut app, 2.0) < CLEAR);
+        app.world_mut()
+            .get_mut::<FpsController>(diver)
+            .unwrap()
+            .dead = true;
+        assert_eq!(
+            wait(&mut app, 2.0),
+            CLEAR,
+            "the body still lies in the water"
+        );
+        app.world_mut()
+            .get_mut::<FpsController>(diver)
+            .unwrap()
+            .dead = false;
         assert!(wait(&mut app, 2.0) < CLEAR);
         app.world_mut().despawn(diver);
         assert_eq!(wait(&mut app, 0.1), CLEAR, "another scene");

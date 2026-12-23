@@ -255,14 +255,16 @@ pub const SNOWBALL_FLIES: Sound = SWING.with(&["Swing"]).bound();
 pub const SNOWBALL_BURSTS: Sound = Sound::placed(&["SnowballHit"], 1.0, curve(70.0, &SNOW_CURVE));
 
 // Things of the maps
-pub const READY: Sound = Sound::placed(&["Ready"], 0.4, falling(5.0));
+/// `LobbyReadyInteract.readySfx` and `unreadySfx`.
+const READY: Sound = Sound::placed(&["Ready"], 0.4, falling(5.0)).at_pitch(1.1);
+const UNREADY: Sound = READY.at_pitch(0.7);
 const BREAKS: Sound = Sound::placed(&["IceBreak"], 0.75, falling(5.0));
 pub const GLASS_BREAKS: Sound = BREAKS.with(&["GlassBreak"]).pitched(0.8, 1.2);
 /// Stones of ice and rock, and platforms.
 pub const STONE_BREAKS: Sound = BREAKS.pitched(0.85, 1.15);
 pub const PLATFORM_CRACKS: Sound = BREAKS.with(&["Rock_Breaking"]).pitched(0.98, 1.02);
 pub const TILE: Sound = Sound::flat(&["onTile"], 0.5).pitched(1.0, 1.1);
-pub const BURN: Sound = Sound::flat(&["FireDamage"], 0.5);
+pub const BURN: Sound = Sound::flat(&["FireDamage"], 0.5).pitched(0.8, 1.2);
 pub const WATER_SPLASHES: Sound =
     Sound::placed(&["Water Splash"], 0.4, curve(100.0, &SPLASH_CURVE)).pitched(0.8, 1.2);
 pub const LAVA_SPLASHES: Sound =
@@ -400,10 +402,14 @@ pub fn hit(item: i32) -> Option<Sound> {
 pub struct OfScene;
 
 /// Sources of which there is only one, so that whatever they play cuts off the last sound.
-/// All but the fist go on until something ends.
+/// All but the first four go on until something ends.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lasting {
     Fist,
+    /// `PlayerInventory.itemAudio`: an item comes into the hand, or its last bullet has gone.
+    Hand,
+    Ready,
+    Unready,
     Riser,
     Hat,
     Hill,
@@ -417,6 +423,9 @@ impl Lasting {
     fn sound(self) -> Sound {
         match self {
             Self::Fist => PUNCH,
+            Self::Hand => EQUIP,
+            Self::Ready => READY,
+            Self::Unready => UNREADY,
             Self::Riser => RISER,
             Self::Hat => HAT,
             Self::Hill => HILL,
@@ -461,10 +470,19 @@ impl Speaker<'_, '_> {
         self.begin(Lasting::Fist, Spot::At(Vec3::ZERO));
     }
 
+    /// What this player has in the hand makes a sound, and the one before ends.
+    pub fn handle(&mut self, sound: Sound) {
+        self.begin_with(Lasting::Hand, sound, Spot::At(Vec3::ZERO));
+    }
+
     /// Begins a lasting sound anew.
     pub fn begin(&mut self, which: Lasting, spot: Spot) {
+        self.begin_with(which, which.sound(), spot);
+    }
+
+    fn begin_with(&mut self, which: Lasting, sound: Sound, spot: Spot) {
         self.end(which);
-        if let Some(mut voice) = self.play_from(which.sound(), spot) {
+        if let Some(mut voice) = self.play_from(sound, spot) {
             voice.insert(which);
         }
     }

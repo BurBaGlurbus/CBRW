@@ -71,9 +71,7 @@ fn hear(
                     speaker.play_from(sound, hand);
                 }
             }
-            CombatCue::Empty => {
-                speaker.play(EMPTY);
-            }
+            CombatCue::Empty => speaker.handle(EMPTY),
             CombatCue::Struck {
                 item, place, wall, ..
             } => {
@@ -152,7 +150,7 @@ fn take(online: Res<Online>, mut last: Local<Option<Grip>>, mut speaker: Speaker
     if *last != grip {
         *last = grip;
         if let Some(sound) = grip.and_then(|grip| sounds::equip(grip.item)) {
-            speaker.play(sound);
+            speaker.handle(sound);
         }
     }
 }

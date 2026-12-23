@@ -418,9 +418,17 @@ mod tests {
         assert_eq!(sounds.len(), 3);
         let clips = &w.resource::<Bank>().clips;
         assert!(clips[6..].iter().all(|s| sounds.contains(s)));
-        // The step is heard from where the foot was.
-        let step = w.query::<&Voice>().single(w).unwrap();
+        // The step is heard from where the foot was, and it is one on grass.
+        let on_grass: Vec<Vec<f32>> = {
+            let known = w.resource::<Assets<PcmClip>>();
+            let clip = |clip| known.get(clip).unwrap().0.clone().collect();
+            clips[4..6].iter().map(clip).collect()
+        };
+        let mut steps = w.query::<(&Voice, &AudioPlayer<Track>)>();
+        let (step, track) = steps.single(w).unwrap();
         assert_eq!(step.spot, Spot::At(Vec3::ZERO));
+        let track = w.resource::<Assets<Track>>().get(&track.0).unwrap();
+        assert!(on_grass.contains(&track.samples()));
         app.update();
         let w = app.world_mut();
         assert_eq!(w.query::<&Sliding>().iter(w).count(), 1);

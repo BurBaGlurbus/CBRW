@@ -161,7 +161,8 @@ pub struct MenuAudioHandles {
     pub btn_hover: Handle<PcmClip>,
 }
 
-/// Play Crab Game's UI click sound (`BtnPress`, `sa0#581`).
+/// Play Crab Game's UI click sound (`BtnPress`, `sa0#581`), as loud as the clip is
+/// (`ButtonSfx.OnPointerClick` `0x13A68F0`).
 /// `GlobalVolume` already scales all playback by `settings.master_volume()`.
 pub fn play_btn_sfx(commands: &mut Commands, handles: &MenuAudioHandles, master_volume: f32) {
     if master_volume <= 0.001 {
@@ -169,7 +170,7 @@ pub fn play_btn_sfx(commands: &mut Commands, handles: &MenuAudioHandles, master_
     }
     commands.spawn((
         AudioPlayer(handles.btn_press.clone()),
-        PlaybackSettings::DESPAWN.with_volume(Volume::Linear(0.85)),
+        PlaybackSettings::DESPAWN,
     ));
 }
 

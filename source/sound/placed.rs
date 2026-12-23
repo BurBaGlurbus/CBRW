@@ -160,6 +160,15 @@ impl Track {
     pub fn through(self, filter: Option<Filter>) -> Self {
         Self { filter, ..self }
     }
+
+    /// The clip as it was given.
+    #[cfg(test)]
+    pub fn samples(&self) -> Vec<f32> {
+        match &self.tape {
+            Tape::Clip { samples, .. } => samples.clone().collect(),
+            Tape::Speech(_) => Vec::new(),
+        }
+    }
 }
 
 enum Tape {

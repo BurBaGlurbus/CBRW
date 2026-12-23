@@ -2,7 +2,7 @@
 //! players.
 
 use super::{
-    sounds::{LIGHTS, Lasting, READY, REWARD, ROUND_END, ROUND_START, Speaker, TAG, TICK},
+    sounds::{LIGHTS, Lasting, REWARD, ROUND_END, ROUND_START, Speaker, TAG, TICK},
     sparks::Sparks,
 };
 use crate::{
@@ -27,9 +27,6 @@ use fps_controller::{
 
 /// The clock ticks in the last seconds.
 const LAST_SECONDS: i32 = 5;
-/// `LobbyReadyInteract.readySfx` and `unreadySfx`.
-const READY_PITCH: f32 = 1.1;
-const UNREADY_PITCH: f32 = 0.7;
 
 /// The number on the clock, as long as each new one ticks (`GameMode.Update` `0x105D330`).
 fn last_seconds(round: &Round) -> Option<i32> {
@@ -121,12 +118,12 @@ fn hear(
                     .iter()
                     .find(|thing| thing.id == object && thing.kind == ThingKind::ReadyButton);
                 if let Some((button, player)) = button.zip(round.player(player)) {
-                    let pitch = if player.ready {
-                        READY_PITCH
+                    let source = if player.ready {
+                        Lasting::Ready
                     } else {
-                        UNREADY_PITCH
+                        Lasting::Unready
                     };
-                    speaker.play_at(READY.at_pitch(pitch), button.position);
+                    speaker.begin(source, Spot::At(button.position));
                 }
             }
             _ => {}
