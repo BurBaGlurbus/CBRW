@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     AppMode,
+    effect::picture::{self, Lens},
     light::{self, ambient},
     map::scene::{self, LoadedMap, MapAssets},
     sound::placed::Spot,
@@ -21,12 +22,7 @@ use crate::{
         fade::FadeState,
     },
 };
-use bevy::{
-    core_pipeline::tonemapping::Tonemapping,
-    picking::Pickable,
-    post_process::dof::{DepthOfField, DepthOfFieldMode},
-    prelude::*,
-};
+use bevy::{picking::Pickable, prelude::*};
 use fps_controller::{
     net::{
         client::News,
@@ -302,7 +298,7 @@ fn spawn_eye(mut commands: Commands) {
     commands.spawn((
         DespawnOnExit(AppMode::WinScreen),
         Eye::far(),
-        Camera3d::default(),
+        picture::camera(Lens::Stage),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
@@ -312,34 +308,8 @@ fn spawn_eye(mut commands: Commands) {
             far: 1000.0,
             ..default()
         }),
-        focus(FAR_FOV),
-        // The profile "LobbyPP" has nothing but a depth of field.
-        ManagedGraphicsCamera {
-            bloom_intensity: 0.0,
-            apply_fov: false,
-            allow_ao: false,
-        },
-        Tonemapping::Linear,
-        Msaa::Off,
+        ManagedGraphicsCamera { apply_fov: false },
     ));
-}
-
-/// The depth of field of "LobbyPP": sharp at 12.8 m, aperture 0.5, focal length 46 mm, which
-/// is `f^2 / (H * N) = 0.17633` with Unity's film of 24 mm. Bevy works the focal length out
-/// from the angle of the picture.
-fn focus(fov: f32) -> DepthOfField {
-    const FOCAL_LENGTH: f32 = 0.046;
-    const FILM: f32 = 0.024;
-    const APERTURE: f32 = 0.5;
-    let height = 2.0 * FOCAL_LENGTH * (0.5 * fov.to_radians()).tan();
-    DepthOfField {
-        mode: DepthOfFieldMode::Gaussian,
-        focal_distance: 12.8,
-        sensor_height: height,
-        aperture_f_stops: FILM * APERTURE / height,
-        max_circle_of_confusion_diameter: 18.0,
-        max_depth: 50.0,
-    }
 }
 
 /// Raises the curtain as soon as the playground and the winner are there.
@@ -495,10 +465,10 @@ fn dollars(amount: u64) -> String {
 fn look(
     time: Res<Time>,
     settings: Res<GameSettings>,
-    mut eyes: Query<(&mut Eye, &mut Transform, &mut Projection, &mut DepthOfField)>,
+    mut eyes: Query<(&mut Eye, &mut Transform, &mut Projection)>,
 ) {
     let seconds = time.delta_secs();
-    for (mut eye, mut place, mut projection, mut blur) in &mut eyes {
+    for (mut eye, mut place, mut projection) in &mut eyes {
         let mut shake = (Vec3::ZERO, Quat::IDENTITY);
         if let Some(shaker) = &mut eye.shaker {
             let moved = shaker.update_bevy(seconds);
@@ -515,7 +485,6 @@ fn look(
         if let Projection::Perspective(perspective) = &mut *projection {
             perspective.fov = eye.fov.to_radians();
         }
-        *blur = focus(eye.fov);
     }
 }
 
@@ -585,21 +554,6 @@ mod tests {
         {
             assert!(sees(*place, *turn * Vec3::Z, *fov), "{place}");
             assert!(sees(lamp.place, lamp.way, lamp.angle), "{}", lamp.place);
-        }
-    }
-
-    #[test]
-    fn the_blur_does_not_depend_on_the_angle() {
-        for fov in [1.5, 5.5, 28.0, 60.0] {
-            let DepthOfField {
-                sensor_height,
-                aperture_f_stops,
-                ..
-            } = focus(fov);
-            let focal_length = 0.5 * sensor_height / (0.5 * fov.to_radians()).tan();
-            assert!((focal_length - 0.046).abs() < 1e-6);
-            let blur = focal_length * focal_length / (sensor_height * aperture_f_stops);
-            assert!((blur - 0.17633).abs() < 1e-4, "{blur}");
         }
     }
 

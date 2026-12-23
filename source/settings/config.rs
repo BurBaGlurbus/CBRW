@@ -8,14 +8,8 @@
 
 use crate::controller::{FpsCamera, FpsSettings};
 use bevy::{
-    anti_alias::fxaa::{Fxaa, Sensitivity},
     audio::{GlobalVolume, Volume},
     light::{PointLightShadowMap, ShadowFilteringMethod},
-    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
-    post_process::{
-        bloom::{Bloom, BloomPrefilter},
-        motion_blur::MotionBlur,
-    },
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
@@ -652,8 +646,8 @@ impl GameSettings {
 #[derive(Component)]
 pub struct NoDynamicShadow;
 
-/// Marker on any 3D camera whose `Bloom`, `MotionBlur`, `SSAO`, `Fxaa`, and shadow filter
-/// should track `GameSettings` live.
+/// Marker on any 3D camera whose field of view and shadow filter should track `GameSettings`
+/// live. What the settings do with its finished picture is in `source/effect/picture`.
 ///
 /// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
 /// everything with other shaders as soon as there is fog, and leaves it out until they are
@@ -661,21 +655,13 @@ pub struct NoDynamicShadow;
 #[derive(Component)]
 #[require(DistanceFog { color: Color::NONE, ..default() })]
 pub struct ManagedGraphicsCamera {
-    /// Base bloom intensity for `Fancy` mode (`Fast` uses half).
-    pub bloom_intensity: f32,
     /// Whether `GameSettings.fov` overrides this camera's perspective projection FOV.
     pub apply_fov: bool,
-    /// Whether this scene uses Ambient Occlusion (`LobbyPP` `sa0#902` omits AO; `GamePP` enables it).
-    pub allow_ao: bool,
 }
 
 impl Default for ManagedGraphicsCamera {
     fn default() -> Self {
-        Self {
-            bloom_intensity: 0.15,
-            apply_fov: true,
-            allow_ao: true,
-        }
+        Self { apply_fov: true }
     }
 }
 
@@ -799,90 +785,10 @@ fn apply_graphics_settings(
                 p.fov = (settings.fov as f32).to_radians();
             }
         }
-        let mut e = commands.entity(entity);
         // Only Bevy's own materials ask for it. The others have the filter of the original.
-        e.insert(ShadowFilteringMethod::Hardware2x2);
-
-        // Anti-aliasing: Off removes Fxaa; x2/x4/x8 scales Fxaa sensitivity.
-        match settings.anti_aliasing {
-            0 => {
-                e.remove::<Fxaa>();
-            }
-            1 => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::Medium,
-                    edge_threshold_min: Sensitivity::Medium,
-                });
-            }
-            2 => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::High,
-                    edge_threshold_min: Sensitivity::High,
-                });
-            }
-            _ => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::Ultra,
-                    edge_threshold_min: Sensitivity::Ultra,
-                });
-            }
-        }
-
-        // Bloom: PPController.SetBloom (0x12D0FF0) -> Off / Fast / Fancy
-        match settings.bloom {
-            0 => {
-                e.remove::<Bloom>();
-            }
-            1 => {
-                e.insert(Bloom {
-                    intensity: managed.bloom_intensity * 0.55,
-                    low_frequency_boost: 0.35,
-                    max_mip_dimension: 128,
-                    prefilter: BloomPrefilter {
-                        threshold: 1.0,
-                        threshold_softness: 0.5,
-                    },
-                    ..Bloom::OLD_SCHOOL
-                });
-            }
-            _ => {
-                e.insert(Bloom {
-                    intensity: managed.bloom_intensity,
-                    low_frequency_boost: 0.5,
-                    max_mip_dimension: 256,
-                    prefilter: BloomPrefilter {
-                        threshold: 1.0,
-                        threshold_softness: 0.5,
-                    },
-                    ..Bloom::OLD_SCHOOL
-                });
-            }
-        }
-
-        // Motion Blur: PPController.SetMotionBlur (0x12D1110)
-        if settings.motion_blur {
-            e.insert(MotionBlur {
-                shutter_angle: 0.5,
-                samples: 2,
-            });
-        } else {
-            e.remove::<MotionBlur>();
-        }
-
-        // Ambient Occlusion: PPController.SetAO (0x12D0FB0)
-        // Only enable on cameras whose Unity PostProcessProfile includes AO (`GamePP`), using
-        // `Low` GTAO quality to match Unity PostProcessing v2's lightweight downsampled AO.
-        if settings.ambient_occlusion && managed.allow_ao {
-            e.insert(ScreenSpaceAmbientOcclusion {
-                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Low,
-                ..default()
-            });
-        } else {
-            e.remove::<ScreenSpaceAmbientOcclusion>();
-        }
+        commands
+            .entity(entity)
+            .insert(ShadowFilteringMethod::Hardware2x2);
     }
 }
 
