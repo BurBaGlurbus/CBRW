@@ -1,6 +1,7 @@
 //! What the protocol needs from the network, so that the same session code runs over Steam
 //! ([`super::steam`]) and over a lobby inside one process ([`MemoryLobby`]) in the tests.
 
+use super::loot::Loot;
 use super::outfit::{Look, Worn};
 use super::packet::{Delivery, PlayerId};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -25,6 +26,9 @@ pub enum Connection {
     Open,
 }
 
+/// Width and height of a player's picture, in points.
+pub const PORTRAIT: usize = 32;
+
 /// The lobby this player is in and the direct connections to its members.
 pub trait Link: Send + Sync {
     fn me(&self) -> PlayerId;
@@ -42,6 +46,11 @@ pub trait Link: Send + Sync {
 
     /// A player's Steam name; empty until Steam knows it.
     fn name(&self, player: PlayerId) -> String;
+
+    /// The small picture that a player has on Steam: [`PORTRAIT`] times [`PORTRAIT`] points of
+    /// red, green, blue and opacity, the top row first. `None` as long as Steam has none.
+    /// Nothing waits here.
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>>;
 
     /// A lobby setting, `None` when it is missing or empty.
     fn lobby_data(&self, key: &str) -> Option<String>;
@@ -85,6 +94,15 @@ pub trait Link: Send + Sync {
     fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         Vec::new()
     }
+
+    /// Asks Steam what stands on the list that a player sends around after they have opened a
+    /// crate: first the crate, which is used up, and then what was in it. The answer comes with
+    /// [`crates`](Self::crates).
+    fn read_crate(&mut self, owner: PlayerId, list: Vec<u8>);
+
+    /// The lists that have been read since the last call. One without an answer, or of somebody
+    /// else, is not among them.
+    fn crates(&mut self) -> Vec<(PlayerId, Vec<Loot>)>;
 }
 
 /// A lobby inside one process. Clones share the same lobby.
@@ -96,6 +114,7 @@ struct LobbyState {
     members: Vec<PlayerId>,
     member_limit: Option<usize>,
     names: HashMap<PlayerId, String>,
+    portraits: HashMap<PlayerId, Vec<u8>>,
     data: HashMap<String, String>,
     departures: HashMap<PlayerId, u32>,
     /// What the players wear, as [`signed`] lists.
@@ -184,18 +203,16 @@ pub fn signed(owner: PlayerId, items: &[(i32, &str)]) -> Vec<u8> {
     format!("{owner}{}", items.collect::<String>()).into_bytes()
 }
 
-/// Reads a [`signed`] list. Like Steam, it only believes the owner.
-fn read_signed(owner: PlayerId, list: &[u8]) -> Option<Vec<Worn>> {
+/// Reads a [`signed`] list, every item with `read` from its number and its tags. Like Steam, it
+/// only believes the owner.
+fn read_signed<T>(owner: PlayerId, list: &[u8], read: impl Fn(i32, &str) -> T) -> Option<Vec<T>> {
     let mut lines = str::from_utf8(list).ok()?.lines();
     if lines.next()? != owner.to_string() {
         return None;
     }
     let items = lines.map(|line| {
         let (item, tags) = line.split_once(' ')?;
-        Some(Worn {
-            item: item.parse().ok()?,
-            look: Look::read(tags),
-        })
+        Some(read(item.parse().ok()?, tags))
     });
     items.collect()
 }
@@ -226,7 +243,13 @@ impl MemoryLobby {
             me: player,
             lobby: self.clone(),
             read: Vec::new(),
+            crates: Vec::new(),
         }
+    }
+
+    /// Gives a player a picture.
+    pub fn paint(&self, player: PlayerId, portrait: Vec<u8>) {
+        self.state().portraits.insert(player, portrait);
     }
 
     /// Lets a player wear these items, each with its number and its tags.
@@ -293,6 +316,7 @@ pub struct MemoryLink {
     lobby: MemoryLobby,
     /// The lists that have been read and not been fetched.
     read: Vec<(PlayerId, Option<Vec<Worn>>)>,
+    crates: Vec<(PlayerId, Vec<Loot>)>,
 }
 
 impl Link for MemoryLink {
@@ -320,6 +344,10 @@ impl Link for MemoryLink {
             .get(&player)
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        self.lobby.state().portraits.get(&player).cloned()
     }
 
     fn lobby_data(&self, key: &str) -> Option<String> {
@@ -405,12 +433,24 @@ impl Link for MemoryLink {
     }
 
     fn read_outfit(&mut self, owner: PlayerId, list: Vec<u8>) {
-        let items = read_signed(owner, &list);
+        let items = read_signed(owner, &list, |item, tags| Worn {
+            item,
+            look: Look::read(tags),
+        });
         self.read.extend(items.map(|items| (owner, Some(items))));
     }
 
     fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         std::mem::take(&mut self.read)
+    }
+
+    fn read_crate(&mut self, owner: PlayerId, list: Vec<u8>) {
+        let items = read_signed(owner, &list, Loot::read);
+        self.crates.extend(items.map(|items| (owner, items)));
+    }
+
+    fn crates(&mut self) -> Vec<(PlayerId, Vec<Loot>)> {
+        std::mem::take(&mut self.crates)
     }
 }
 

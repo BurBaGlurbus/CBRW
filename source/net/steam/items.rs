@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use steamworks::sys::{self, EResult, SteamInventoryResult_t};
 
 /// How long Steam may think about one question.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(super) const PATIENCE: Duration = Duration::from_secs(20);
 /// `SteamInventory.maxItems`.
 const MOST_ITEMS: usize = 3000;
 /// Nobody wears more than six. Whoever sends all that they own is read up to here.
@@ -19,13 +19,13 @@ const MOST_WORN: usize = 64;
 const LONGEST_TAGS: u32 = 1024;
 
 /// Steam is initialised as long as somebody has a [`Lists`], see [`Steam`](super::Steam).
-fn inventory() -> *mut sys::ISteamInventory {
+pub(super) fn inventory() -> *mut sys::ISteamInventory {
     // SAFETY: see above.
     unsafe { sys::SteamAPI_SteamInventory_v003() }
 }
 
 /// What Steam has answered. It keeps the answer until nobody needs it any more.
-struct Answer(SteamInventoryResult_t);
+pub(super) struct Answer(SteamInventoryResult_t);
 
 impl Drop for Answer {
     fn drop(&mut self) {
@@ -35,13 +35,29 @@ impl Drop for Answer {
 }
 
 impl Answer {
-    fn state(&self) -> EResult {
+    /// Asks Steam to read a list that somebody has sent around.
+    pub(super) fn about(list: &[u8]) -> Option<Self> {
+        let mut number = sys::k_SteamInventoryResultInvalid;
+        // SAFETY: Steam copies the list during the call.
+        let is_asked = unsafe {
+            sys::SteamAPI_ISteamInventory_DeserializeResult(
+                inventory(),
+                &mut number,
+                list.as_ptr().cast(),
+                list.len() as u32,
+                false,
+            )
+        };
+        is_asked.then(|| Self(number))
+    }
+
+    pub(super) fn state(&self) -> EResult {
         // SAFETY: the number belongs to an answer that still exists.
         unsafe { sys::SteamAPI_ISteamInventory_GetResultStatus(inventory(), self.0) }
     }
 
     /// Whether all that it names belongs to this player.
-    fn is_about(&self, player: PlayerId) -> bool {
+    pub(super) fn is_about(&self, player: PlayerId) -> bool {
         // SAFETY: as above.
         unsafe { sys::SteamAPI_ISteamInventory_CheckResultSteamID(inventory(), self.0, player) }
     }
@@ -75,7 +91,8 @@ impl Answer {
         is_written.then_some(list)
     }
 
-    fn items(&self) -> Vec<Worn> {
+    /// The number of every item with its property "tags".
+    pub(super) fn items(&self) -> Vec<(i32, String)> {
         let mut count = 0;
         // SAFETY: as above. Without a place for the items, Steam only counts them.
         let is_known = unsafe {
@@ -109,10 +126,8 @@ impl Answer {
             return Vec::new();
         }
         let items = items.iter().take(count as usize).take(MOST_WORN);
-        let items = items.zip(0..).map(|(item, number)| Worn {
-            item: item.m_iDefinition,
-            look: Look::read(&self.tags(number)),
-        });
+        let items = items.zip(0..);
+        let items = items.map(|(item, number)| (item.m_iDefinition, self.tags(number)));
         items.collect()
     }
 
@@ -217,10 +232,10 @@ impl Lists {
     }
 
     fn next_question(&mut self) -> Option<Question> {
-        let mut number = sys::k_SteamInventoryResultInvalid;
         let is_own = std::mem::take(&mut self.is_own_wanted);
-        let (owner, is_asked) = if is_own {
+        let (owner, answer) = if is_own {
             let Choice(items) = saved_choice();
+            let mut number = sys::k_SteamInventoryResultInvalid;
             // SAFETY: Steam copies the numbers during the call.
             let is_asked = unsafe {
                 sys::SteamAPI_ISteamInventory_GetItemsByID(
@@ -230,33 +245,23 @@ impl Lists {
                     items.len() as u32,
                 )
             };
-            (self.me, is_asked)
+            (self.me, is_asked.then(|| Answer(number)))
         } else {
             let (owner, list) = self.unread.pop_front()?;
-            // SAFETY: Steam copies the list during the call.
-            let is_asked = unsafe {
-                sys::SteamAPI_ISteamInventory_DeserializeResult(
-                    inventory(),
-                    &mut number,
-                    list.as_ptr().cast(),
-                    list.len() as u32,
-                    false,
-                )
-            };
-            (owner, is_asked)
+            (owner, Answer::about(&list))
         };
-        if !is_asked {
+        let Some(answer) = answer else {
             info!(
                 "Steam does not want to say what player {} wears",
                 short(owner)
             );
             self.read.push((owner, None));
             return None;
-        }
+        };
         Some(Question {
             owner,
             is_own,
-            answer: Answer(number),
+            answer,
             since: Instant::now(),
         })
     }
@@ -271,7 +276,12 @@ impl Lists {
             );
             return;
         }
-        let items = answer.items();
+        let items = answer.items().into_iter();
+        let items = items.map(|(item, tags)| Worn {
+            item,
+            look: Look::read(&tags),
+        });
+        let items: Vec<Worn> = items.collect();
         let numbers: Vec<i32> = items.iter().map(|worn| worn.item).collect();
         info!("Player {} wears the items {numbers:?}", short(owner));
         if question.is_own {

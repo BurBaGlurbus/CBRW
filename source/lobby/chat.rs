@@ -4,6 +4,7 @@ use super::{
     WindowInput,
     art::Art,
     field::{Field, Submitted, Typing, spawn_field},
+    goods::{self, Span},
     is_online,
     kit::{GAP, Group, NeedsKeys, black, column, placed, rgb, sized, white},
     pause::Pause,
@@ -31,8 +32,9 @@ const SERVER: PlayerId = 1;
 const SERVER_COLOR: Color = rgb(0xFFAC00);
 /// A line of this player that the host has sent back.
 const RETURNED_COLOR: Color = rgb(0x94EBFF);
-/// Seconds for which the window stays after a line.
+/// Seconds for which the window stays after a line, and after one about a crate.
 const STAYS: f32 = 5.0;
+const STAYS_LONGER: f32 = 9.0;
 const FADE_IN: f32 = 0.2;
 const FADE_OUT: f32 = 1.0;
 /// `maxChars` and `purgeAmount`: when there are more letters, only the newest stay.
@@ -56,11 +58,17 @@ impl Window {
     /// Shows a line (`Chatbox.AppendMessage` `0xEF49B0`).
     fn write(&mut self, commands: &mut Commands, name: &str, text: &str, color: Color) {
         let line = format!("{name}: {text}").replace('<', ">");
-        let letters = line.chars().count();
-        let caption = Caption::new(line, 18.0, color).face(Face::Regular);
+        self.append(commands, vec![(line, color)], STAYS);
+    }
+
+    /// The original only takes old lines away when somebody says something. Here that happens with
+    /// every line, so that a changed host cannot fill the window without an end.
+    fn append(&mut self, commands: &mut Commands, line: Vec<Span>, stays: f32) {
+        let letters = line.iter().map(|(text, _)| text.chars().count()).sum();
+        let caption = Caption::spans(line, 18.0).face(Face::Regular);
         let line = commands.spawn((ChildOf(self.lines), caption.wrapped(WIDTH)));
         self.shown.push_back((line.id(), letters));
-        self.stays = STAYS;
+        self.stays = stays;
         if self.letters() > MOST_LETTERS {
             while self.letters() > KEPT_LETTERS && self.shown.len() > 1 {
                 if let Some((oldest, _)) = self.shown.pop_front() {
@@ -171,6 +179,7 @@ fn hear(
     mut commands: Commands,
     mut news: MessageReader<OnlineNews>,
     mut online: ResMut<Online>,
+    art: Res<Art>,
     mut windows: Query<&mut Window>,
 ) {
     let Ok(mut window) = windows.single_mut() else {
@@ -187,6 +196,14 @@ fn hear(
                     _ => (name.as_str(), Color::WHITE),
                 };
                 window.write(&mut commands, name, text, color);
+            }
+            // `Chatbox.ForceMessage` `0xEF5140`.
+            News::Round(Effect::Unboxed { player, loot }) => {
+                if let Some(good) = art.good(loot.item) {
+                    let name = online.link().name(*player);
+                    let line = goods::unboxed(&name, good, loot);
+                    window.append(&mut commands, line, STAYS_LONGER);
+                }
             }
             // `LobbyManager.OnPlayerJoinLeaveUpdate` `0xD11DD0`: only the host reads this.
             News::MemberJoined(player) | News::MemberLeft(player) if is_host => {

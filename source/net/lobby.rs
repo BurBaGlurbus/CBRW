@@ -266,6 +266,10 @@ pub trait Lobbies: Link {
     /// Friends who are online, with their names.
     fn friends(&self) -> Vec<(PlayerId, String)>;
 
+    /// Whether Steam knows a relation of any kind between this player and another one, for
+    /// example a group that both are in (`HasFriend` with `k_EFriendFlagAll`).
+    fn knows(&self, player: PlayerId) -> bool;
+
     /// Invites a friend to the current lobby.
     fn invite(&mut self, friend: PlayerId) -> bool;
 }

@@ -15,6 +15,7 @@ pub mod host;
 pub mod items;
 pub mod journal;
 pub mod lobby;
+pub mod loot;
 pub mod movement;
 pub mod outfit;
 pub mod packet;

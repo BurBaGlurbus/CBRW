@@ -38,7 +38,7 @@ pub const WAITING: Color = rgb(0x7AF7FF);
 pub const GAP: f32 = 10.0;
 /// Height and width of the shaded edges of a button.
 const SHADE: [f32; 2] = [12.0, 20.0];
-/// `ScrollRect.m_ScrollSensitivity`: units per step of the wheel.
+/// Units per step of the wheel in nearly all windows.
 const WHEEL_STEP: f32 = 35.0;
 /// The column of a scroll bar.
 const BAR: f32 = 50.0;
@@ -593,13 +593,48 @@ fn turn_spinners(time: Res<Time>, mut spinners: Query<&mut UiTransform, With<Spi
     }
 }
 
-/// A view that moves over its content with the wheel.
+/// A view that moves over its content with the wheel, by so many units with each step
+/// (`ScrollRect.m_ScrollSensitivity`).
 #[derive(Component)]
-pub struct Scroll;
+pub struct Scroll(f32);
 
 /// Shows where a [`Scroll`] stands, and moves it.
 #[derive(Component)]
-struct Handle(Entity);
+struct Handle {
+    view: Entity,
+    /// The way from its upper end to its lower one if it fills the bar, and the room that is left
+    /// at both ends of that.
+    track: f32,
+    gap: f32,
+}
+
+/// A view onto something that can be higher.
+pub fn scroll_window(window: Node, wheel_step: f32) -> impl Bundle {
+    (
+        Scroll(wheel_step),
+        Hovered::default(),
+        ScrollPosition::default(),
+        Node {
+            overflow: Overflow::scroll_y(),
+            ..window
+        },
+    )
+}
+
+/// The handle of a bar with this size, for the view that it moves.
+pub fn scroll_handle(
+    view: Entity,
+    [width, height]: [f32; 2],
+    gap: f32,
+    color: Color,
+) -> impl Bundle {
+    let [width, track] = [width, height].map(|side| side - 2.0 * gap);
+    (
+        Handle { view, track, gap },
+        placed(gap, gap, width, track),
+        button_colors(color, 0.9, 0.7),
+    )
+}
 
 /// A view of a fixed size onto something that can be higher, with a bar at its right side.
 pub fn scroll_view(
@@ -614,25 +649,13 @@ pub fn scroll_view(
         ..sized(width, height)
     };
     parent.spawn(frame).with_children(|frame| {
-        let view = (
-            Scroll,
-            Hovered::default(),
-            ScrollPosition::default(),
-            Node {
-                overflow: Overflow::scroll_y(),
-                ..column(width - BAR, height, 0.0)
-            },
-        );
-        let mut view = frame.spawn(view);
+        let window = column(width - BAR, height, 0.0);
+        let mut view = frame.spawn(scroll_window(window, WHEEL_STEP));
         view.with_children(|view| {
             view.spawn(content).with_children(fill);
         });
-        let view = view.id();
-        frame.spawn(sized(BAR, height)).with_child((
-            Handle(view),
-            placed(GAP, GAP, BAR - 2.0 * GAP, height - 2.0 * GAP),
-            button_colors(bar, 0.9, 0.7),
-        ));
+        let handle = scroll_handle(view.id(), [BAR, height], GAP, bar);
+        frame.spawn(sized(BAR, height)).with_child(handle);
     });
 }
 
@@ -649,21 +672,24 @@ fn range(node: &ComputedNode) -> f32 {
 fn scroll_with_wheel(
     mut wheel: MessageReader<MouseWheel>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mut views: Query<(&Hovered, &ComputedNode, &mut ScrollPosition), With<Scroll>>,
+    mut views: Query<(&Scroll, &Hovered, &ComputedNode, &mut ScrollPosition)>,
     mut sound: UiSound,
 ) {
-    let unit = pixels_per_unit(&window);
-    let way: f32 = wheel
-        .read()
-        .map(|wheel| match wheel.unit {
-            MouseScrollUnit::Line => wheel.y * WHEEL_STEP * unit,
-            MouseScrollUnit::Pixel => wheel.y,
-        })
-        .sum();
-    if way == 0.0 {
+    let (mut steps, mut pixels) = (0.0, 0.0);
+    for wheel in wheel.read() {
+        match wheel.unit {
+            MouseScrollUnit::Line => steps += wheel.y * pixels_per_unit(&window),
+            MouseScrollUnit::Pixel => pixels += wheel.y,
+        }
+    }
+    if steps == 0.0 && pixels == 0.0 {
         return;
     }
-    for (_, node, mut position) in views.iter_mut().filter(|(hovered, ..)| hovered.get()) {
+    for (scroll, hovered, node, mut position) in &mut views {
+        if !hovered.get() {
+            continue;
+        }
+        let way = steps * scroll.0 + pixels;
         let next = (position.y - way).clamp(0.0, range(node));
         if next != position.y {
             position.y = next;
@@ -679,7 +705,7 @@ fn scroll_with_handle(
 ) {
     for drag in drags.read() {
         if let Ok(handle) = handles.get(drag.entity)
-            && let Ok((node, mut position)) = views.get_mut(handle.0)
+            && let Ok((node, mut position)) = views.get_mut(handle.view)
         {
             let share = node.content_size.y / node.size.y.max(1.0);
             position.y = (position.y + drag.delta.y * share).clamp(0.0, range(node));
@@ -690,18 +716,15 @@ fn scroll_with_handle(
 fn place_handles(
     mut handles: Query<(&Handle, &mut Node)>,
     views: Query<(&ComputedNode, &ScrollPosition), With<Scroll>>,
-    window: Single<&Window, With<PrimaryWindow>>,
 ) {
-    let unit_pixels = pixels_per_unit(&window);
     for (handle, mut place) in &mut handles {
-        let Ok((node, position)) = views.get(handle.0) else {
+        let Ok((node, position)) = views.get(handle.view) else {
             continue;
         };
         let content = (node.content_size.y * node.inverse_scale_factor).max(1.0);
         let height = node.size.y * node.inverse_scale_factor;
-        let track = height / unit_pixels - 2.0 * GAP;
-        let top = unit(GAP + track * position.y / content.max(height));
-        let length = unit(track * (height / content).min(1.0));
+        let top = unit(handle.gap + handle.track * position.y / content.max(height));
+        let length = unit(handle.track * (height / content).min(1.0));
         if place.top != top || place.height != length {
             (place.top, place.height) = (top, length);
         }

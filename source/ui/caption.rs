@@ -15,6 +15,7 @@ use bevy::{
 };
 use std::{
     collections::{HashMap, HashSet},
+    f32::consts::PI,
     ops::Range,
 };
 
@@ -32,6 +33,15 @@ const BULLET: char = '•';
 const BULLET_ADVANCE: f32 = 0.34;
 const BULLET_RADIUS: f32 = 0.105;
 const BULLET_HEIGHT: f32 = 0.3;
+/// Stands for the star that the original writes behind the names of items: `<sprite=4>` of the
+/// sheet "EmojiOne". It is as high as the capital letters of Roboto and takes a square.
+pub const STAR: char = '\u{e004}';
+/// Its step, its height above the line and the distances of its points and of the corners between
+/// them from its middle, in font sizes.
+const STAR_ADVANCE: f32 = 0.927;
+const STAR_HEIGHT: f32 = 0.341;
+const STAR_POINTS: f32 = 0.3015;
+const STAR_CORNERS: f32 = 0.1519;
 /// Takes the place of what does not fit into a line.
 const ELLIPSIS: char = '…';
 /// `<b>` in a font without bold letters of its own: the edge of a letter lies where the
@@ -93,7 +103,7 @@ pub(super) struct Fonts<'a> {
 
 impl<'a> Fonts<'a> {
     pub fn has(&self, letter: char) -> bool {
-        matches!(letter, '\n' | BULLET) || self.find(letter).is_some()
+        matches!(letter, '\n' | BULLET | STAR) || self.find(letter).is_some()
     }
 
     fn find(&self, letter: char) -> Option<(&'a GlyphInfo, Letters<'a>)> {
@@ -323,6 +333,7 @@ impl Caption {
 enum Shape<'a> {
     Glyph(&'a GlyphInfo, Letters<'a>),
     Bullet,
+    Star,
     Nothing,
 }
 
@@ -341,6 +352,7 @@ fn letter<'a>(fonts: &Fonts<'a>, letter: char, size: f32, color: Color) -> Optio
     let (shape, advance) = match letter {
         '\n' => (Shape::Nothing, 0.0),
         BULLET => (Shape::Bullet, BULLET_ADVANCE * size),
+        STAR => (Shape::Star, STAR_ADVANCE * size),
         _ => {
             let (glyph, letters) = fonts.find(letter)?;
             let scale = size / letters.font.point_size as f32;
@@ -642,6 +654,10 @@ impl Canvas {
                 let middle = start + Vec2::new(0.5 * letter.advance, -BULLET_HEIGHT * pen.size);
                 self.draw_disc(middle, BULLET_RADIUS * pen.size, letter.color);
             }
+            Shape::Star => {
+                let middle = start + Vec2::new(0.5 * letter.advance, -STAR_HEIGHT * pen.size);
+                self.draw_star(middle, pen.size, letter.color);
+            }
             Shape::Nothing => {}
         }
     }
@@ -682,6 +698,24 @@ impl Canvas {
         self.fill(middle - radius, Vec2::splat(2.0 * radius), color, |x, y| {
             let distance = Vec2::new(x - radius, y - radius).length();
             ((radius - distance + 0.5).clamp(0.0, 1.0) * alpha, 0.0)
+        });
+    }
+
+    /// A star that stands upright, for a text of this size.
+    fn draw_star(&mut self, middle: Vec2, size: f32, color: Color) {
+        /// Between the ways from the middle to a point and to the next corner.
+        const STEP: f32 = PI / 5.0;
+        let alpha = color.alpha();
+        let radius = STAR_POINTS * size;
+        // Everywhere is like the way from a point to one of its corners.
+        let point = Vec2::new(radius, 0.0);
+        let edge = STAR_CORNERS * size * Vec2::from_angle(STEP) - point;
+        self.fill(middle - radius, Vec2::splat(2.0 * radius), color, |x, y| {
+            let place = Vec2::new(radius - y, x - radius);
+            let turn = (place.to_angle() + STEP).rem_euclid(2.0 * STEP) - STEP;
+            let place = place.length() * Vec2::from_angle(turn.abs());
+            let inside = edge.perp_dot(place - point) / edge.length();
+            ((inside + 0.5).clamp(0.0, 1.0) * alpha, 0.0)
         });
     }
 
@@ -1153,6 +1187,36 @@ mod tests {
                 assert!((layout.size.x / scale - 100.0).abs() < 0.01);
             }
         }
+    }
+
+    #[test]
+    fn a_star_stands_behind_a_name_that_has_room() {
+        let font = font("ab…");
+        let mut fonts = fonts(&font);
+        let clear = [0; 16 * 16 * 4];
+        fonts.main.atlas = &clear;
+        assert!(fonts.has(STAR));
+        let lay_out = |name: &str| {
+            let text = format!("{name}{STAR}");
+            let caption = Caption::new(text, 20.0, Color::BLACK).cut(39.0);
+            let layout = lay_out(&fonts, &caption, 1.0).unwrap();
+            let canvas = draw(&layout, &caption);
+            let last = layout.letters.last().unwrap();
+            (matches!(last.0.shape, Shape::Star), last.1, canvas)
+        };
+        let (is_star, start, canvas) = lay_out("ab");
+        assert!(is_star);
+        assert_eq!(start.x, 20.0);
+        let is_painted = |x: f32, y: f32| {
+            let [x, y] = [start.x + x, start.y + y].map(|at| (at + BORDER) as usize);
+            canvas.pixels[y * canvas.width + x][3] > 0.5
+        };
+        // Its middle, the point at the top, and the room beside that and between its feet.
+        let [x, y] = [0.5 * STAR_ADVANCE, -STAR_HEIGHT].map(|share| 20.0 * share);
+        assert!(is_painted(x, y) && is_painted(x, y - 4.5));
+        assert!(!is_painted(x - 4.0, y - 4.5) && !is_painted(x, y + 4.5));
+        // It goes before a letter does.
+        assert!(!lay_out("aba").0);
     }
 
     #[test]

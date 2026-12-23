@@ -4,14 +4,17 @@
 //! Steam calls back while [`Client::run_callbacks`] holds its locks, so the callbacks here
 //! only put a [`Notice`] into a queue and [`Steam::poll`] acts on it afterwards.
 
+mod crates;
 mod items;
 
 use super::lobby::{self, Lobbies, LobbyEvent, LobbyInfo, Search, Visibility, key};
+use super::loot::Loot;
 use super::outfit::Worn;
 use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId, short};
 use super::transport::{Connection, Incoming, Link};
 use crate::voice::wire as voice;
 use bevy::log::{info, warn};
+use crates::Crates;
 use items::Lists;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -146,8 +149,9 @@ struct Opening {
 
 /// The connection to the running Steam client.
 pub struct Steam {
-    /// Goes before the client, because it gives Steam's answers back.
+    /// These two go before the client, because they give Steam's answers back.
     lists: Lists,
+    crates: Crates,
     client: Client,
     messages: NetworkingMessages,
     notices: Notices,
@@ -220,6 +224,7 @@ impl Steam {
         let me = client.user().steam_id().raw();
         Ok(Self {
             lists: Lists::new(me),
+            crates: Crates::default(),
             me,
             client,
             messages,
@@ -297,6 +302,7 @@ impl Steam {
         });
         self.refresh_members();
         self.lists.start_again();
+        self.crates = Crates::default();
         Some(LobbyEvent::Entered(self.info(entered.lobby)))
     }
 
@@ -421,6 +427,7 @@ impl Lobbies for Steam {
         }
         self.answer_requests();
         self.lists.update();
+        self.crates.update();
         events
     }
 
@@ -536,6 +543,12 @@ impl Lobbies for Steam {
         friends
     }
 
+    fn knows(&self, player: PlayerId) -> bool {
+        let friends = self.client.friends();
+        let player = friends.get_friend(SteamId::from_raw(player));
+        player.has_friend(FriendFlags::ALL)
+    }
+
     /// Sends Steam's invite.
     fn invite(&mut self, friend: PlayerId) -> bool {
         let Some(lobby) = &self.lobby else {
@@ -585,6 +598,14 @@ impl Link for Steam {
         } else {
             name
         }
+    }
+
+    /// Like the original this asks for the smallest of the three pictures that Steam has
+    /// (`PlayerManager` `0xEE22C0`), which is shown even smaller. Steam gets it by itself for
+    /// everybody in a lobby, together with the name.
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        let friends = self.client.friends();
+        friends.get_friend(SteamId::from_raw(player)).small_avatar()
     }
 
     fn lobby_data(&self, key: &str) -> Option<String> {
@@ -689,6 +710,14 @@ impl Link for Steam {
 
     fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         std::mem::take(&mut self.lists.read)
+    }
+
+    fn read_crate(&mut self, owner: PlayerId, list: Vec<u8>) {
+        self.crates.ask(owner, list);
+    }
+
+    fn crates(&mut self) -> Vec<(PlayerId, Vec<Loot>)> {
+        std::mem::take(&mut self.crates.read)
     }
 }
 

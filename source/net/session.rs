@@ -599,9 +599,14 @@ impl Session {
                 self.forget_door();
                 events.push(Event::Host(packet));
             }
-            HostPacket::ChatMessage { .. } if self.stage == Stage::WinScreen => {
+            HostPacket::ChatMessage { .. } | HostPacket::SerializedDrop { .. }
+                if self.stage == Stage::WinScreen =>
+            {
                 events.push(Event::Host(packet));
             }
+            // The win screen shows it later, so it counts wherever this player is
+            // (`WinScreenUiDropAlerts.dropQueue`).
+            HostPacket::PlayerReceivedDrop { .. } => events.push(Event::Host(packet)),
             // Everything else needs the round's world, as in the original.
             _ if !self.world_runs() => {}
             HostPacket::Ping { stamp } => self.measure_ping(&stamp),

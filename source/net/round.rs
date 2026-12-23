@@ -7,6 +7,7 @@
 
 use super::facts::{BombPlan, MOST_PLATFORMS, ModeFacts, PlatformPlan, race_places};
 use super::items::{HeldItem, Item, SNOWBALL, Slot, item};
+use super::loot::Loot;
 use super::movement::{OwnMovement, RemoteBody, Whereabouts};
 use super::packet::{ClientPacket, HostPacket, ModeState, PlayerAnimation, PlayerId};
 use super::tables::{ModeKind, NetMode, WAITING_ROOM, net_mode};
@@ -128,6 +129,16 @@ pub enum Effect {
         player: PlayerId,
         name: String,
         text: String,
+    },
+    /// Somebody has opened a crate, and Steam has said what was in it.
+    Unboxed {
+        player: PlayerId,
+        loot: Loot,
+    },
+    /// Somebody says that Steam has given them something for playing.
+    GotDrop {
+        player: PlayerId,
+        loot: Loot,
     },
     /// This player's own ready button worked.
     Ready(bool),
