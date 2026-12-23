@@ -69,10 +69,8 @@ fn hang_rail(models: &Models, commands: &mut Commands, camera: Entity) {
 
 fn call(
     mut commands: Commands,
-    workshop: Res<Workshop>,
-    wardrobe: Res<Wardrobe>,
-    mut unfinished: ResMut<Unfinished>,
-    mut dyes: ResMut<Dyes>,
+    (workshop, wardrobe): (Res<Workshop>, Res<Wardrobe>),
+    (mut unfinished, mut dyes): (ResMut<Unfinished>, ResMut<Dyes>),
     mut has_shown_all: Local<bool>,
     stages: Query<&MenuStage>,
     waiting: Query<(), With<Waiting>>,

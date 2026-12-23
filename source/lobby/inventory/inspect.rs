@@ -78,12 +78,12 @@ const ROOM: Vec3 = Vec3::new(-2000.0, -2000.0, 2000.0);
 const SCALE: f32 = 1.3576;
 /// Its camera (#219, #296).
 const EYE: Vec3 = Vec3::new(8.82, 3.36, 2.1);
-const EYE_TURN: Quat = Quat::from_xyzw(-0.036_133_41, 0.0, 0.0, 0.999_346_97);
+const EYE_TURN: Quat = Quat::from_xyzw(-0.036_133_41, 0.0, 0.0, 0.999_347);
 const DEGREES: f32 = 34.8;
 const NEAR: f32 = 0.3;
 /// Where the thing hangs, and how it is turned at first ("Item3DPivot" #202).
 const STAND: Vec3 = Vec3::new(8.76454, 1.9, -8.66);
-const STAND_TURN: Quat = Quat::from_xyzw(-0.270_598_53, -0.653_281_27, 0.653_281_33, -0.270_598_5);
+const STAND_TURN: Quat = Quat::from_xyzw(-0.270_598_53, -0.653_281_3, 0.653_281_33, -0.270_598_5);
 
 /// Whatever is in the room has this layer, and its camera sees nothing else
 /// (`Camera.cullingMask` 128).
