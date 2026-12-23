@@ -1,14 +1,24 @@
 //! What belongs to this player (`SteamInventory.inventory`), as far as Steam has said it.
 
-use super::super::{
-    notice::Notices,
-    service::{Service, ServiceNews},
+use super::{
+    super::{
+        notice::Notices,
+        service::{Service, ServiceNews},
+    },
+    page::Page,
 };
 use bevy::prelude::*;
 use fps_controller::net::{
     lobby::LobbyEvent,
     wardrobe::{Stack, USUAL, Wardrobe},
 };
+
+/// Steam has not said anything yet.
+const UNKNOWN: &str = "Steam does not say what belongs to you. Until it does, you only see what \
+                       everybody has and what you wear.";
+/// It has, but does not do it again.
+const OUT_OF_DATE: &str = "Steam does not say what belongs to you now. You see what it said \
+                           before, which may be out of date.";
 
 #[derive(Resource, Debug, Default)]
 pub struct Belongings {
@@ -85,12 +95,15 @@ pub fn ask(
     }
 }
 
-/// `SteamInventory`'s answer (`0xD90F70`).
+/// `SteamInventory`'s answer (`0xD90F70`). Steam can take so long that the page is closed by then
+/// and the player runs around again. A message would take the controls away, so it only comes
+/// over a page. The next one asks again.
 pub fn hear(
     mut news: MessageReader<ServiceNews>,
     mut wardrobe: ResMut<Wardrobe>,
     mut belongings: ResMut<Belongings>,
     mut notices: ResMut<Notices>,
+    pages: Query<(), With<Page>>,
 ) {
     for ServiceNews(event) in news.read() {
         let LobbyEvent::Belongings(answer) = event else {
@@ -111,11 +124,10 @@ pub fn hear(
             }
             None => {
                 belongings.make_do(&wardrobe);
-                notices.tell(
-                    "Steam",
-                    "Steam does not say what belongs to you. Until it does, you only see what \
-                     everybody has and what you wear.",
-                );
+                if !pages.is_empty() {
+                    let is_old = belongings.are_known;
+                    notices.tell("Steam", if is_old { OUT_OF_DATE } else { UNKNOWN });
+                }
             }
         }
     }
@@ -135,7 +147,7 @@ mod tests {
         }
     }
 
-    /// The page without a service that could start.
+    /// What the page needs, without a page and without a service that could start.
     fn app(wardrobe: Wardrobe) -> App {
         let mut app = App::new();
         app.add_message::<ServiceNews>()
@@ -167,7 +179,6 @@ mod tests {
         let mut app = app(wardrobe);
         answer(&mut app, None);
         assert_eq!(items(&app), [1, 0, 205]);
-        assert!(!app.world().resource::<Notices>().is_empty());
 
         // The hat does not vanish from the page when it is taken off.
         app.world_mut()
@@ -190,6 +201,26 @@ mod tests {
         let wardrobe = app.world().resource::<Wardrobe>();
         assert!(wardrobe.is_worn(Place::Hat, 7) && wardrobe.is_worn(Place::Face, 0));
         answer(&mut app, None);
+        assert_eq!(items(&app), [205, 1000]);
+    }
+
+    #[test]
+    fn only_who_looks_at_the_page_is_told_that_steam_is_silent() {
+        let mut app = app(Wardrobe::default());
+        // The page is closed, and the player runs around in a round.
+        answer(&mut app, None);
+        assert!(app.world().resource::<Notices>().is_empty());
+
+        app.world_mut().spawn(Page::Game);
+        let told = |app: &mut App| {
+            answer(app, None);
+            let mut notices = app.world_mut().resource_mut::<Notices>();
+            notices.close().map(|prompt| prompt.text)
+        };
+        assert_eq!(told(&mut app).as_deref(), Some(UNKNOWN));
+        // The whole list of before is still on the page.
+        answer(&mut app, Some(vec![stack(7, 205), stack(10, 1000)]));
+        assert_eq!(told(&mut app).as_deref(), Some(OUT_OF_DATE));
         assert_eq!(items(&app), [205, 1000]);
     }
 
