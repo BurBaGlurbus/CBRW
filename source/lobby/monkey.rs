@@ -15,7 +15,7 @@ use super::{
     kit::NeedsPointer,
     preview::{press_ready, visit, visit_usable},
 };
-use crate::{AppMode, settings::ui::SettingsUiState};
+use crate::{AppMode, light::LitMaterial, settings::ui::SettingsUiState};
 use bevy::{
     ecs::message::MessageUpdateSystems,
     input::{
@@ -475,7 +475,7 @@ impl Monkey {
                 self.visits[1],
                 world.entities().count_spawned(),
                 count::<Mesh>(world),
-                count::<StandardMaterial>(world),
+                count::<LitMaterial>(world),
                 count::<Image>(world),
                 letters(world),
                 world.query::<&bevy::audio::AudioSink>().iter(world).count(),

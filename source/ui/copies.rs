@@ -8,75 +8,77 @@ use bevy::{
 };
 
 /// Makes a picture out of its pixels and adds copies of half the size, a quarter and so on.
-pub fn with_smaller_copies(mut pixels: Vec<u8>, width: u32, height: u32) -> Image {
-    let (mut columns, mut rows) = (width as usize, height as usize);
+pub fn with_smaller_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
+    let format = TextureFormat::Rgba8UnormSrgb;
+    with_copies(pixels, [width, height], format, u32::MAX, average)
+}
+
+/// The same for a square picture that has one number for each pixel, with only so many copies.
+pub fn numbers_with_smaller_copies(numbers: Vec<u8>, size: usize, copies: u32) -> Image {
+    let size = [size as u32; 2];
+    with_copies(numbers, size, TextureFormat::R8Unorm, copies, |four| {
+        let sum: u32 = four.iter().map(|&[number]| u32::from(number)).sum();
+        [(sum / 4) as u8]
+    })
+}
+
+/// The same for the texture of a surface, whose channels have nothing to do with each other.
+/// Unity averages its pixels as they are written.
+pub fn texture_with_smaller_copies<const CHANNELS: usize>(
+    pixels: Vec<u8>,
+    size: [u32; 2],
+    format: TextureFormat,
+) -> Image {
+    with_copies(pixels, size, format, u32::MAX, means::<CHANNELS>)
+}
+
+fn with_copies<const CHANNELS: usize>(
+    mut pixels: Vec<u8>,
+    size: [u32; 2],
+    format: TextureFormat,
+    most: u32,
+    mean: impl Fn([[u8; CHANNELS]; 4]) -> [u8; CHANNELS],
+) -> Image {
+    let [mut columns, mut rows] = size.map(|side| side as usize);
     let mut start = 0;
-    let mut copies = 1;
-    while columns.min(rows) > 1 {
+    let mut copies = 0;
+    while columns.min(rows) > 1 && copies < most {
         let source = start;
         start = pixels.len();
         let row_length = columns;
         (columns, rows) = (columns / 2, rows / 2);
         for y in 0..rows {
             for x in 0..columns {
-                let corner = source + 4 * (2 * y * row_length + 2 * x);
-                let below = corner + 4 * row_length;
-                let four = [corner, corner + 4, below, below + 4];
-                let average = average(
-                    four.map(|at| [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]),
-                );
-                pixels.extend(average);
+                let corner = source + CHANNELS * (2 * y * row_length + 2 * x);
+                let below = corner + CHANNELS * row_length;
+                let four = [corner, corner + CHANNELS, below, below + CHANNELS];
+                let four = four.map(|at| std::array::from_fn(|channel| pixels[at + channel]));
+                pixels.extend(mean(four));
             }
         }
         copies += 1;
     }
     let mut image = Image::new_uninit(
         Extent3d {
-            width,
-            height,
+            width: size[0],
+            height: size[1],
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        TextureFormat::Rgba8UnormSrgb,
+        format,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.texture_descriptor.mip_level_count = copies;
+    image.texture_descriptor.mip_level_count = 1 + copies;
     image.sampler = ImageSampler::linear();
     image.data = Some(pixels);
     image
 }
 
-/// The same for a square picture that has one number for each pixel, with only so many copies.
-pub fn numbers_with_smaller_copies(mut numbers: Vec<u8>, size: usize, copies: u32) -> Image {
-    let (mut length, mut start) = (size, 0);
-    for _ in 0..copies {
-        let (source, row_length) = (start, length);
-        start = numbers.len();
-        length /= 2;
-        for y in 0..length {
-            for x in 0..length {
-                let corner = source + 2 * y * row_length + 2 * x;
-                let below = corner + row_length;
-                let four = [corner, corner + 1, below, below + 1];
-                let sum: u32 = four.iter().map(|&at| u32::from(numbers[at])).sum();
-                numbers.push((sum / 4) as u8);
-            }
-        }
-    }
-    let mut image = Image::new_uninit(
-        Extent3d {
-            width: size as u32,
-            height: size as u32,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        TextureFormat::R8Unorm,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.texture_descriptor.mip_level_count = 1 + copies;
-    image.sampler = ImageSampler::linear();
-    image.data = Some(numbers);
-    image
+fn means<const CHANNELS: usize>(pixels: [[u8; CHANNELS]; 4]) -> [u8; CHANNELS] {
+    std::array::from_fn(|channel| {
+        let sum: u32 = pixels.iter().map(|pixel| u32::from(pixel[channel])).sum();
+        ((sum + 2) / 4) as u8
+    })
 }
 
 /// Colours of transparent pixels only count when there are no others.
@@ -119,5 +121,15 @@ mod tests {
         let image = numbers_with_smaller_copies(numbers, 4, 2);
         assert_eq!(image.texture_descriptor.mip_level_count, 3);
         assert_eq!(image.data.expect("numbers")[16..], [4, 8, 1, 1, 3]);
+    }
+
+    /// The opacity of a surface says nothing about how much its colour counts.
+    #[test]
+    fn smaller_copies_of_textures_are_means_too() {
+        let pixels = [[200, 0, 10, 255], [0; 4], [200, 0, 10, 255], [0, 0, 11, 0]];
+        let format = TextureFormat::Rgba8Unorm;
+        let image = texture_with_smaller_copies::<4>(pixels.concat(), [2, 2], format);
+        assert_eq!(image.texture_descriptor.mip_level_count, 2);
+        assert_eq!(image.data.expect("pixels")[16..], [100, 0, 8, 128]);
     }
 }

@@ -11,9 +11,10 @@ use crate::{
         data::{Effect, EffectData, Tables, slice},
         square,
     },
+    light::LitMaterial,
     map::{
         import::{has_format, python},
-        paint::{Coat, Cover, Look, Paint, Paints, Surface, Textures, build_mesh, read_vectors},
+        paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, read_vectors},
     },
 };
 use bevy::{
@@ -38,12 +39,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 9;
-
-/// The marks on the ground (the material "Warning") are red glass. Unity's standard shader lets
-/// 0.7 of what is behind it through and adds a little red and much of the sky, all of it as
-/// colours are written. This looks the same over sand.
-const MARK_LIGHT: LinearRgba = LinearRgba::new(0.3182, 0.0255, 0.03, 0.364);
+const FORMAT: u32 = 10;
 
 /// One material of a mesh: the first of its vertices and corners in the files, and how many
 /// there are.
@@ -501,7 +497,7 @@ fn read() -> io::Result<Read> {
         skinned: fs::read(folder.join("skinned.bin"))?.as_chunks().0.to_vec(),
         corners: corners.map(u32::from_le_bytes).collect(),
         clips: clips.map(f32::from_le_bytes).collect(),
-        reliefs: looks.iter().map(Look::has_normal_map).collect(),
+        reliefs: looks.iter().map(Look::needs_tangents).collect(),
         meshes: Vec::new(),
         bind_poses: Vec::new(),
     };
@@ -812,11 +808,11 @@ impl Models {
     pub fn looks(
         &self,
         parts: &Parts,
-    ) -> impl Iterator<Item = (&Handle<Mesh>, &Handle<StandardMaterial>)> {
+    ) -> impl Iterator<Item = (&Handle<Mesh>, &Handle<LitMaterial>)> {
         let parts = self.parts[parts.clone()].iter();
         parts.filter_map(|part| match &part.coat {
             Coat::Plain(material) => Some((&part.mesh, material)),
-            Coat::Glass(_) | Coat::Light(_) => None,
+            Coat::Light(_) => None,
         })
     }
 
@@ -907,8 +903,7 @@ impl Models {
         &self.surfaces[self.clothes.fallen_shirt].coat
     }
 
-    /// All materials, in the order in which effects and decals number them, and that of the
-    /// marks on the ground.
+    /// All materials, in the order in which effects and decals number them.
     pub fn surfaces(&self) -> &[Surface] {
         &self.surfaces
     }
@@ -948,27 +943,13 @@ impl Stores<'_> {
             cover: look.cover(),
             coat: look.add(&images, &mut self.paints),
         });
-        let mut surfaces: Vec<_> = surfaces.collect();
-        surfaces.push(Surface {
-            cover: Cover::Lit,
-            coat: Coat::Plain(self.paints.plain.add(StandardMaterial {
-                base_color: MARK_LIGHT.into(),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            })),
-        });
+        let surfaces: Vec<_> = surfaces.collect();
         let meshes = read.meshes.into_iter().map(|part| Part {
             mesh: self.meshes.add(part.mesh),
             coat: surfaces[part.material].coat.clone(),
             is_tinted: part.is_tinted,
         });
-        let mut parts: Vec<_> = meshes.collect();
-        if let Some(glass) = surfaces.last() {
-            for part in &mut parts[read.things.mark.clone()] {
-                part.coat = glass.coat.clone();
-            }
-        }
+        let parts = meshes.collect();
         let bind_poses = read.bind_poses.into_iter();
         Models {
             parts,
@@ -1043,7 +1024,7 @@ mod tests {
         // Bat, bomb, pipe, stick, ball of fire, crab, the buckles of the backpacks and three
         // hats, each hat also with the logo of a brand.
         let parts = read.meshes.iter();
-        let in_relief = parts.filter(|part| read.looks[part.material].has_normal_map());
+        let in_relief = parts.filter(|part| read.looks[part.material].needs_tangents());
         assert_eq!(in_relief.clone().count(), 19);
         let mut meshes = in_relief.map(|part| &part.mesh);
         assert!(meshes.all(|mesh| mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)));
