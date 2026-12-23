@@ -86,7 +86,7 @@ pub struct FadeState {
 }
 
 impl FadeState {
-    fn new(skip_startup_fade: bool) -> Self {
+    pub fn new(skip_startup_fade: bool) -> Self {
         if skip_startup_fade {
             Self {
                 phase: FadePhase::Idle,

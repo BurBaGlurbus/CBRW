@@ -208,11 +208,6 @@ const SPLASH_CURVE: [Key; 6] = [
     (0.7978, 0.0363, -0.078),
     (1.0, 0.0, -0.05),
 ];
-const STATUE_CURVE: [Key; 3] = [
-    (0.0, 0.9901, 0.0),
-    (0.0116, 0.5943, -0.208),
-    (0.9763, 0.3509, 0.0),
-];
 
 // Rounds (`GameAudio`, `RewardUI`, `ScoreVisuals`)
 pub const TICK: Sound = Sound::flat(&["Clock"], 0.25)
@@ -297,8 +292,6 @@ pub const STAGE_CLOCK: Sound = Sound::flat(&["Timer_Fast_clock"], 0.25)
     .in_hall(Hall::StageClock);
 pub const BUTTON_CLICKS: Sound = Sound::placed(&["ButtonClick"], 0.4, falling(5.0));
 pub const BUTTON_MOVES: Sound = BUTTON_CLICKS.with(&["ButtonMove"]);
-pub const STATUE_HUMS: Sound =
-    Sound::placed(&["StatueSounds"], 0.4, curve(500.0, &STATUE_CURVE)).looping();
 pub const STATUE_RED: Sound =
     Sound::placed(&["RedLight"], 0.5, falling(100.0)).in_hall(Hall::StatueSpeaks);
 pub const STATUE_GREEN: Sound = STATUE_RED.with(&["GreenLight"]);

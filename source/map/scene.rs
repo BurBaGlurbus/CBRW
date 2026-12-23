@@ -7,7 +7,7 @@ use super::{
     glass::{self, GlassMaterial},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
-    shield,
+    shield, sounds,
 };
 use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
 use fps_controller::{
@@ -70,6 +70,8 @@ struct SceneData {
     batches: Vec<BatchData>,
     #[serde(default)]
     parts: Vec<PartData>,
+    #[serde(default)]
+    sounds: Vec<sounds::SoundData>,
 }
 
 struct Batch {
@@ -95,6 +97,7 @@ pub struct LoadedMap {
     /// The other look of a part.
     open_looks: Vec<(usize, Look)>,
     level: BuiltLevel,
+    sounds: Vec<sounds::MapSound>,
 }
 
 /// One mesh of a part.
@@ -201,6 +204,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         batches,
         open_looks,
         level: level.build(&corners),
+        sounds: sounds::prepare(scene.sounds),
     })
 }
 
@@ -283,6 +287,7 @@ impl LoadedMap {
             ..default()
         });
         self.level.spawn(commands);
+        sounds::spawn(commands, self.sounds);
     }
 }
 
@@ -490,6 +495,7 @@ fn fade_shadows(
 pub fn install(app: &mut App) {
     glass::install(app);
     shield::install(app);
+    sounds::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(
         Update,

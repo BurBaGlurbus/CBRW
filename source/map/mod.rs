@@ -6,5 +6,6 @@ pub mod import;
 pub mod paint;
 pub mod scene;
 pub mod shield;
+pub mod sounds;
 
 pub use explorer::{MapPickerState, has_cli_map_arg, install, open_map_picker};
