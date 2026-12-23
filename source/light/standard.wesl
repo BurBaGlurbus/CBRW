@@ -158,6 +158,25 @@ fn shine_of(surface: Surface, sun: vec3<f32>, to_sun: vec3<f32>, to_eye: vec3<f3
     return sun * (surface.diffuse * diffuse * to_sun_up + specular * reflected);
 }
 
+// How bright the surroundings are in a direction that goes so far up or down. Unity has drawn them
+// into a cube with smaller copies for rough surfaces, and this is at most 5 of 255 away from it.
+// They have no colour.
+fn haze(up: f32, roughness: f32) -> f32 {
+    let blur = roughness * (1.7 - 0.7 * roughness);
+    let sharp = 1.0 - 0.93 * pow(blur, 1.72);
+    return 1.0 - 0.72 * sqrt(up * up * sharp + 0.19 * pow(blur, 2.9));
+}
+
+// What a surface shows of its surroundings. `left` is what it does not reflect.
+fn mirrored(surface: Surface, left: f32, to_eye: vec3<f32>) -> vec3<f32> {
+    let facing = dot(surface.normal, to_eye);
+    let up = 2.0 * facing * surface.normal.y - to_eye.y;
+    let rough = max(surface.roughness * surface.roughness, 0.002);
+    let edge = vec3<f32>(saturate(2.0 - surface.roughness - left));
+    let reflected = mix(surface.specular, edge, fifth(1.0 - abs(facing)));
+    return reflected * (1.0 - 0.28 * rough * surface.roughness) * haze(up, surface.roughness);
+}
+
 // How much of a sun arrives. No shadow falls on what lets light through.
 fn sun_arriving(number: u32, corner: Corner) -> f32 {
     let sun = &lights.directional_lights[number];
@@ -256,6 +275,10 @@ fn fragment(corner: Corner) -> @location(0) vec4<f32> {
         let sun = &lights.directional_lights[number];
         let arriving = to_written((*sun).color.rgb / SUN) * sun_arriving(number, corner);
         result += shine_of(surface, arriving, (*sun).direction_to_light, to_eye);
+    }
+    // Whether there are surroundings travels where other colours keep their opacity.
+    if (lights.ambient_color.a > 0.0) {
+        result += mirrored(surface, left, to_eye) * open;
     }
     result += pbr_bindings::material.emissive.rgb;
 

@@ -50,6 +50,8 @@ pub struct Arriving {
     pub lamps: Vec3,
     /// What shadows leave of the sun.
     pub sun: Vec3,
+    /// How much of the white haze around the main menu. There is none anywhere else.
+    pub haze: f32,
 }
 
 /// Ways from a place of a surface, all of length one.
@@ -101,6 +103,23 @@ fn parts(roughness: f32, ways: &Ways) -> (f32, f32, f32) {
     (diffuse * to_sun, specular * to_sun, spread)
 }
 
+/// How bright the haze around the main menu is in a direction that goes so far up or down.
+fn haze(up: f32, roughness: f32) -> f32 {
+    let blur = roughness * (1.7 - 0.7 * roughness);
+    let sharp = 1.0 - 0.93 * blur.powf(1.72);
+    1.0 - 0.72 * (up * up * sharp + 0.19 * blur.powf(2.9)).sqrt()
+}
+
+/// What a surface shows of its surroundings. `left` is what it does not reflect.
+fn mirrored(specular: Vec3, left: f32, roughness: f32, ways: &Ways) -> Vec3 {
+    let facing = ways.normal.dot(ways.to_eye);
+    let up = 2.0 * facing * ways.normal.y - ways.to_eye.y;
+    let rough = (roughness * roughness).max(0.002);
+    let edge = (2.0 - roughness - left).clamp(0.0, 1.0);
+    let reflected = specular.lerp(Vec3::splat(edge), fifth(1.0 - facing.abs()));
+    reflected * (1.0 - 0.28 * rough * roughness) * haze(up, roughness)
+}
+
 /// What a surface without textures adds to the picture, and the share that it takes away from what
 /// is behind it. `fog` is there with the metres to the eye.
 pub fn shown(
@@ -138,8 +157,11 @@ pub fn shown(
     let spot = if reflects { spot } else { 0.0 };
     let reflected = specular.lerp(Vec3::ONE, fifth(1.0 - spread));
     let glow = Vec3::from(base.emissive.to_f32_array_no_alpha());
-    let result =
-        diffuse * (ambient + arriving.sun * from_sun) + arriving.sun * spot * reflected + glow;
+    let mirrored = arriving.haze * mirrored(specular, left, base.perceptual_roughness, ways);
+    let result = diffuse * (ambient + arriving.sun * from_sun)
+        + arriving.sun * spot * reflected
+        + mirrored
+        + glow;
 
     let mix = if is_solid { Mix::Solid } else { shine.mix };
     let result = match mix {
@@ -194,8 +216,8 @@ mod tests {
     fn day(ambient: f32, sun: f32) -> Arriving {
         Arriving {
             ambient: Vec3::splat(ambient),
-            lamps: Vec3::ZERO,
             sun: Vec3::splat(sun),
+            ..default()
         }
     }
 
@@ -255,6 +277,44 @@ mod tests {
         near(
             shown(&own, &day(0.0, 0.2), &FACING, None),
             [0.3, 0.25, 0.2, 1.0],
+        );
+    }
+
+    /// Unity's own picture has 0.6353 straight above for a wholly rough surface, 0.6819 straight
+    /// ahead, and 0.9469 and 0.3058 for one with a roughness of 0.168.
+    #[test]
+    fn surfaces_of_the_main_menu_show_a_white_haze() {
+        for (up, roughness, expected) in [
+            (1.0, 1.0, 0.6353),
+            (0.0, 1.0, 0.6819),
+            (0.0, 0.168, 0.9469),
+            (-1.0, 0.168, 0.3058),
+        ] {
+            let found = haze(up, roughness);
+            assert!((found - expected).abs() < 0.01, "{found} at {up}");
+        }
+        let mut arriving = day(0.0, 0.0);
+        arriving.haze = 1.0;
+        // 0.220916 of the haze straight ahead (1 - 0.72 * 0.19^0.5), and roughness takes 0.28.
+        let black = surface(Vec3::ZERO, 0.0, 0.0);
+        let shown_by_rough = 0.220_916 * 0.72 * 0.686_159;
+        near(
+            shown(&black, &arriving, &FACING, None),
+            [shown_by_rough, shown_by_rough, shown_by_rough, 1.0],
+        );
+        // A mirror shows it as it is, in its own colour.
+        let gold = surface(Vec3::new(0.8, 0.6, 0.2), 1.0, 1.0);
+        near(shown(&gold, &arriving, &FACING, None), [0.8, 0.6, 0.2, 1.0]);
+        // From aside everything mirrors more: the cosine is a half, so 1 / 32 of the way to all.
+        let from_aside = Ways {
+            to_eye: Vec3::new(0.866_025_4, 0.0, 0.5),
+            ..FACING
+        };
+        let wet = surface(Vec3::ZERO, 1.0, 0.0);
+        let more = 0.220_916 + 0.779_084 / 32.0;
+        near(
+            shown(&wet, &arriving, &from_aside, None),
+            [more, more, more, 1.0],
         );
     }
 

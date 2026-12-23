@@ -3,7 +3,7 @@
 //! wrong by more than two of 255 steps.
 
 use super::{
-    Fog, HandMaterial, Lamp, LitMaterial, Mix, ambient,
+    Fog, HandMaterial, Lamp, LitMaterial, Mix, ambient, ambient_in_haze,
     formula::{Arriving, Ways, fades, shown},
     in_hand, lit, sun,
 };
@@ -141,6 +141,8 @@ struct Plate {
     turn: Quat,
     /// How far its relief leans to the right and upwards.
     lean: Vec2,
+    /// How much of its surroundings its occlusion leaves.
+    open: f32,
     /// How many times farther away it is, and larger.
     away: f32,
     shade: Shade,
@@ -190,6 +192,7 @@ impl Plate {
             material,
             turn: Quat::IDENTITY,
             lean: Vec2::ZERO,
+            open: 1.0,
             away: 1.0,
             shade: Shade::Nothing,
             is_even: false,
@@ -201,7 +204,7 @@ impl Plate {
     }
 
     /// The colour in its middle. `shade` is how much of the sun does not arrive.
-    fn expected(&self, place: Vec3, shade: f32) -> Vec3 {
+    fn expected(&self, place: Vec3, shade: f32, is_hazy: bool) -> Vec3 {
         if let Some(other) = &self.other {
             return self.over_what_is_behind(other.shown(self, place));
         }
@@ -216,6 +219,7 @@ impl Plate {
             ambient: AMBIENT_COLOR,
             lamps: lamps.into_iter().sum(),
             sun: SUN_COLOR * SUN_INTENSITY * (1.0 - SHADOW * shade),
+            haze: if is_hazy { self.open } else { 0.0 },
         };
         let ways = Ways {
             normal: leaning,
@@ -237,9 +241,12 @@ impl Plate {
     }
 }
 
-/// The plates with their middles.
+/// The plates with their middles. First they stand in a map, and then in the main menu.
 #[derive(Resource)]
-struct Plates(Vec<(Plate, Vec3)>);
+struct Plates {
+    placed: Vec<(Plate, Vec3)>,
+    is_hazy: bool,
+}
 
 /// What the camera sees. It holds colours as they are written, and a window would show them as if
 /// they were light.
@@ -398,6 +405,7 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
     let mut hollow = Plate::new("hollow", white.clone());
     hollow.material.base.occlusion_texture = add(&[[51; 4]], TextureFormat::R8Unorm);
     hollow.material.extension.occlusion = 0.5;
+    hollow.open = 0.6;
     hollow.plain.base.base_color = Color::srgb(0.6, 0.6, 0.6);
     hollow.turn = Quat::from_rotation_y(-2.0);
     hollow.material.base.cull_mode = None;
@@ -597,7 +605,10 @@ fn build(
         }
         placed.push((plate_of, place));
     }
-    commands.insert_resource(Plates(placed));
+    commands.insert_resource(Plates {
+        placed,
+        is_hazy: false,
+    });
 }
 
 /// Where a wall of light at this place looks when the player sees [`LIGHT_OPACITY`] of it, and the
@@ -634,7 +645,8 @@ fn take_picture(mut commands: Commands, seen: Res<Seen>, time: Res<Time>, mut le
 
 fn compare(
     picture: On<ScreenshotCaptured>,
-    plates: Res<Plates>,
+    mut plates: ResMut<Plates>,
+    mut ambient: ResMut<GlobalAmbientLight>,
     time: Res<Time>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     suns: Query<(&GlobalTransform, &Cascades)>,
@@ -650,8 +662,9 @@ fn compare(
         .and_then(|all| all.first());
     let mut worst = 0.0_f32;
     let mut lines = Vec::new();
-    for (plate, place) in &plates.0 {
-        let expected = plate.expected(*place, plate.shade.at(*place));
+    let is_hazy = plates.is_hazy;
+    for (plate, place) in &plates.placed {
+        let expected = plate.expected(*place, plate.shade.at(*place), is_hazy);
         let middle = camera.world_to_viewport(eye, *place).ok();
         let seen = |half| middle.and_then(|at| pixels_around(&picture.image, at, half));
         let mean = |pixels: Vec<Vec3>| pixels.iter().sum::<Vec3>() / pixels.len() as f32;
@@ -672,7 +685,7 @@ fn compare(
                 .zip(middle)
                 .map_or(1.0, |(end, start)| end.x - start.x);
             let texels = sun.right().x / texel / pixels;
-            let ends = [plate.expected(*place, 0.0), plate.expected(*place, 1.0)];
+            let ends = [0.0, 1.0].map(|shade| plate.expected(*place, shade, is_hazy));
             error = seen(EVEN).map_or(1.0, |pixels| edge_error(middle_line(&pixels), ends, texels));
         }
         worst = worst.max(error);
@@ -690,7 +703,16 @@ fn compare(
         return;
     }
     println!("{}", lines.join("\n"));
-    println!("The largest error is {:.1} of 255.", worst * 255.0);
+    let scene = if is_hazy { "the main menu" } else { "a map" };
+    println!(
+        "The largest error in {scene} is {:.1} of 255.",
+        worst * 255.0
+    );
+    if is_right && !is_hazy {
+        plates.is_hazy = true;
+        *ambient = ambient_in_haze(AMBIENT_COLOR);
+        return;
+    }
     if let Err(error) = save(&picture.image) {
         warn!("{PICTURE} is missing: {error}");
     }
