@@ -35,7 +35,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 
-use crate::capsule_mesh::UNITY_CAPSULE_VERTS;
+use super::body::Hull;
 use crate::shake::{ShakePreset, Shaker};
 
 /// TimeManager "Fixed Timestep" = 0.02.
@@ -322,25 +322,24 @@ impl FpsTuning {
     fn half_width(&self) -> f32 {
         0.5 * self.player_scale.x
     }
-    /// The player's colliders at a stance: the convex hull of Unity's capsule mesh
-    /// scaled by the transform, plus the foot SphereCollider (Unity scales a
-    /// sphere by the largest axis).
+    /// The player's colliders at a stance: the body and the ball at the foot. The prefab has a
+    /// CapsuleCollider too, but that one is switched off.
     pub fn collider(&self, stance: Stance) -> Collider {
-        let s = self.scale(stance);
-        let pts: Vec<Vec3> = UNITY_CAPSULE_VERTS
-            .iter()
-            .map(|v| Vec3::new(v[0] * s.x, v[1] * s.y, -v[2] * s.z))
-            .collect();
-        let hull = Collider::convex_hull(&pts).expect("capsule hull");
-        let r = self.foot_sphere_radius * s.max_element();
+        let (foot, radius) = self.foot_ball(stance);
+        let body = Hull::new(self.scale(stance)).collider();
         Collider::compound(vec![
-            (Vec3::ZERO, Quat::IDENTITY, hull),
-            (
-                Vec3::new(0.0, self.foot_sphere_y * s.y, 0.0),
-                Quat::IDENTITY,
-                Collider::sphere(r),
-            ),
+            (Vec3::ZERO, Quat::IDENTITY, body),
+            (Vec3::Y * foot, Quat::IDENTITY, Collider::sphere(radius)),
         ])
+    }
+    /// The SphereCollider at the foot: how far its middle is above that of the body, and its
+    /// radius. Unity scales a ball by the largest axis.
+    pub fn foot_ball(&self, stance: Stance) -> (f32, f32) {
+        let s = self.scale(stance);
+        (
+            self.foot_sphere_y * s.y,
+            self.foot_sphere_radius * s.max_element(),
+        )
     }
     /// Feet child position relative to the body centre.
     pub fn feet_offset(&self, stance: Stance) -> Vec3 {
@@ -726,8 +725,8 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
             NoAutoMass,
             LockedAxes::ROTATION_LOCKED,
         ),
-        // "NoFriction" physics material (friction 0, combine Minimum). It is also
-        // the project's default material, so the whole world is frictionless.
+        // "NoFriction" physics material (all 0, combine Multiply). It is also the
+        // project's default material, so the whole world is frictionless.
         (
             Friction::ZERO.with_combine_rule(CoefficientCombine::Min),
             Restitution::ZERO.with_combine_rule(CoefficientCombine::Min),

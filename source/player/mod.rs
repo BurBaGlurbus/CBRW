@@ -1,5 +1,5 @@
-//! First-person player physics, noclip, camera shake, and capsule geometry.
+//! First-person player physics, the shape of the body, noclip and camera shake.
 
-pub mod capsule_mesh;
+pub mod body;
 pub mod controller;
 pub mod shake;

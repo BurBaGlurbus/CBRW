@@ -7,6 +7,7 @@ use crate::controller::{PLAYERS, PlayerLayer};
 use crate::net::convert::{rotation, vector};
 use crate::net::packet::PlayerId;
 use crate::net::round::Player;
+use crate::player::body::Hull;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
@@ -62,7 +63,8 @@ impl BodyShape {
         } else {
             1.0
         };
-        Collider::cylinder(BODY_RADIUS, BODY_HALF_HEIGHT * 2.0 * share)
+        let width = 2.0 * BODY_RADIUS;
+        Hull::new(Vec3::new(width, BODY_HALF_HEIGHT * share, width)).collider()
     }
 }
 

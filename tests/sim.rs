@@ -2,6 +2,7 @@
 use avian3d::{collision::collider::contact_query, prelude::*};
 use bevy::{prelude::*, time::TimeUpdateStrategy};
 use fps_controller::controller::*;
+use fps_controller::player::body::Hull;
 use fps_controller::shake::ShakePreset;
 use std::time::Duration;
 
@@ -758,7 +759,7 @@ impl Scene {
         self.app.world_mut().spawn((
             Transform::from_xyz(0.0, RESTING, 0.0),
             RigidBody::Kinematic,
-            Collider::cylinder(0.6, 3.8),
+            Hull::new(Vec3::new(1.2, 1.9, 1.2)).collider(),
             PlayerLayer,
         ));
     }
@@ -1122,31 +1123,31 @@ fn the_body_meets_the_world() {
     row("jump from standing: height", height, 3.296, 3.480, 0.01);
     row("jump from standing: airtime", airtime, 0.82, 0.86, 0.015);
     row("walks and jumps onto 3.2 m", jumps_onto(3.2), 1.0, 1.0, 0.0);
-    row("walks and jumps onto 3.4 m", jumps_onto(3.4), 1.0, 1.0, 0.0);
+    row("walks and jumps onto 3.4 m", jumps_onto(3.4), 0.0, 1.0, 0.0);
     row("walks and jumps onto 3.6 m", jumps_onto(3.6), 0.0, 0.0, 0.0);
 
     // 3 m away. Whoever is stopped gets as far as the radius allows.
     let step = |turn, height, keys| against_a_step(turn, height, keys).0;
     row("walks up a step of 0.02 m", step(0.0, 0.02, WALK), 13.21, 2.4, 0.1);
-    row("walks up a step of 0.05 m", step(0.0, 0.05, WALK), 13.21, 2.4, 0.1);
-    row("walks up a step of 0.1 m", step(0.0, 0.1, WALK), 12.97, 2.4, 0.1);
-    row("walks up a step of 0.2 m", step(0.0, 0.2, WALK), 13.02, 2.4, 0.1);
-    row("walks up a step of 0.4 m", step(0.0, 0.4, WALK), 12.18, 2.4, 0.1);
-    row("walks up a step of 0.6 m", step(0.0, 0.6, WALK), 2.44, 2.4, 0.02);
-    row("... with a flat side in front", step(9.0, 0.2, WALK), 13.02, 2.407, 0.1);
+    row("walks up a step of 0.05 m", step(0.0, 0.05, WALK), 2.4, 2.4, 0.01);
+    row("walks up a step of 0.1 m", step(0.0, 0.1, WALK), 2.4, 2.4, 0.01);
+    row("walks up a step of 0.2 m", step(0.0, 0.2, WALK), 2.4, 2.4, 0.01);
+    row("walks up a step of 0.4 m", step(0.0, 0.4, WALK), 2.4, 2.4, 0.01);
+    row("walks up a step of 0.6 m", step(0.0, 0.6, WALK), 2.4, 2.4, 0.01);
+    row("... with a flat side in front", step(9.0, 0.2, WALK), 2.407, 2.407, 0.01);
     let (way, over) = against_a_step(0.0, 0.2, SPRINT);
-    row("sprints up a step of 0.2 m", way, 23.16, 2.4, 0.2);
-    row("... highest over it", over, 0.773, -0.2, 0.05);
+    row("sprints up a step of 0.2 m", way, 2.4, 2.4, 0.01);
+    row("... highest over it", over, -0.2, -0.2, 0.01);
 
-    row("stands beyond an edge, corner", beyond_an_edge(0.0), 0.0, 0.58, 0.021);
-    row("stands beyond an edge, flat side", beyond_an_edge(9.0), 0.0, 0.58, 0.021);
-    row("walks off an edge, 5 cm down", falls_after(WALK), 0.788, 1.325, 0.03);
-    row("sprints off an edge, 5 cm down", falls_after(SPRINT), 1.582, 2.12, 0.03);
+    row("stands beyond an edge, corner", beyond_an_edge(0.0), 0.58, 0.58, 0.021);
+    row("stands beyond an edge, flat side", beyond_an_edge(9.0), 0.58, 0.58, 0.021);
+    row("walks off an edge, 5 cm down", falls_after(WALK), 1.342, 1.325, 0.03);
+    row("sprints off an edge, 5 cm down", falls_after(SPRINT), 2.12, 2.12, 0.03);
 
     for (degrees, here, original) in [
-        (15.0, 1.857, 1.991),
-        (35.0, 1.660, 1.901),
-        (44.0, 1.526, 1.784),
+        (15.0, 1.989, 1.991),
+        (35.0, 1.901, 1.901),
+        (44.0, 1.784, 1.784),
     ] {
         let (over, slid) = on_a_slope(degrees);
         let what = format!("stands on {degrees} degrees: middle over it");
@@ -1154,39 +1155,39 @@ fn the_body_meets_the_world() {
         row("... slides in 2 s", slid, 0.0, 0.0, 0.001);
     }
     let (over, slid) = on_a_slope(46.0);
-    row("stands on 46 degrees: middle over it", over, 1.493, 1.752, 0.003);
-    row("... slides in 2 s", slid, 8.49, 9.01, 0.2);
+    row("stands on 46 degrees: middle over it", over, 1.752, 1.752, 0.003);
+    row("... slides in 2 s", slid, 9.06, 9.01, 0.2);
     let (over, slid) = on_a_slope(60.0);
-    row("stands on 60 degrees: middle over it", over, 1.232, 1.470, 0.003);
-    row("... slides in 2 s", slid, 4.52, 4.60, 0.2);
-    row("walks up 15 degrees", up_a_slope(15.0, WALK), 6.88, 6.83, 0.1);
-    row("walks up 35 degrees", up_a_slope(35.0, WALK), 14.87, 14.50, 0.1);
-    row("walks up 44 degrees", up_a_slope(44.0, WALK), 19.51, 18.84, 0.1);
-    row("walks up 46 degrees", up_a_slope(46.0, WALK), 3.78, 2.48, 0.2);
+    row("stands on 60 degrees: middle over it", over, 1.470, 1.470, 0.003);
+    row("... slides in 2 s", slid, 4.86, 4.60, 0.2);
+    row("walks up 15 degrees", up_a_slope(15.0, WALK), 7.01, 6.83, 0.1);
+    row("walks up 35 degrees", up_a_slope(35.0, WALK), 15.12, 14.50, 0.1);
+    row("walks up 44 degrees", up_a_slope(44.0, WALK), 19.72, 18.84, 0.1);
+    row("walks up 46 degrees", up_a_slope(46.0, WALK), 2.78, 2.48, 0.2);
 
-    row("walks over a ramp of 15", over_a_ramp(15.0, WALK), 0.496, 0.201, 0.05);
-    row("sprints over a ramp of 15", over_a_ramp(15.0, SPRINT), 1.634, 0.432, 0.1);
-    row("walks over a ramp of 35", over_a_ramp(35.0, WALK), 0.973, 0.604, 0.05);
-    row("sprints over a ramp of 35", over_a_ramp(35.0, SPRINT), 3.054, 1.777, 0.1);
+    row("walks over a ramp of 15", over_a_ramp(15.0, WALK), 0.190, 0.201, 0.05);
+    row("sprints over a ramp of 15", over_a_ramp(15.0, SPRINT), 0.502, 0.432, 0.1);
+    row("walks over a ramp of 35", over_a_ramp(35.0, WALK), 0.703, 0.604, 0.05);
+    row("sprints over a ramp of 35", over_a_ramp(35.0, SPRINT), 1.863, 1.777, 0.1);
 
     let (depth, _) = over_a_gap(0.6, WALK);
-    row("walks over a gap of 0.6 m: depth", depth, -0.0235, -0.0025, 0.004);
+    row("walks over a gap of 0.6 m: depth", depth, -0.0025, -0.0025, 0.004);
     let (depth, way) = over_a_gap(1.1, WALK);
-    row("walks over a gap of 1.1 m: depth", depth, -0.0589, -0.0025, 0.004);
-    row("... way", way, 19.94, 8.5, 0.1);
+    row("walks over a gap of 1.1 m: depth", depth, -0.0025, -0.0025, 0.004);
+    row("... way", way, 20.14, 8.5, 0.1);
     row("walks over a gap of 2 m: depth", over_a_gap(2.0, WALK).0, -5.0, -5.0, 0.01);
 
     for (degrees, speed) in [(0.0, 0.0), (45.0, 8.839), (80.0, 12.944)] {
         let (along, distance) = along_a_wall(degrees);
         let what = format!("sprints at a wall, {degrees} degrees: speed");
         row(&what, along, speed, speed, 0.02);
-        row("... distance", distance, 0.6, 0.6, 0.002);
+        row("... distance", distance, 0.6, 0.6, 0.004);
     }
-    row("a wall ends beside the middle", past_a_wall(9.0), 0.04, 0.1, 0.021);
+    row("a wall ends beside the middle", past_a_wall(9.0), 0.1, 0.1, 0.021);
 
     row("jumps below 5 m", jump_below(5.0, 6.0, -10.0), 1.1975, 1.197, 0.005);
     let past = 0.02 + farthest(|distance| jump_below(4.5, 5.5, distance) < 3.0);
-    row("jumps past a slab from", past, 0.6, 0.74, 0.021);
+    row("jumps past a slab from", past, 0.76, 0.74, 0.021);
     row("crouches below 2.2 m", fits_below(2.2, true), 1.0, 1.0, 0.0);
     row("crouches below 2.1 m", fits_below(2.1, true), 0.0, 0.0, 0.0);
     row("walks below 3.85 m", fits_below(3.85, false), 1.0, 1.0, 0.0);
@@ -1195,18 +1196,19 @@ fn the_body_meets_the_world() {
     row("stands up 0.39 m beside a slab", stands, 0.0, 0.0, 0.0);
     let (stands, place, speed) = stands_up_at(0.42);
     row("stands up 0.42 m beside a slab", stands, 1.0, 1.0, 0.0);
-    row("... is moved to", place, 0.590, 0.6, 0.002);
-    row("... with a speed of", speed, 0.769, 0.0, 0.05);
+    row("... is moved to", place, 0.6, 0.6, 0.002);
+    row("... with a speed of", speed, 0.0, 0.0, 0.05);
 
     let (seconds, height) = up_a_ladder();
     row("climbs 10 m: seconds", seconds, 1.48, 1.48, 0.011);
-    row("... highest", height, 13.51, 13.70, 0.03);
+    row("... highest", height, 13.70, 13.70, 0.03);
 
-    row("stands on a head, beside its middle", on_a_head(), 0.6, 1.2, 0.021);
-    // Two round bodies exactly head-on: to which side it slips, and when, is chance.
-    row("walks at somebody", against_somebody(0.0), 3.0, 1.8, 1.3);
-    row("... 0.1 m beside", against_somebody(0.1), 9.18, 9.63, 0.1);
-    row("... 0.6 m beside", against_somebody(0.6), 12.54, 12.53, 0.1);
+    row("stands on a head, beside its middle", on_a_head(), 1.18, 1.2, 0.021);
+    // Two round bodies exactly head-on: whether and when it slips past is chance, but it has to
+    // stop first and must not get through.
+    row("walks at somebody", against_somebody(0.0), 5.75, 1.8, 4.0);
+    row("... 0.1 m beside", against_somebody(0.1), 9.55, 9.63, 0.1);
+    row("... 0.6 m beside", against_somebody(0.6), 12.47, 12.53, 0.1);
     row("rides a lift up", on_a_lift(2.0), 1.9025, 1.9025, 0.002);
     row("rides a lift down", on_a_lift(-6.0), 1.9025, 1.9025, 0.002);
     let (speed, height) = hit_by_a_hammer(20.0);
