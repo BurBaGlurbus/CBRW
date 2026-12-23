@@ -36,6 +36,21 @@ const NOISE: (&str, Shape) = (
         format: TextureFormat::R8Unorm,
     },
 );
+/// `AreaTex` and `SearchTex`, the two tables that smooth edges need (`edges.wesl`).
+const EDGE_AREAS: (&str, Shape) = (
+    "edge_areas",
+    Shape {
+        size: [160, 560, 1],
+        format: TextureFormat::Rgba8Unorm,
+    },
+);
+const EDGE_LENGTHS: (&str, Shape) = (
+    "edge_lengths",
+    Shape {
+        size: [64, 16, 1],
+        format: TextureFormat::R8Unorm,
+    },
+);
 
 #[derive(Clone, Copy)]
 struct Shape {
@@ -84,6 +99,8 @@ fn as_stack(mut image: Image) -> Image {
 pub struct Set<T> {
     pub dirt: T,
     pub noise: T,
+    pub edge_areas: T,
+    pub edge_lengths: T,
 }
 
 #[derive(Resource, ExtractResource, Clone)]
@@ -110,6 +127,8 @@ fn read_files() -> io::Result<Set<Image>> {
     Ok(Set {
         dirt: read_file(DIRT)?,
         noise: as_stack(read_file(NOISE)?),
+        edge_areas: read_file(EDGE_AREAS)?,
+        edge_lengths: read_file(EDGE_LENGTHS)?,
     })
 }
 
@@ -132,6 +151,8 @@ pub fn prepare(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(Art(Set {
         dirt: images.add(DIRT.1.plain(vec![0; 4])),
         noise: images.add(as_stack(NOISE.1.plain(vec![128]))),
+        edge_areas: images.add(EDGE_AREAS.1.plain(vec![0; 4])),
+        edge_lengths: images.add(EDGE_LENGTHS.1.plain(vec![0])),
     }));
 }
 
@@ -160,7 +181,12 @@ impl Art {
     /// Puts the pictures where the stand-ins are.
     fn hang(&self, images: &mut Assets<Image>, read: Set<Image>) {
         let Self(own) = self;
-        for (handle, image) in [(&own.dirt, read.dirt), (&own.noise, read.noise)] {
+        for (handle, image) in [
+            (&own.dirt, read.dirt),
+            (&own.noise, read.noise),
+            (&own.edge_areas, read.edge_areas),
+            (&own.edge_lengths, read.edge_lengths),
+        ] {
             if images.insert(handle, image).is_err() {
                 error!("The post-processing has lost a picture");
             }
@@ -184,5 +210,13 @@ impl Art {
     pub fn set_noise(&self, images: &mut Assets<Image>, noise: u8) {
         let image = as_stack(NOISE.1.plain(vec![noise]));
         images.insert(&self.0.noise, image).unwrap();
+    }
+
+    /// The tables of the original, which `importers/import_picture.py` has to write before.
+    pub fn set_tables(&self, images: &mut Assets<Image>) {
+        let areas = read_file(EDGE_AREAS).unwrap();
+        images.insert(&self.0.edge_areas, areas).unwrap();
+        let lengths = read_file(EDGE_LENGTHS).unwrap();
+        images.insert(&self.0.edge_lengths, lengths).unwrap();
     }
 }

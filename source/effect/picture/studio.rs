@@ -196,6 +196,11 @@ impl Studio {
             .insert(treatment);
     }
 
+    /// Changes something that belongs to the whole program.
+    pub fn set(&mut self, resource: impl Resource) {
+        self.app.insert_resource(resource);
+    }
+
     /// Changes the camera in other ways.
     pub fn equip(&mut self, components: impl Bundle) {
         self.app

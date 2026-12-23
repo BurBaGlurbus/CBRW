@@ -6,6 +6,7 @@
 
 mod art;
 mod bloom;
+mod edges;
 mod numbers;
 mod occlusion;
 mod painter;
@@ -59,6 +60,7 @@ fn install_steps(app: &mut App) {
     embedded_asset!(app, "source", "colours.wesl");
     embedded_asset!(app, "source", "darken.wesl");
     embedded_asset!(app, "source", "distance.wesl");
+    embedded_asset!(app, "source", "edges.wesl");
     embedded_asset!(app, "source", "enlarge.wesl");
     embedded_asset!(app, "source", "finish.wesl");
     embedded_asset!(app, "source", "numbers.wesl");
@@ -69,7 +71,7 @@ fn install_steps(app: &mut App) {
         _shaders: _shaders.into(),
     });
     let follow = treatment::follow.run_if(resource_exists::<GameSettings>);
-    app.add_systems(Startup, art::prepare)
+    app.add_systems(Startup, (art::prepare, treatment::find_samples))
         .add_systems(PostUpdate, follow)
         .add_plugins((
             UniformComponentPlugin::<Numbers>::default(),

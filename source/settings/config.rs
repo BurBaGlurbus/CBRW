@@ -8,7 +8,6 @@
 
 use crate::controller::{FpsCamera, FpsSettings};
 use bevy::{
-    anti_alias::fxaa::{Fxaa, Sensitivity},
     audio::{GlobalVolume, Volume},
     light::{
         CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
@@ -651,8 +650,8 @@ impl GameSettings {
 #[derive(Component)]
 pub struct NoDynamicShadow;
 
-/// Marker on any 3D camera whose field of view, `MotionBlur`, `Fxaa` and shadow filter should
-/// track `GameSettings` live. What else they do with its finished picture is in
+/// Marker on any 3D camera whose field of view, `MotionBlur` and shadow filter should track
+/// `GameSettings` live. What else they do with its finished picture is in
 /// `source/effect/picture`.
 ///
 /// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
@@ -824,34 +823,6 @@ fn apply_graphics_settings(
         }
         let mut e = commands.entity(entity);
         e.insert(filter);
-
-        // Anti-aliasing: Off removes Fxaa; x2/x4/x8 scales Fxaa sensitivity.
-        match settings.anti_aliasing {
-            0 => {
-                e.remove::<Fxaa>();
-            }
-            1 => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::Medium,
-                    edge_threshold_min: Sensitivity::Medium,
-                });
-            }
-            2 => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::High,
-                    edge_threshold_min: Sensitivity::High,
-                });
-            }
-            _ => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::Ultra,
-                    edge_threshold_min: Sensitivity::Ultra,
-                });
-            }
-        }
 
         // Motion Blur: PPController.SetMotionBlur (0x12D1110)
         if settings.motion_blur {

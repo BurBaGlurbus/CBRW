@@ -1,6 +1,9 @@
 //! What the shaders know about a camera and its picture.
 
-use super::{bloom::Sizes, treatment::Treatment};
+use super::{
+    bloom::Sizes,
+    treatment::{Still, Treatment},
+};
 use bevy::{
     prelude::*,
     render::{Extract, render_resource::ShaderType, sync_world::RenderEntity},
@@ -39,12 +42,13 @@ type Eye<'a> = (
     RenderEntity,
     &'a Camera,
     &'a Treatment,
+    &'a Still,
     Option<&'a DistanceFog>,
 );
 
 pub fn extract(mut commands: Commands, eyes: Extract<Query<Eye>>, mut frame: Local<u32>) {
     *frame = frame.wrapping_add(1);
-    for (entity, camera, treatment, fog) in &eyes {
+    for (entity, camera, treatment, still, fog) in &eyes {
         let size = camera.physical_target_size().unwrap_or(UVec2::ONE);
         let projection = camera.clip_from_view();
         let numbers = Numbers {
@@ -63,6 +67,6 @@ pub fn extract(mut commands: Commands, eyes: Extract<Query<Eye>>, mut frame: Loc
             },
         };
         let mut entity = commands.entity(entity);
-        entity.insert((*treatment, numbers));
+        entity.insert((*treatment, still.clone(), numbers));
     }
 }

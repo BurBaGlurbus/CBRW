@@ -19,6 +19,11 @@ fn color_at(pixel: vec4<f32>) -> vec4<f32> {
     return textureLoad(picture, vec2<i32>(pixel.xy), 0);
 }
 
+@fragment
+fn copy(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return color_at(in.position);
+}
+
 // Only as long as the materials write light.
 @fragment
 fn write(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
@@ -56,6 +61,18 @@ fn with_noise(written: vec3<f32>, pixel: vec4<f32>) -> vec3<f32> {
 fn finished(written: vec3<f32>, pixel: vec4<f32>) -> vec4<f32> {
     let seen = clamp(with_noise(written, pixel), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(to_light(seen), 1.0);
+}
+
+// Something else comes between the bloom and the end.
+@fragment
+fn shine(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let color = color_at(in.position);
+    return vec4<f32>(with_bloom(color.rgb, in.uv), color.a);
+}
+
+@fragment
+fn finish(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    return finished(color_at(in.position).rgb, in.position);
 }
 
 @fragment

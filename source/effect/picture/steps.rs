@@ -4,10 +4,11 @@
 use super::{
     art::Art,
     bloom::{self, Bloom},
+    edges::{Edges, Tables},
     numbers::Numbers,
     occlusion::{Occlusion, prepare_darken},
     painter::{Bench, Depth, Input, Painter, Plan, Shot, Step},
-    treatment::Treatment,
+    treatment::{Samples, Still, Treatment},
 };
 use bevy::{
     ecs::query::QueryData,
@@ -16,7 +17,7 @@ use bevy::{
         camera::ExtractedCamera,
         extract_component::DynamicUniformIndex,
         render_resource::TextureView,
-        renderer::ViewQuery,
+        renderer::{RenderAdapter, RenderDevice, ViewQuery},
         view::{ViewDepthStencilTexture, ViewTarget},
     },
 };
@@ -24,15 +25,20 @@ use bevy::{
 #[derive(Resource)]
 pub struct Steps {
     occlusion: Occlusion,
-    darken: Step,
+    /// For each number of samples that a pixel can have.
+    darken: Vec<(u32, Step)>,
     write: Step,
     fast: Quality,
     fancy: Quality,
+    edges: Edges,
+    finish: Step,
+    copy: Step,
 }
 
 /// The steps that are not the same for a "Fast" and a "Fancy" bloom.
 struct Quality {
     bloom: Bloom,
+    shine: Step,
     shine_and_finish: Step,
 }
 
@@ -48,38 +54,60 @@ fn plan(name: &'static str, entry: &'static str) -> Plan {
 
 impl Quality {
     fn new(bench: &Bench, is_fast: bool) -> Self {
-        Self {
-            bloom: Bloom::new(bench, is_fast),
-            shine_and_finish: bench.prepare(Plan {
+        let prepare = |name, entry| {
+            bench.prepare(Plan {
                 switches: bloom::switches(is_fast),
                 reads: &[Input::Picture, Input::Stack, Input::Picture, Input::Picture],
-                ..plan("add_bloom_and_finish", "shine_and_finish")
-            }),
+                ..plan(name, entry)
+            })
+        };
+        Self {
+            bloom: Bloom::new(bench, is_fast),
+            shine: prepare("add_bloom", "shine"),
+            shine_and_finish: prepare("add_bloom_and_finish", "shine_and_finish"),
         }
     }
 
     fn steps(&self) -> impl Iterator<Item = &Step> {
-        let own = [&self.shine_and_finish];
+        let own = [&self.shine, &self.shine_and_finish];
         self.bloom.steps().into_iter().chain(own)
     }
 }
 
-pub fn prepare(mut commands: Commands, bench: Bench) {
+pub fn prepare(
+    mut commands: Commands,
+    bench: Bench,
+    adapter: Res<RenderAdapter>,
+    device: Res<RenderDevice>,
+) {
+    let darken = |samples| (samples, prepare_darken(&bench, samples));
     commands.insert_resource(Steps {
         occlusion: Occlusion::new(&bench),
-        darken: prepare_darken(&bench, 1),
+        darken: Samples::of(&adapter, &device)
+            .counts()
+            .map(darken)
+            .collect(),
         write: bench.prepare(plan("light_to_written_colours", "write")),
         fast: Quality::new(&bench, true),
         fancy: Quality::new(&bench, false),
+        edges: Edges::new(&bench),
+        finish: bench.prepare(Plan {
+            reads: &[Input::Picture, Input::Stack],
+            ..plan("finish_picture", "finish")
+        }),
+        copy: bench.prepare(plan("keep_picture", "copy")),
     });
 }
 
 impl Steps {
     fn are_ready(&self, painter: &Painter) -> bool {
-        let mut others = [&self.fast, &self.fancy]
-            .into_iter()
-            .flat_map(Quality::steps);
-        painter.is_ready(&self.write) && others.all(|step| painter.is_ready(step))
+        let own = [&self.write, &self.finish, &self.copy];
+        let mut all = own.into_iter().chain(self.edges.steps()).chain(
+            [&self.fast, &self.fancy]
+                .into_iter()
+                .flat_map(Quality::steps),
+        );
+        all.all(|step| painter.is_ready(step))
     }
 }
 
@@ -109,6 +137,7 @@ pub struct Eye {
     depth: &'static ViewDepthStencilTexture,
     msaa: &'static Msaa,
     treatment: &'static Treatment,
+    still: &'static Still,
     numbers: &'static DynamicUniformIndex<Numbers>,
 }
 
@@ -131,10 +160,12 @@ impl<'a> EyeItem<'a, '_> {
 /// Between the opaque things and the translucent ones.
 pub fn darken_corners(view: ViewQuery<Eye>, steps: Res<Steps>, mut painter: Painter) {
     let eye = view.into_inner();
-    let Some(shot) = eye.shot() else {
+    let samples = eye.msaa.samples();
+    let darken = steps.darken.iter().find(|(count, _)| *count == samples);
+    let (Some((_, darken)), Some(shot)) = (darken, eye.shot()) else {
         return;
     };
-    let is_ready = steps.occlusion.is_ready(&painter) && painter.is_ready(&steps.darken);
+    let is_ready = steps.occlusion.is_ready(&painter) && painter.is_ready(darken);
     if !eye.treatment.has_occlusion || !is_ready {
         return;
     }
@@ -142,7 +173,7 @@ pub fn darken_corners(view: ViewQuery<Eye>, steps: Res<Steps>, mut painter: Pain
         let found = steps.occlusion.find(painter, &shot);
         let inputs = [&found.openness, &found.distances];
         let picture = shot.target.get_color_attachment();
-        painter.draw_over(&steps.darken, shot.camera, &inputs, picture);
+        painter.draw_over(darken, shot.camera, &inputs, picture);
     });
 }
 
@@ -150,6 +181,7 @@ pub fn darken_corners(view: ViewQuery<Eye>, steps: Res<Steps>, mut painter: Pain
 struct Pictures {
     noise: TextureView,
     dirt: TextureView,
+    tables: Tables,
 }
 
 impl Pictures {
@@ -157,6 +189,10 @@ impl Pictures {
         Some(Self {
             noise: painter.image(&art.noise)?,
             dirt: painter.image(&art.dirt)?,
+            tables: Tables {
+                areas: painter.image(&art.edge_areas)?,
+                lengths: painter.image(&art.edge_lengths)?,
+            },
         })
     }
 }
@@ -174,7 +210,18 @@ pub fn develop(view: ViewQuery<Eye>, steps: Res<Steps>, art: Res<Art>, mut paint
         painter.blacken(picture);
         return;
     };
+    if let Still::Shows(..) = eye.still {
+        let kept = painter.canvas("kept_picture", shot.size);
+        painter.draw(&steps.copy, shot.camera, &[&kept], picture);
+        return;
+    }
     steps.develop(&mut painter, &shot, eye.treatment, &art);
+    if let Still::Keeps = eye.still {
+        // `picture` is no longer the last one.
+        let kept = painter.canvas("kept_picture", shot.size);
+        let picture = shot.target.main_texture_view();
+        painter.draw(&steps.copy, shot.camera, &[picture], &kept);
+    }
 }
 
 impl Steps {
@@ -191,8 +238,16 @@ impl Steps {
         }
         let glow = painter.time("bloom", |painter| quality.bloom.draw(painter, shot));
         let additions = [&art.noise, &glow, &art.dirt];
-        painter.time("finish_picture", |painter| {
-            painter.replace(&quality.shine_and_finish, shot, &additions);
-        });
+        if treatment.is_smoothed {
+            painter.time("smooth_edges", |painter| {
+                painter.replace(&quality.shine, shot, &additions);
+                self.edges.draw(painter, shot, &art.tables);
+                painter.replace(&self.finish, shot, &[&art.noise]);
+            });
+        } else {
+            painter.time("finish_picture", |painter| {
+                painter.replace(&quality.shine_and_finish, shot, &additions);
+            });
+        }
     }
 }

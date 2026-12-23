@@ -1,11 +1,14 @@
 //! What the graphics card makes out of small pictures and scenes.
 
 use super::{
+    MATERIALS_WRITE_LIGHT,
     reference::{self, Canvas},
     studio::Studio,
-    treatment::Treatment,
+    treatment::{Lens, Still, Treatment},
 };
+use crate::ui::fade::Wait;
 use bevy::{core_pipeline::prepass::DepthPrepass, pbr::ScreenSpaceTransmission, prelude::*};
+use fps_controller::settings::GameSettings;
 
 fn light(written: f32) -> f32 {
     Color::srgb(written, 0.0, 0.0).to_linear().red
@@ -264,6 +267,83 @@ fn water_is_not_darkened() {
     }
 }
 
+/// Something grey whose straight upper edge goes through the middle of the picture, `turn` away
+/// from level.
+fn place_edge(studio: &mut Studio, grey: f32, turn: f32) {
+    let turn = Quat::from_rotation_z(turn.to_radians());
+    let middle = turn * Vec3::new(0.0, -50.0, 0.0) + Vec3::new(0.0, 0.004, -10.0);
+    let place = Transform::from_translation(middle).with_rotation(turn);
+    studio.place(Rectangle::new(100.0, 100.0), place, grey);
+}
+
+/// How much of each pixel lies behind that edge.
+fn cover(turn: f32) -> Canvas<f32> {
+    const PARTS: u32 = 16;
+    let up = Vec2::from_angle(turn.to_radians()).perp();
+    Canvas::new(SIZE, |pixel| {
+        let parts = Canvas::new(UVec2::splat(PARTS), |part| {
+            let place = pixel.as_vec2() + (part.as_vec2() + 0.5) / PARTS as f32;
+            let view = (place / SIZE.as_vec2() * 2.0 - 1.0) * half_view() * Vec2::new(10.0, -10.0);
+            f32::from((view - Vec2::new(0.0, 0.004)).dot(up) < 0.0)
+        });
+        parts.pixels.iter().sum::<f32>() / (PARTS * PARTS) as f32
+    })
+}
+
+/// How wrong the pixels are that the edge goes through, on average.
+fn error_of(seen: &[f32], cover: &Canvas<f32>, grey: f32) -> f32 {
+    let pairs = seen.iter().zip(&cover.pixels);
+    let edge = pairs.filter(|&(_, &cover)| cover > 0.0 && cover < 1.0);
+    let errors: Vec<f32> = edge
+        .map(|(seen, cover)| (seen / grey - cover).abs())
+        .collect();
+    errors.iter().sum::<f32>() / errors.len() as f32
+}
+
+const TURNS: [f32; 4] = [4.0, 21.0, 50.0, 85.0];
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn edges_get_smoother_with_more_samples() {
+    const GREY: f32 = 0.4;
+    for turn in TURNS {
+        let cover = cover(turn);
+        let mut studio = studio(plain());
+        place_edge(&mut studio, GREY, turn);
+        let errors = [Msaa::Off, Msaa::Sample2, Msaa::Sample4, Msaa::Sample8].map(|msaa| {
+            studio.equip(msaa);
+            error_of(&greys(&studio.look()), &cover, GREY)
+        });
+        println!("{turn} degrees: {errors:?}");
+        assert!(errors[0] > 0.15 && errors[3] < 0.06, "{turn}: {errors:?}");
+        let gets_better = errors.windows(2).all(|pair| pair[1] < 0.8 * pair[0]);
+        assert!(gets_better, "{turn}: {errors:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card, and the original's tables"]
+fn lines_are_smooth_without_samples() {
+    const GREY: f32 = 0.4;
+    for turn in TURNS {
+        let cover = cover(turn);
+        let mut studio = studio(plain());
+        studio.redecorate(|art, images| art.set_tables(images));
+        place_edge(&mut studio, GREY, turn);
+        let rough = error_of(&greys(&studio.look()), &cover, GREY);
+        studio.treat(Treatment {
+            is_smoothed: true,
+            ..plain()
+        });
+        let smooth = error_of(&greys(&studio.look()), &cover, GREY);
+        println!("{turn} degrees: {rough} before, {smooth} after");
+        assert!(
+            smooth < 0.4 * rough,
+            "{turn}: {rough} before, {smooth} after"
+        );
+    }
+}
+
 #[test]
 #[ignore = "needs a graphics card"]
 fn the_background_looks_as_it_is_written() {
@@ -304,7 +384,17 @@ fn glass_is_mixed_with_written_colours() {
 #[test]
 #[ignore = "needs a graphics card, and time"]
 fn how_long_every_step_takes() {
-    for (name, treatment, msaa) in [("the game", written(), Msaa::Sample2)] {
+    for (name, treatment, msaa) in [
+        ("the game", written(), Msaa::Sample2),
+        (
+            "the menu",
+            Treatment {
+                is_smoothed: true,
+                ..written()
+            },
+            Msaa::Sample2,
+        ),
+    ] {
         let mut studio = Studio::new([2560, 1440], treatment);
         build_the_room(&mut studio, 0.4);
         studio.equip(msaa);
@@ -313,4 +403,56 @@ fn how_long_every_step_takes() {
             println!("  {part}: {milliseconds:.3} ms");
         }
     }
+}
+
+/// Wants other shaders for everything in the picture.
+#[test]
+#[ignore = "needs a graphics card"]
+fn nothing_vanishes_when_a_setting_changes() {
+    let mut studio = studio(plain());
+    studio.equip(Lens::Eyes);
+    let settings = GameSettings {
+        ambient_occlusion: false,
+        anti_aliasing: 0,
+        ..default()
+    };
+    studio.set(settings.clone());
+    studio.place(
+        Rectangle::new(100.0, 100.0),
+        Transform::from_xyz(0.0, 0.0, -10.0),
+        if MATERIALS_WRITE_LIGHT {
+            light(0.4)
+        } else {
+            0.4
+        },
+    );
+    for anti_aliasing in [2, 0, 1] {
+        let pictures = studio.watch(12, |studio| {
+            studio.set(GameSettings {
+                anti_aliasing,
+                ..settings.clone()
+            });
+        });
+        for (number, picture) in pictures.iter().enumerate() {
+            let greys = greys(picture);
+            let darkest = greys.iter().copied().fold(1.0, f32::min);
+            assert!(
+                darkest > 0.395,
+                "{anti_aliasing}: {darkest} in picture {number}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_kept_picture_is_shown_until_the_shaders_are_there() {
+    let mut studio = Studio::new([8, 8], written());
+    let [old, new] = [0.2, 0.4].map(|grey| [grey; 64]);
+    studio.equip(Still::Keeps);
+    assert!((shade(develop(&mut studio, &old)[0]) - 51.0).abs() < 0.3);
+    studio.equip(Still::Shows(UVec2::splat(8), Wait::default()));
+    assert!((shade(develop(&mut studio, &new)[0]) - 51.0).abs() < 0.3);
+    studio.equip(Still::Off);
+    assert!((shade(develop(&mut studio, &new)[0]) - 102.0).abs() < 0.3);
 }
