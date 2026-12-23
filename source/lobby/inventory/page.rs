@@ -531,7 +531,7 @@ fn spawn_tile(grid: &mut ChildSpawnerCommands, number: usize, stack: &Stack, goo
         let specials = specials(&Loot::read(stack.item, &stack.tags));
         let mut tags = tile.spawn(tags);
         if !specials.is_empty() {
-            let text = Caption::spans(specials, 12.0).face(Face::Item);
+            let text = Caption::spans(specials, 12.0).face(Face::Item).rimmed();
             let text = text.spaced(Vec2::new(0.0, -0.2));
             tags.with_child(text.within(width, 53.0, 6.0));
         }

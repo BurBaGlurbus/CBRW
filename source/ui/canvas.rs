@@ -10,7 +10,10 @@
 //! turned into light either ([`PICTURE_FORMAT`]). Bevy has further shaders for gradients, shadows of
 //! boxes, pictures with stretched corners and materials. They know nothing of this, so nobody may use
 //! them; a test watches over it.
+//!
+//! Nothing is moved to whole pixels, as in the original (`m_PixelPerfect` of all canvases is 0).
 
+use super::letters;
 use bevy::{
     asset::{AssetEventSystems, embedded_asset},
     prelude::*,
@@ -19,7 +22,7 @@ use bevy::{
         sync_world::MainEntityHashSet,
     },
     text::FontAtlasSet,
-    ui::UiSystems,
+    ui::{LayoutConfig, UiSystems},
     ui_render::{
         ExtractedUiItem, ExtractedUiNodes, NodeType, RenderUiSystems, UiPipeline, init_ui_pipeline,
     },
@@ -30,6 +33,7 @@ pub const PICTURE_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// Flags of the shader. Those of Bevy (`shader_flags`) end below them.
 const DIAL: u32 = 1 << 16;
+pub(super) const LETTER: u32 = 1 << 17;
 
 /// Only this share of a picture shows: a sector from the top against the clock (`Image` with the
 /// type "Filled", `Radial360`, `fillOrigin` 2 and `fillClockwise` 0). Its edges are hard.
@@ -84,6 +88,10 @@ fn keep_colours_of_signs(fonts: Res<FontAtlasSet>, mut images: ResMut<Assets<Ima
 
 pub fn install(app: &mut App) {
     embedded_asset!(app, "source", "canvas.wesl");
+    letters::install(app);
+    app.register_required_components_with::<Node, _>(|| LayoutConfig {
+        use_rounding: false,
+    });
     app.add_systems(
         PostUpdate,
         (
@@ -243,6 +251,79 @@ mod tests {
         // Mixed as light, half covered pixels would be far too bright.
         let expected = std::f32::consts::PI * 100.0;
         assert!((area / expected - 1.0).abs() < 0.01, "{area}, {expected}");
+    }
+
+    /// It reaches from 5.3 to 15.7 and from 4.6 to 13.4.
+    const BOX: Rect = Rect {
+        min: Vec2::new(5.3, 4.6),
+        max: Vec2::new(15.7, 13.4),
+    };
+
+    fn node_at(place: Rect) -> Node {
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(place.min.x),
+            top: px(place.min.y),
+            width: px(place.width()),
+            height: px(place.height()),
+            ..default()
+        }
+    }
+
+    #[track_caller]
+    fn only_white(seen: &[Pixel], is_white: impl Fn(Vec2) -> bool) {
+        for pixel in (0..SIZE[1]).flat_map(|y| (0..SIZE[0]).map(move |x| [x, y])) {
+            let middle = Vec2::from(pixel.map(|at| at as f32 + 0.5));
+            let expected = if is_white(middle) { 255.0 } else { 0.0 };
+            let [found, _, _] = at(seen, pixel);
+            assert_eq!(found, expected, "{middle}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_pixel_belongs_to_a_box_if_its_middle_does() {
+        let mut studio = dark_studio();
+        let filled = studio.cover((node_at(BOX), BackgroundColor(Color::WHITE)));
+        only_white(&studio.look(), |middle| BOX.contains(middle));
+        studio.remove(filled);
+        // Bevy only has borders of whole pixels.
+        let frame = Node {
+            border: px(2).all(),
+            ..node_at(BOX)
+        };
+        studio.cover((frame, BorderColor::all(Color::WHITE)));
+        let hole = BOX.inflate(-2.0);
+        only_white(&studio.look(), |middle| {
+            BOX.contains(middle) && !hole.contains(middle)
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn only_the_corners_of_a_round_box_are_soft() {
+        let mut studio = dark_studio();
+        let node = Node {
+            border_radius: BorderRadius::all(px(4)),
+            ..node_at(BOX)
+        };
+        studio.cover((node, BackgroundColor(Color::WHITE)));
+        let seen = studio.look();
+        for (pixel, expected) in [
+            ([4, 9], 0.0),
+            ([5, 9], 255.0),
+            ([15, 9], 255.0),
+            ([16, 9], 0.0),
+            ([10, 4], 0.0),
+            ([10, 5], 255.0),
+            ([10, 12], 255.0),
+            ([10, 13], 0.0),
+            ([5, 5], 0.0),
+        ] {
+            near(at(&seen, pixel), [expected; 3]);
+        }
+        let [corner, _, _] = at(&seen, [6, 5]);
+        assert!((50.0..200.0).contains(&corner), "{corner}");
     }
 
     #[test]

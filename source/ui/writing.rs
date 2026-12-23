@@ -4,8 +4,8 @@
 //! are sharp at every distance, and a new text costs next to nothing.
 
 use super::{
-    caption::{Caption, Face, Fonts, Layout, Letters, MoreFonts, Opacity, Stamp, lay_out},
-    copies::numbers_with_smaller_copies,
+    caption::{Caption, Fonts, Layout, Letters, MoreFonts, Opacity, Source, Stamp, lay_out},
+    letters::Pictures,
     menu::MenuFonts,
 };
 use bevy::{
@@ -19,18 +19,14 @@ use bevy::{
     },
     shader::ShaderRef,
 };
-use std::collections::HashMap;
 
 /// Stands for letters that no font has, like in the original.
 const MISSING: char = '□';
-/// Copies of the pictures of fonts, each half as large as the one before. In still smaller ones
-/// the letters would run into each other.
-const COPIES: u32 = 3;
 /// Added to `u` for letters of the second picture, see the shader.
 const OTHERS: f32 = 2.0;
 
 /// A text in the world. All sizes of the caption are in metres. The lines run along the x axis
-/// of the entity, y points up and z towards the reader. Shadows and bullets are left out.
+/// of the entity, y points up and z towards the reader. Shadows and signs are left out.
 #[derive(Component, Debug, Clone, PartialEq)]
 #[require(Transform, Visibility, Opacity)]
 pub struct Writing {
@@ -112,24 +108,6 @@ impl Material for LetterMaterial {
     }
 }
 
-/// The pictures of the fonts for the graphics card.
-#[derive(Resource, Default)]
-struct Pictures(HashMap<Face, Handle<Image>>);
-
-impl Pictures {
-    fn of(&mut self, letters: &Letters, images: &mut Assets<Image>) -> Handle<Image> {
-        let picture = self.0.entry(letters.face).or_insert_with(|| {
-            let distances = letters.distances();
-            images.add(numbers_with_smaller_copies(
-                distances,
-                letters.size(),
-                COPIES,
-            ))
-        });
-        picture.clone()
-    }
-}
-
 /// The text without the letters that no font has.
 fn without_missing_letters(fonts: &Fonts, caption: &Caption) -> Caption {
     let mut caption = caption.clone();
@@ -146,8 +124,18 @@ fn without_missing_letters(fonts: &Fonts, caption: &Caption) -> Caption {
     caption
 }
 
+/// The letters of a text, each with the font it comes from.
+fn letters<'a>(layout: &Layout<'a>, caption: &Caption) -> Vec<(Stamp<'a>, Letters<'a>)> {
+    let stamps = layout.stamps(caption.style.border()).into_iter();
+    let letters = stamps.filter_map(|stamp| match stamp.from {
+        Source::Font(font) => Some((stamp, font)),
+        Source::Signs => None,
+    });
+    letters.collect()
+}
+
 /// The rectangles of all letters.
-fn sheet(writing: &Writing, layout: &Layout, stamps: &[Stamp]) -> Mesh {
+fn sheet(writing: &Writing, layout: &Layout, letters: &[(Stamp, Letters)], main: &Letters) -> Mesh {
     let lower = Vec2::new(0.0, layout.step * writing.line as f32);
     let middle = -(writing.anchor * layout.size + lower);
     let corner = middle + Vec2::new(-0.5, 0.5) * layout.size;
@@ -155,15 +143,16 @@ fn sheet(writing: &Writing, layout: &Layout, stamps: &[Stamp]) -> Mesh {
     let mut sources = Vec::new();
     let mut colors = Vec::new();
     let mut corners = Vec::new();
-    for (number, stamp) in stamps.iter().enumerate() {
+    for (number, (stamp, font)) in letters.iter().enumerate() {
         let Rect { min, max } = stamp.place;
-        let source = stamp.source;
-        let aside = if stamp.is_other { OTHERS } else { 0.0 };
+        let [first, last] = [stamp.piece.min, stamp.piece.max].map(|at| at / font.size() as f32);
+        let is_other = font.face != main.face;
+        let aside = if is_other { OTHERS } else { 0.0 };
         for (x, y, u, v) in [
-            (min.x, min.y, source.min.x, source.min.y),
-            (min.x, max.y, source.min.x, source.max.y),
-            (max.x, max.y, source.max.x, source.max.y),
-            (max.x, min.y, source.max.x, source.min.y),
+            (min.x, min.y, first.x, first.y),
+            (min.x, max.y, first.x, last.y),
+            (max.x, max.y, last.x, last.y),
+            (max.x, min.y, last.x, first.y),
         ] {
             places.push([corner.x + x, corner.y - y, 0.0]);
             sources.push([aside + u, v]);
@@ -208,23 +197,26 @@ fn draw_writings(
         let layout = lay_out(&fonts, caption, 1.0)
             .or_else(|| lay_out(&fonts, &without_missing_letters(&fonts, caption), 1.0));
         let Some(layout) = layout else { continue };
-        let stamps = layout.stamps(&fonts);
+        let letters = letters(&layout, caption);
         let mut entity = commands.entity(entity);
-        if stamps.is_empty() {
+        if letters.is_empty() {
             entity.remove::<Mesh3d>();
             continue;
         }
-        let others = fonts
-            .others
-            .filter(|_| stamps.iter().any(|stamp| stamp.is_other));
+        let is_other = |font: &Letters| font.face != fonts.main.face;
+        let others = letters
+            .iter()
+            .map(|(_, font)| font)
+            .find(|font| is_other(font));
         let look = LetterMaterial {
-            edge: caption.edge(),
+            edge: caption.style.edge(),
             opacity: opacity.0,
             letters: pictures.of(&fonts.main, &mut images),
-            others: others.map(|others| pictures.of(&others, &mut images)),
+            others: others.map(|others| pictures.of(others, &mut images)),
         };
+        let sheet = sheet(&writing, &layout, &letters, &fonts.main);
         entity.insert((
-            Mesh3d(meshes.add(sheet(&writing, &layout, &stamps))),
+            Mesh3d(meshes.add(sheet)),
             NotShadowCaster,
             NotShadowReceiver,
         ));

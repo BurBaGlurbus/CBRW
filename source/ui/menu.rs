@@ -20,6 +20,7 @@ use crate::{
         canvas::PICTURE_FORMAT,
         fade::{FadeState, UiFadeIn},
         hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+        letters::SHADOW_POINTS,
         snow::{self, SnowData},
         song,
     },
@@ -95,6 +96,8 @@ struct MenuBatch {
 
 #[derive(Deserialize, Clone)]
 pub(super) struct GlyphInfo {
+    pub(super) w: f32,
+    pub(super) h: f32,
     pub(super) bx: f32,
     pub(super) by: f32,
     pub(super) adv: f32,
@@ -438,9 +441,12 @@ fn init_menu_audio(
     commands.insert_resource(handles);
 }
 
-// 1920x1080 height-matched UI scaling (CanvasScaler matchWidthOrHeight = 1.0).
-pub fn unit(px: f32) -> Val {
-    vh(px / 10.8)
+/// The screen is as high as so many units (`CanvasScaler`: 1920x1080, `matchWidthOrHeight` 1).
+pub(super) const UNITS: f32 = 1080.0;
+
+/// So many units.
+pub fn unit(units: f32) -> Val {
+    vh(100.0 * units / UNITS)
 }
 
 fn load_ui_image(
@@ -463,9 +469,11 @@ fn load_ui_image(
     ))
 }
 
-pub(super) fn sample_sdf(atlas: &[u8], atlas_size: usize, u: f32, v: f32) -> f32 {
-    let x = u.clamp(0.0, (atlas_size - 1) as f32);
-    let y = v.clamp(0.0, (atlas_size - 1) as f32);
+/// The distance at a place of the picture, in points from its corner at the top left. The middle of
+/// the first point is half a point away from there.
+fn sample_sdf(atlas: &[u8], atlas_size: usize, u: f32, v: f32) -> f32 {
+    let x = (u - 0.5).clamp(0.0, (atlas_size - 1) as f32);
+    let y = (v - 0.5).clamp(0.0, (atlas_size - 1) as f32);
     let x0 = x.floor() as usize;
     let y0 = y.floor() as usize;
     let x1 = (x0 + 1).min(atlas_size - 1);
@@ -510,9 +518,6 @@ pub fn render_sdf_text(
     let height = (baseline_y + descent_px + pad + 4.0).ceil().max(4.0) as usize;
     let mut out = vec![0u8; width * height * 4];
 
-    // Underlay offset in atlas SDF units (sa0#121: _UnderlayOffsetX = 0.7, _UnderlayOffsetY = -0.7, padding = 5).
-    let shadow_dx = 0.7 * font.padding as f32;
-    let shadow_dy = -0.7 * font.padding as f32;
     let atlas_f = font.atlas_size as f32;
 
     for (gx_origin, g, gs) in glyphs_draw {
@@ -552,8 +557,9 @@ pub fn render_sdf_text(
                 let face_a = ((d - 0.5) / edge_w + 0.5).clamp(0.0, 1.0);
 
                 let shadow_a = if underlay {
-                    let ds = sample_sdf(atlas, font.atlas_size, u - shadow_dx, v + shadow_dy);
-                    ((ds - 0.5) / (edge_w * 1.3) + 0.5).clamp(0.0, 1.0)
+                    let ds =
+                        sample_sdf(atlas, font.atlas_size, u - SHADOW_POINTS, v - SHADOW_POINTS);
+                    ((ds - 0.5) / edge_w + 0.5).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };

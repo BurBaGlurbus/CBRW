@@ -246,7 +246,7 @@ fn spawn_good(body: &mut ChildSpawnerCommands, loot: &Loot, good: &Good) {
     // More than one line runs into the name, as in the original.
     let specials = specials(loot);
     if !specials.is_empty() {
-        let text = Caption::spans(specials, 12.0).face(Face::Item);
+        let text = Caption::spans(specials, 12.0).face(Face::Item).rimmed();
         let text = text.spaced(Vec2::new(0.0, -0.2));
         body.spawn((
             Pickable::IGNORE,
