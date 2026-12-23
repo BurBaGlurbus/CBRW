@@ -346,8 +346,22 @@ fn respawn(
     }
 }
 
-/// The frame of a preview in which `target/dorm.png` is taken.
+/// The frame of a preview with `--from` in which it takes its picture.
 const PICTURE: u32 = 357;
+/// So many frames the camera of a preview stands somewhere before it takes a picture.
+const SETTLING: u32 = 22;
+
+/// Where the recording's camera stood after 7.5, 12.5, 18.5, 19.5 and 0 seconds: the frame from
+/// which on ours stands there, the name of the picture, the place, and yaw and pitch in degrees.
+/// They were found with hundreds of features that our picture shares with a frame of the recording,
+/// and half of those lie within half a pixel of 1920.
+const VIEWS: [(u32, &str, [f32; 3], f32, f32); 5] = [
+    (202, "bunks", [20.553, -15.204, 17.509], -174.182, -6.125),
+    (232, "door", [-2.93, -16.365, -17.353], -21.972, -3.954),
+    (262, "ceiling", [12.353, -10.043, -23.856], 165.687, 16.95),
+    (292, "screen", [10.757, -13.2, -8.411], -0.115, 9.053),
+    (335, "dorm", [-24.996, -16.367, 14.886], -58.67, -1.15),
+];
 
 /// All that a preview with `--from` does.
 fn picture(mut frame: Local<u32>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
@@ -378,19 +392,10 @@ fn preview(
     if *frame == 292 || *frame == 322 {
         *board = Board::alone(*frame == 292);
     }
-    // Preview-only viewpoints fitted to the supplied 7.5, 12.5, 18.5 and
-    // 19.5 second frames. Allow the renderer to settle between captures.
-    for (start, name, position, yaw, pitch) in [
-        (202, "bunks", [20.92, -16.367, 17.09], -177.8_f32, -1.8_f32),
-        (232, "door", [-3.599, -16.157, -17.854], -23.948, -4.668),
-        (262, "ceiling", [12.299, -9.68, -23.856], -194.108, 16.207),
-        (292, "screen", [10.414, -14.014, -8.345], -0.47, 9.924),
-    ] {
+    for (start, name, position, yaw, pitch) in VIEWS {
         if (start..start + 30).contains(&*frame) {
-            camera.translation = position.into();
-            camera.rotation =
-                Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.);
-            if *frame == start + 22 {
+            **camera = viewpoint::place(position, yaw, pitch);
+            if *frame == start + SETTLING {
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(save_to_disk(format!("target/{name}.png")));
@@ -398,26 +403,18 @@ fn preview(
         }
     }
     let tick = frame.saturating_sub(112);
-    if *frame == PICTURE {
-        println!(
-            "camera {:?}, visible {}",
-            camera.translation,
-            visible.iter().filter(|v| v.get()).count()
-        );
+    if tick == 245 {
+        println!("visible {}", visible.iter().filter(|v| v.get()).count());
         println!(
             "Dorm player {:?}, grounded {}",
             player.0.0, player.1.grounded
         );
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk("target/dorm.png"));
+    }
+    // Where the recording's camera stood after 15 seconds, on its way from the snow.
+    if (265..=294).contains(&tick) {
+        **camera = viewpoint::place([-12.227, -16.36, -28.273], 145.84, 6.492);
     }
     // Exercise the same interaction path as live input, only in preview mode.
-    // A few centimetres of contact settling beside the snow pile changes
-    // how much of the nearby pillar is visible. Hold this comparison pose.
-    if (265..=294).contains(&tick) {
-        camera.translation = Vec3::new(-17.38, -16.3666, -28.605);
-    }
     match tick {
         260 => {
             player.0.0 = Vec3::new(-17.16, -18.0975, -28.61);
