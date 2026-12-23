@@ -186,7 +186,7 @@ fn rough_width(text: &str) -> f32 {
 
 /// One or more lines of text of the interface. Its node takes the size of the text.
 #[derive(Component, Debug, Clone, PartialEq)]
-#[require(Node, Visibility, Opacity, Pickable = Pickable::IGNORE)]
+#[require(Node, Visibility, Opacity, Tint, Pickable = Pickable::IGNORE)]
 pub struct Caption {
     pub spans: Vec<(String, Color)>,
     /// The original's font size, in units of its 1080 lines high canvas.
@@ -208,6 +208,23 @@ pub struct Opacity(pub f32);
 impl Default for Opacity {
     fn default() -> Self {
         Self(1.0)
+    }
+}
+
+/// The colours of a text are multiplied with this one, which is that of its button.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct Tint(pub Color);
+
+impl Default for Tint {
+    fn default() -> Self {
+        Self(Color::WHITE)
+    }
+}
+
+impl Tint {
+    fn over(self, color: Color) -> Color {
+        let shade = self.0.to_srgba().to_vec4();
+        Srgba::from_vec4(shade * color.to_srgba().to_vec4()).into()
     }
 }
 
@@ -467,28 +484,48 @@ fn line_heights(fonts: &Fonts, caption: &Caption, size: f32) -> (f32, f32) {
 
 /// The font size with which a text fits into its room, in units.
 fn fitting_size(fonts: &Fonts, caption: &Caption) -> Option<f32> {
+    /// Rounding must not make a text smaller that just fits.
+    const NEARLY: f32 = 1.0001;
     let mut size = caption.size;
-    let mut letters = set_letters(fonts, caption, size)?;
+    let letters = set_letters(fonts, caption, size)?;
     match caption.room {
         Room::Free | Room::Lines { .. } | Room::Cut { .. } => {}
         Room::Fit { width, smallest } => {
             let share = width / line_width(&letters).max(f32::EPSILON);
             size *= share.max(smallest / size).min(1.0);
         }
-        Room::Block { box_size, smallest } => loop {
-            let lines = break_lines(&letters, Some(box_size.x)).len();
-            let (height, step) = line_heights(fonts, caption, size);
-            // Only a word in the smallest letters may break.
-            let fits = height + step * (lines - 1) as f32 <= box_size.y
-                && longest_word(&letters) <= box_size.x;
-            if fits || size <= smallest {
-                break;
+        Room::Block { box_size, smallest } => {
+            let fits = |size: f32| {
+                let letters = set_letters(fonts, caption, size)?;
+                let lines = break_lines(&letters, Some(box_size.x)).len();
+                let (height, step) = line_heights(fonts, caption, size);
+                // Only a word in the smallest letters may break.
+                let is_low = height + step * (lines - 1) as f32 <= NEARLY * box_size.y;
+                Some(is_low && longest_word(&letters) <= NEARLY * box_size.x)
+            };
+            if !fits(size)? {
+                size = largest_size(smallest, size, |size| fits(size) == Some(true));
             }
-            size = (0.96 * size).max(smallest);
-            letters = set_letters(fonts, caption, size)?;
-        },
+        }
     }
     Some(size)
+}
+
+/// The largest size below `too_large` for which `fits` holds, or the smallest one. TextMesh Pro
+/// also halves the way again and again.
+fn largest_size(smallest: f32, too_large: f32, fits: impl Fn(f32) -> bool) -> f32 {
+    /// Smaller steps are not seen. Of the size, because some texts are measured in metres.
+    const CLOSEST: f32 = 0.002;
+    let (mut fitting, mut too_large) = (smallest, too_large);
+    while too_large - fitting > CLOSEST * too_large {
+        let middle = 0.5 * (fitting + too_large);
+        if fits(middle) {
+            fitting = middle;
+        } else {
+            too_large = middle;
+        }
+    }
+    fitting
 }
 
 /// Where the letters of a text stand. The origin is its top left corner, and y points down.
@@ -836,7 +873,7 @@ type Shown<'a> = (
     Entity,
     Ref<'a, Caption>,
     &'a mut Node,
-    &'a Opacity,
+    (&'a Opacity, &'a Tint),
     Option<&'a Drawn>,
 );
 
@@ -849,7 +886,7 @@ fn draw_captions(
 ) {
     let height = window.map_or(1080.0, |window| window.physical_height() as f32);
     let pixels_per_unit = (height / 1080.0).clamp(0.5, 4.0);
-    for (entity, caption, mut node, opacity, drawn) in &mut captions {
+    for (entity, caption, mut node, (opacity, tint), drawn) in &mut captions {
         let is_current = drawn.is_some_and(|drawn| drawn.pixels_per_unit == pixels_per_unit);
         if is_current && !caption.is_changed() && !more.is_changed() {
             continue;
@@ -884,7 +921,7 @@ fn draw_captions(
                     ..default()
                 };
                 let image = ImageNode {
-                    color: Color::WHITE.with_alpha(opacity.0),
+                    color: tint.0.with_alpha(opacity.0),
                     ..ImageNode::new(images.add(canvas.into_image()))
                 };
                 let picture = (Pickable::IGNORE, image, node);
@@ -896,7 +933,7 @@ fn draw_captions(
             None => {
                 node.width = caption.width().map_or(auto(), unit);
                 node.height = auto();
-                spawn_system_text(&mut commands, &caption, opacity.0)
+                spawn_system_text(&mut commands, &caption, *tint, opacity.0)
             }
         };
         let mut entity = commands.entity(entity);
@@ -911,7 +948,12 @@ fn draw_captions(
     }
 }
 
-fn spawn_system_text(commands: &mut Commands, caption: &Caption, opacity: f32) -> Entity {
+fn spawn_system_text(
+    commands: &mut Commands,
+    caption: &Caption,
+    tint: Tint,
+    opacity: f32,
+) -> Entity {
     let font = TextFont {
         font: FontSource::Family("Arial".into()),
         weight: match caption.face {
@@ -935,7 +977,7 @@ fn spawn_system_text(commands: &mut Commands, caption: &Caption, opacity: f32) -
         },
         linebreak: line_break,
     };
-    let paint = |color: Color| TextColor(color.with_alpha(color.alpha() * opacity));
+    let paint = |color: Color| TextColor(faded(tint.over(color), opacity));
     let mut spans = caption.spans.iter();
     let (text, color) = spans.next().cloned().unwrap_or_default();
     let mut entity = commands.spawn((
@@ -961,25 +1003,29 @@ fn spawn_system_text(commands: &mut Commands, caption: &Caption, opacity: f32) -
         .id()
 }
 
-type Fading<'a> = (&'a Opacity, &'a Drawn, &'a Caption);
+fn faded(color: Color, opacity: f32) -> Color {
+    color.with_alpha(color.alpha() * opacity)
+}
 
-/// Changes how strong a text shows without drawing it again.
+type Fading<'a> = (&'a Opacity, &'a Tint, &'a Drawn, &'a Caption);
+
+/// Changes how strong and in which colour a text shows without drawing it again.
 fn fade_captions(
-    captions: Query<Fading, Changed<Opacity>>,
+    captions: Query<Fading, Or<(Changed<Opacity>, Changed<Tint>)>>,
     mut pictures: Query<&mut ImageNode>,
     mut texts: Query<&mut TextColor>,
     children: Query<&Children>,
 ) {
-    for (opacity, drawn, caption) in &captions {
+    for (opacity, tint, drawn, caption) in &captions {
         if let Ok(mut picture) = pictures.get_mut(drawn.child) {
-            picture.color.set_alpha(opacity.0);
+            picture.color = tint.0.with_alpha(opacity.0);
             continue;
         }
         let spans = children.get(drawn.child).into_iter().flatten();
         let pieces = std::iter::once(drawn.child).chain(spans.copied());
         for (piece, (_, color)) in pieces.zip(&caption.spans) {
             if let Ok(mut text) = texts.get_mut(piece) {
-                text.0 = color.with_alpha(color.alpha() * opacity.0);
+                text.0 = faded(tint.over(*color), opacity.0);
             }
         }
     }
@@ -1234,6 +1280,25 @@ mod tests {
                 assert!((layout.size.x / scale - 100.0).abs() < 0.01);
             }
         }
+    }
+
+    #[test]
+    fn a_block_gets_the_largest_letters_that_fit() {
+        let font = font("ab ");
+        let fonts = fonts(&font);
+        let size = |text: &str, letters, width, height| {
+            let caption = Caption::new(text, letters, Color::WHITE);
+            fitting_size(&fonts, &caption.within(width, height, 0.1 * letters)).unwrap()
+        };
+        // A letter is half as wide as the text is high, and a line 1.2 times as high.
+        assert_eq!(size("aa bb", 10.0, 25.0, 12.0), 10.0);
+        // Two lines, and only the height is too small.
+        assert!((size("aa bb", 10.0, 11.0, 12.0) - 5.0).abs() < 0.02);
+        // Only its longest word is too long.
+        assert!((size("aaaa bb", 10.0, 10.0, 100.0) - 5.0).abs() < 0.02);
+        // Whatever the unit is.
+        assert!((size("aaaa bb", 0.1, 0.1, 1.0) - 0.05).abs() < 0.0002);
+        assert_eq!(size("aaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10.0, 1.0, 1.0), 1.0);
     }
 
     #[test]

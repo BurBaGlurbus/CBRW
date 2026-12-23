@@ -32,6 +32,8 @@ PRIORITY = 1
 LEFT, CENTER, RIGHT = 1, 2, 4
 TOP, MIDDLE, BOTTOM, BASE_LINE, GEOMETRY, CAP_LINE = 256, 512, 1024, 2048, 4096, 8192
 BOLD, ITALIC, UNDERLINE, LOWER, UPPER = 1, 2, 4, 8, 16
+# How an `Image` fills its place if it does not simply stretch its sprite.
+STRETCHED = {1: "in nine parts", 2: "with copies"}
 # A letter that a font has no picture of. The game takes it from another font.
 UNKNOWN = dict(w=0, h=0, bx=0, by=0, rx=0, ry=0, rw=0, rh=0, scale=1.0, cscale=1.0)
 FAMILIES = ("Roboto", "Atkinson Hyperlegible", "Share Tech Mono", "Liberation Sans")
@@ -346,7 +348,10 @@ class Letters:
                     continue
                 pen += steps[index]
             index += 1
-        found.append((start, len(self.text)))
+        # A line feed at the end of a text begins no line, because the loop over the letters in
+        # `GenerateTextMesh 0x6A3C10` ends with it.
+        if start < len(self.text) or not found:
+            found.append((start, len(self.text)))
         length = lambda a, b: sum(steps[a : a + len(self.text[a:b].rstrip(" "))])
         return [(a, b, length(a, b)) for a, b in found], steps
 
@@ -1009,6 +1014,8 @@ def describe(drawn):
                 line["tint"] = [css(tint), round(float(tint[3]), 3)]
             if (texture := window.texture_name(part[slot])) is not None:
                 line["picture"] = texture
+                if name == "Image" and part["kind"] in STRETCHED:
+                    line["stretched"] = STRETCHED[part["kind"]]
             if name == "Image" and part["kind"] in (0, 3):
                 filled = window.frame(part["sprite"])
                 if not np.allclose(filled, (0, 0, 1, 1), atol=1e-3):

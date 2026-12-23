@@ -1,13 +1,22 @@
 //! The pieces that the original's windows are made of. Their sizes, colours and `ColorBlock`s
 //! come from `level0` and `sharedassets0`; all lengths are in units of its 1920x1080 canvas.
 
+mod drop_down;
+mod tabs;
+
+pub use drop_down::{ListPlace, ListStyle, OpenLists, Silent, open_list};
+pub use tabs::{Tab, over, tab};
+
 use super::art::{Picture, StandIn};
 use crate::{
     light::finish,
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
         caption::{self, Caption, Opacity, Side},
-        hover::{HoverBgTint, HoverChildImageTint, HoverSfx, SCROLL_ARROW_HIGHLIGHT},
+        hover::{
+            ARROWS, BUTTONS, CLOSE_BUTTONS, HoverBgTint, HoverChildImageTint, HoverSfx,
+            HoverSystems, PLAIN, Shades,
+        },
         menu::unit,
     },
 };
@@ -42,6 +51,8 @@ const SHADE: [f32; 2] = [12.0, 20.0];
 const WHEEL_STEP: f32 = 35.0;
 /// The column of a scroll bar.
 const BAR: f32 = 50.0;
+/// The height of a line of Roboto, in font sizes.
+const LINE: f32 = 1.171875;
 /// Text in the interface is a few entities deep in the button it belongs to.
 const DEEPEST_CHILD: usize = 6;
 
@@ -67,17 +78,6 @@ pub fn black(alpha: f32) -> Color {
 
 pub fn white(alpha: f32) -> Color {
     glass(Color::WHITE, alpha)
-}
-
-/// `Color * Color` as a button's `ColorBlock` does it.
-pub fn tinted(color: Color, shade: f32) -> Color {
-    let color = color.to_srgba();
-    Color::srgba(
-        color.red * shade,
-        color.green * shade,
-        color.blue * shade,
-        color.alpha,
-    )
 }
 
 /// A box whose content stands in the middle of its height.
@@ -109,6 +109,31 @@ pub fn placed(left: f32, top: f32, width: f32, height: f32) -> Node {
     }
 }
 
+/// The rectangle that the original fills with a picture whose box is this one. An `Image` leaves
+/// the empty edges of a sprite free (`DataUtility.GetPadding`) and draws the whole picture into
+/// the rest, so that it gets smaller by them.
+pub fn filled(picture: &str, [left, top, width, height]: [f32; 4]) -> [f32; 4] {
+    let [start, above, end, below] = match picture {
+        "good" | "evil" => [0.0, 0.0314, 1.0, 0.9979],
+        "thin_ring" => [0.0302, 0.0302, 0.9678, 0.9678],
+        "tick" => [0.0353, 0.1076, 0.9647, 0.8925],
+        "drop_down" => [0.2019, 0.3269, 0.7981, 0.7231],
+        _ => [0.0, 0.0, 1.0, 1.0],
+    };
+    [
+        left + start * width,
+        top + above * height,
+        (end - start) * width,
+        (below - above) * height,
+    ]
+}
+
+/// A picture at a fixed place, as large as an `Image` shows it there.
+pub fn image(picture: &'static str, place: [f32; 4]) -> (Picture, Node) {
+    let [left, top, width, height] = filled(picture, place);
+    (Picture(picture), placed(left, top, width, height))
+}
+
 /// Covers the box around it.
 pub fn covering() -> Node {
     Node {
@@ -117,6 +142,18 @@ pub fn covering() -> Node {
         top: px(0),
         width: percent(100),
         height: percent(100),
+        ..default()
+    }
+}
+
+/// Covers the whole screen, wherever on it the node is that has it.
+pub fn everywhere() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: vw(-100),
+        top: vh(-100),
+        width: vw(300),
+        height: vh(300),
         ..default()
     }
 }
@@ -169,12 +206,17 @@ pub fn screen(layer: i32) -> impl Bundle {
     )
 }
 
-/// The colours of a button that is `base` when nobody touches it.
-pub fn button_colors(base: Color, over: f32, pressed: f32) -> impl Bundle {
+/// The background of a button, and what the pointer does with it.
+pub fn button_colors(shades: Shades) -> impl Bundle {
+    (quiet_colors(shades), HoverSfx::default())
+}
+
+/// The same for one that makes no sound.
+pub fn quiet_colors(shades: Shades) -> impl Bundle {
+    let [normal, ..] = shades.0;
     (
-        BackgroundColor(base),
-        HoverBgTint::new(base, tinted(base, over), tinted(base, pressed)),
-        HoverSfx::default(),
+        BackgroundColor(normal),
+        HoverBgTint::new(shades),
         Hovered::default(),
     )
 }
@@ -189,6 +231,11 @@ pub fn button(
     color: Color,
 ) -> impl Bundle {
     let room = width - 8.0;
+    let letters = if text.contains('\n') {
+        letters
+    } else {
+        letters.min((height - 6.0) / LINE)
+    };
     let caption = Caption::new(text, letters, Color::WHITE).shadowed();
     let caption = if text.contains('\n') {
         caption.side(Side::Middle).wrapped(room)
@@ -198,7 +245,7 @@ pub fn button(
     (
         action,
         centered(width, height),
-        button_colors(color, 0.745, 0.5),
+        button_colors(Shades::new(color, BUTTONS)),
         children![edges(), caption],
     )
 }
@@ -263,55 +310,33 @@ fn edges() -> impl Bundle {
     )
 }
 
-/// The name of a window or of one of its pages.
-pub fn tab(
-    action: impl Component,
-    text: &str,
-    width: f32,
-    letters: f32,
-    color: Color,
-) -> impl Bundle {
-    (
-        action,
-        centered(width, 80.0),
-        button_colors(color, 1.08, 1.13),
-        children![Caption::new(text, letters, Color::WHITE).fitting(width - 20.0, 18.0)],
-    )
-}
-
 /// The red cross at the top right corner of a window.
 pub fn close_button(action: impl Component) -> impl Bundle {
-    let over = tinted(CLOSE, 0.726);
-    picture_button(action, ("exit", "X"), 35.0, CLOSE, over, false)
+    let shades = Shades::new(CLOSE, CLOSE_BUTTONS);
+    picture_button(action, ("exit", "X"), 35.0, shades, false)
 }
 
 /// The arrows of a setting with a few values.
 fn arrow_button(action: impl Component, to_the_left: bool) -> impl Bundle {
-    let over = SCROLL_ARROW_HIGHLIGHT;
     let picture = ("arrow", if to_the_left { "<" } else { ">" });
-    picture_button(action, picture, 40.0, Color::WHITE, over, to_the_left)
+    let shades = Shades::new(Color::WHITE, ARROWS);
+    picture_button(action, picture, 40.0, shades, to_the_left)
 }
 
 fn picture_button(
     action: impl Component,
     (picture, letter): (&'static str, &'static str),
     size: f32,
-    color: Color,
-    over: Color,
+    shades: Shades,
     flip_x: bool,
 ) -> impl Bundle {
-    let pressed = tinted(over, 0.7);
+    let [color, ..] = shades.0;
     (
         action,
         sized(size, size),
         Hovered::default(),
         HoverSfx::default(),
-        HoverChildImageTint {
-            normal: color,
-            highlighted: over,
-            pressed,
-            ..HoverChildImageTint::menu_text()
-        },
+        HoverChildImageTint::new(shades),
         children![
             (
                 Picture(picture),
@@ -341,6 +366,53 @@ fn stand_in(picture: &'static str, letter: &'static str, size: f32, color: Color
             ..covering()
         },
         children![Caption::new(letter, size, color)],
+    )
+}
+
+/// A setting that is on or off: a ring, in which there is a disc if it is on (`BoolSetting`).
+/// `mark` finds the disc again. Only the ring takes the colours of the button.
+pub fn ring_button(action: impl Component, mark: impl Component, on: bool) -> impl Bundle {
+    let round = |node| Node {
+        display: Display::None,
+        border_radius: BorderRadius::MAX,
+        ..node
+    };
+    let empty = Node {
+        border: UiRect::all(unit(4.0)),
+        ..covering()
+    };
+    (
+        action,
+        sized(40.0, 40.0),
+        Hovered::default(),
+        HoverSfx::default(),
+        HoverChildImageTint::new(Shades::new(Color::WHITE, PLAIN)),
+        children![
+            (
+                Picture("ring"),
+                Pickable::IGNORE,
+                covering(),
+                children![(
+                    mark,
+                    Picture("disc"),
+                    Pickable::IGNORE,
+                    shown(on),
+                    placed(10.0, 10.0, 20.0, 20.0),
+                    children![(
+                        StandIn("disc"),
+                        Pickable::IGNORE,
+                        round(covering()),
+                        BackgroundColor(Color::WHITE),
+                    )],
+                )],
+            ),
+            (
+                StandIn("ring"),
+                Pickable::IGNORE,
+                round(empty),
+                BorderColor::all(Color::WHITE),
+            ),
+        ],
     )
 }
 
@@ -377,13 +449,14 @@ struct Arrow {
     to_the_left: bool,
 }
 
-/// The arrows send `before` and `after`.
-pub fn chooser<A: Component>(
-    parent: &mut ChildSpawnerCommands,
+/// The arrows send `before` and `after`. The letters get smaller where a name has no room.
+pub fn chooser<'a, A: Component>(
+    parent: &'a mut ChildSpawnerCommands,
     chooser: Chooser,
     [before, after]: [A; 2],
     width: f32,
-) {
+    letters: f32,
+) -> EntityCommands<'a> {
     let arrow = |place: &mut ChildSpawnerCommands, action, to_the_left| {
         let is_shown = shown(chooser.goes_on(to_the_left));
         place.spawn((
@@ -392,17 +465,17 @@ pub fn chooser<A: Component>(
             arrow_button(action, to_the_left),
         ));
     };
-    let name = Caption::new(chooser.names[chooser.chosen], 40.0, Color::WHITE);
-    parent
-        .spawn((chooser, sized(width, 40.0)))
-        .with_children(|place| {
-            arrow(place, before, true);
-            place.spawn((
-                centered(width - 80.0, 40.0),
-                children![(ChosenName, name.fitting(width - 80.0, 18.0))],
-            ));
-            arrow(place, after, false);
-        });
+    let name = Caption::new(chooser.names[chooser.chosen], letters, Color::WHITE);
+    let mut place = parent.spawn((chooser, sized(width, 40.0)));
+    place.with_children(|place| {
+        arrow(place, before, true);
+        place.spawn((
+            centered(width - 80.0, 40.0),
+            children![(ChosenName, name.fitting(width - 80.0, 18.0))],
+        ));
+        arrow(place, after, false);
+    });
+    place
 }
 
 /// `ScrollSettings` `0x103A940`: there is no arrow where the values end.
@@ -454,7 +527,7 @@ pub fn shown(on: bool) -> Visibility {
     }
 }
 
-/// A number that the player drags. The track is 225 units long, the handle 15 wide.
+/// A number that the player drags.
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 pub struct Slider {
     pub value: f32,
@@ -464,7 +537,11 @@ pub struct Slider {
     pub step: f32,
 }
 
-const SLIDER_TRACK: f32 = 210.0;
+const SLIDER: [f32; 2] = [230.0, 40.0];
+/// The bar that shows how large the value is.
+const SLIDER_BAR: [f32; 2] = [225.11, 10.0];
+/// The way of the handle's middle begins `GAP` behind the left end.
+const SLIDER_WAY: f32 = 210.0;
 const SLIDER_HANDLE: f32 = 15.0;
 
 impl Slider {
@@ -485,36 +562,34 @@ struct SliderFill;
 #[derive(Component)]
 struct SliderHandle;
 
-pub fn slider(parent: &mut ChildSpawnerCommands, mark: impl Component, slider: Slider) {
-    let track = Node {
-        position_type: PositionType::Absolute,
-        left: px(0),
-        top: unit(15.0),
-        width: unit(225.0),
-        height: unit(10.0),
-        ..default()
-    };
-    let fill = Node {
-        width: px(0),
-        ..track.clone()
-    };
+/// `mark` finds it again. `ground` is the colour of the bar where the value does not reach.
+pub fn slider(
+    parent: &mut ChildSpawnerCommands,
+    mark: impl Component,
+    slider: Slider,
+    ground: Color,
+) {
+    let [width, height] = SLIDER;
+    let [length, thickness] = SLIDER_BAR;
+    let bar = |length| placed(0.0, 0.5 * (height - thickness), length, thickness);
     parent.spawn((
         mark,
         slider,
         Hovered::default(),
+        HoverChildImageTint::new(Shades::new(Color::WHITE, PLAIN)),
         RelativeCursorPosition::default(),
-        Node {
-            position_type: PositionType::Relative,
-            ..sized(230.0, 40.0)
-        },
+        sized(width, height),
         children![
-            (Pickable::IGNORE, track, BackgroundColor(black(0.58))),
-            (SliderFill, Pickable::IGNORE, fill, BackgroundColor(TAB)),
+            (Pickable::IGNORE, bar(length), BackgroundColor(ground)),
+            (SliderFill, Pickable::IGNORE, bar(0.0), BackgroundColor(TAB)),
+            // The pointer over it makes a sound, and the colours of the slider are only its.
             (
                 SliderHandle,
-                Pickable::IGNORE,
-                placed(0.0, 0.0, SLIDER_HANDLE, 40.0),
-                BackgroundColor(Color::WHITE),
+                Hovered::default(),
+                HoverSfx::default(),
+                placed(0.0, 0.0, SLIDER_HANDLE, height),
+                // By itself it would stay a square.
+                ImageNode::solid_color(Color::WHITE).with_mode(NodeImageMode::Stretch),
             ),
         ],
     ));
@@ -525,11 +600,16 @@ fn move_sliders(
     mut presses: MessageReader<PointerPress>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut held: Local<Option<Entity>>,
+    parents: Query<&ChildOf>,
     mut sliders: Query<(&mut Slider, &RelativeCursorPosition)>,
 ) {
     for press in presses.read() {
-        if sliders.contains(press.entity) {
-            *held = Some(press.entity);
+        let slider = match parents.get(press.entity) {
+            Ok(slider) if sliders.contains(slider.parent()) => slider.parent(),
+            _ => press.entity,
+        };
+        if press.button == PointerButton::Primary && sliders.contains(slider) {
+            *held = Some(slider);
         }
     }
     if !mouse.pressed(MouseButton::Left) {
@@ -541,7 +621,7 @@ fn move_sliders(
     {
         let mut moved = *slider;
         // The position is measured from the middle, in widths of the whole node.
-        moved.move_to((230.0 * (place.x + 0.5) - GAP) / SLIDER_TRACK);
+        moved.move_to((SLIDER[0] * (place.x + 0.5) - GAP) / SLIDER_WAY);
         slider.set_if_neq(moved);
     }
 }
@@ -553,7 +633,7 @@ fn show_sliders(
     mut parts: Query<(&mut Node, Has<SliderFill>), SliderPart>,
 ) {
     for (slider, children) in &sliders {
-        let middle = GAP + slider.share() * SLIDER_TRACK;
+        let share = slider.share();
         let mut parts = parts.iter_many_mut(children);
         while let Some(part) = parts.fetch_next() {
             // The track is a child as well.
@@ -561,9 +641,9 @@ fn show_sliders(
                 continue;
             };
             if is_fill {
-                node.width = unit(middle);
+                node.width = unit(share * SLIDER_BAR[0]);
             } else {
-                node.left = unit(middle - 0.5 * SLIDER_HANDLE);
+                node.left = unit(GAP + share * SLIDER_WAY - 0.5 * SLIDER_HANDLE);
             }
         }
     }
@@ -597,7 +677,8 @@ pub fn scroll_window(window: Node, wheel_step: f32) -> impl Bundle {
     )
 }
 
-/// The handle of a bar with this size, for the view that it moves.
+/// The handle of a bar with this size, for the view that it moves. The original colours a
+/// picture that is switched off when the pointer is over it, so its handle always looks the same.
 pub fn scroll_handle(
     view: Entity,
     [width, height]: [f32; 2],
@@ -608,7 +689,7 @@ pub fn scroll_handle(
     (
         Handle { view, track, gap },
         placed(gap, gap, width, track),
-        button_colors(color, 0.9, 0.7),
+        BackgroundColor(color),
     )
 }
 
@@ -811,7 +892,7 @@ impl UiSound<'_, '_> {
 pub struct Presses<'w, 's, A: Component> {
     clicks: MessageReader<'w, 's, PointerClick>,
     parents: Query<'w, 's, &'static ChildOf>,
-    actions: Query<'w, 's, &'static A>,
+    actions: Query<'w, 's, (&'static A, Has<Silent>)>,
     sound: UiSound<'w, 's>,
 }
 
@@ -819,28 +900,47 @@ impl<A: Component + Clone> Presses<'_, '_, A> {
     pub fn read(&mut self) -> Vec<A> {
         let clicks = self.clicks.read();
         let clicks = clicks.filter(|click| click.button == PointerButton::Primary);
-        let pressed: Vec<A> = clicks
+        let pressed: Vec<(A, bool)> = clicks
             .filter_map(|click| {
                 let parents = self.parents.iter_ancestors(click.entity);
-                std::iter::once(click.entity)
+                let action = std::iter::once(click.entity)
                     .chain(parents.take(DEEPEST_CHILD))
-                    .find_map(|entity| self.actions.get(entity).ok().cloned())
+                    .find_map(|entity| self.actions.get(entity).ok());
+                action.map(|(action, is_silent)| (action.clone(), is_silent))
             })
             .collect();
-        for _ in &pressed {
+        for _ in pressed.iter().filter(|(_, is_silent)| !is_silent) {
             self.sound.press();
         }
-        pressed
+        pressed.into_iter().map(|(action, _)| action).collect()
     }
 }
 
+/// What the pieces of a window do in `Update`. The window itself comes in between: it takes
+/// what the player has moved, and says what is to be shown.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KitSystems {
+    Move,
+    Show,
+}
+
 pub fn install(app: &mut App) {
-    app.add_systems(
+    drop_down::install(app);
+    app.configure_sets(
+        Update,
+        (KitSystems::Move, KitSystems::Show)
+            .chain()
+            .before(HoverSystems),
+    )
+    .add_systems(
         Update,
         (
-            show_choosers,
-            (scroll_with_wheel, scroll_with_handle, place_handles).chain(),
-            (move_sliders, show_sliders).chain(),
+            (
+                (scroll_with_wheel, scroll_with_handle).chain(),
+                move_sliders,
+            )
+                .in_set(KitSystems::Move),
+            (show_choosers, show_sliders, place_handles, tabs::show_tabs).in_set(KitSystems::Show),
         ),
     )
     .add_systems(

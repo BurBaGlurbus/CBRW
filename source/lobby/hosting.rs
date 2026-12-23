@@ -7,9 +7,9 @@ use super::{
     field::{Field, spawn_field},
     journey::Travel,
     kit::{
-        BLUE, Chooser, GAP, PINK, Presses, Slider, WINDOW, black, button, centered, chooser,
-        close_button, column, covering, placed, screen, scroll_view, shown, sized, slider, tab,
-        tick_box, white,
+        BLUE, Chooser, GAP, PINK, Presses, Slider, Tab, WINDOW, black, button, centered, chooser,
+        close_button, column, covering, placed, ring_button, screen, scroll_view, shown, sized,
+        slider, tab, tick_box, white,
     },
 };
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     ui::{
         caption::{Caption, Face, Side},
         fade::{FadeState, TransitionTarget},
-        hover::HoverBgTint,
+        hover::{ColorBlock, HoverBgTint, Shades},
         menu::unit,
     },
 };
@@ -39,8 +39,9 @@ const FEWEST_PLAYERS: u32 = 2;
 /// The kinds of lobbies, and how the original calls them.
 const TYPES: [LobbyType; 3] = [LobbyType::Private, LobbyType::Friends, LobbyType::Public];
 const TYPE_NAMES: [&str; 3] = ["LobbyCodeOnly", "Friends", "Public"];
-/// `GridLayoutGroup.m_CellSize` of the map pictures.
+/// `GridLayoutGroup.m_CellSize` of the map pictures, and what the pointer does with them.
 const TILE: [f32; 2] = [118.8, 66.825];
+const TILES: ColorBlock = [0xFFFFFF, 0xD9D9D9, 0x7B7B7B, 0xF5F5F5];
 
 /// What the player has chosen. It lasts until the program ends, as in the original.
 #[derive(Resource)]
@@ -149,15 +150,16 @@ fn open(mut commands: Commands, mut art: ResMut<Art>, mut hosting: ResMut<Hostin
 
 fn fill_window(window: &mut ChildSpawnerCommands, hosting: &Hosting) {
     let tabs = [
-        (Page::Settings, "Settings", 32.0),
-        (Page::Choice, "Maps & Modes", 25.6),
-        (Page::Practice, "Practice", 25.6),
+        (Page::Settings, "Settings"),
+        (Page::Choice, "Maps & Modes"),
+        (Page::Practice, "Practice / Freeplay"),
     ];
     window
         .spawn(placed(GAP, GAP, 450.0, 80.0))
         .with_children(|header| {
-            for (page, text, letters) in tabs {
-                header.spawn(tab(Action::Turn(page), text, 150.0, letters, black(0.2)));
+            for (page, text) in tabs {
+                let is_open = page == hosting.page;
+                header.spawn(tab(Action::Turn(page), text, 150.0, 32.0, is_open));
             }
         });
     window.spawn((
@@ -254,7 +256,8 @@ fn fill_settings(page: &mut ChildSpawnerCommands, hosting: &Hosting) {
         rows.spawn(row(50.0)).with_children(|row| {
             row.spawn(label("Lobby Type"));
             row.spawn(sized(404.4, 40.0)).with_children(|place| {
-                chooser(place, hosting.kind, [-1, 1].map(Action::OtherType), 386.3);
+                let arrows = [-1, 1].map(Action::OtherType);
+                chooser(place, hosting.kind, arrows, 386.3, 40.0);
             });
         });
         rows.spawn(row(118.1)).with_children(|row| {
@@ -271,15 +274,13 @@ fn fill_settings(page: &mut ChildSpawnerCommands, hosting: &Hosting) {
                     Caption::new(small, 20.0, Color::WHITE),
                 ],
             ));
+            let is_on = hosting.settings.proximity_chat;
             row.spawn((
-                Action::VoiceChat,
-                Hovered::default(),
-                Picture("ring"),
                 Node {
-                    margin: UiRect::right(unit(10.0)),
-                    ..centered(40.0, 40.0)
+                    margin: UiRect::right(unit(20.0)),
+                    ..sized(40.0, 40.0)
                 },
-                children![(Mark::VoiceChat, Picture("disc"), sized(20.0, 20.0))],
+                children![ring_button(Action::VoiceChat, Mark::VoiceChat, is_on)],
             ));
         });
         rows.spawn(row(50.0)).with_children(|row| {
@@ -296,7 +297,7 @@ fn fill_settings(page: &mut ChildSpawnerCommands, hosting: &Hosting) {
                     most,
                     step: 1.0,
                 };
-                slider(place, PlayersSlider, players);
+                slider(place, PlayersSlider, players, black(0.58));
                 let number = hosting.settings.max_players.to_string();
                 place.spawn((
                     centered(90.0, 40.0),
@@ -385,7 +386,7 @@ pub fn map_grid<A: Component, M: Bundle>(
                         Hovered::default(),
                         Picture("thumbnails"),
                         thumbnail(number),
-                        HoverBgTint::auto(Color::WHITE),
+                        HoverBgTint::new(Shades::new(Color::WHITE, TILES)),
                         sized(tile_width, tile_height),
                         children![
                             (
@@ -410,14 +411,21 @@ pub fn map_grid<A: Component, M: Bundle>(
         });
 }
 
-/// Brings the marks, the texts and the pages of the window in line with the choice.
+/// Brings the tabs, the marks, the texts and the pages of the window in line with the choice.
 fn show_choice(
     hosting: Res<Hosting>,
+    mut tabs: Query<(&Action, &mut Tab)>,
     mut marks: Query<(&Mark, &mut Visibility)>,
     mut pages: Query<(&Page, &mut Node, Has<Footer>)>,
     mut kinds: Query<&mut Chooser>,
     mut numbers: Query<&mut Caption, With<PlayersText>>,
 ) {
+    for (action, mut tab) in &mut tabs {
+        if let Action::Turn(page) = *action {
+            let is_lit = page == hosting.page;
+            tab.set_if_neq(Tab { is_lit });
+        }
+    }
     for (mark, mut visibility) in &mut marks {
         visibility.set_if_neq(shown(mark.is_shown(&hosting)));
     }

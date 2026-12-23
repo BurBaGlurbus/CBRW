@@ -176,6 +176,7 @@ impl Art {
     pub fn with_goods(goods: impl IntoIterator<Item = (i32, Good)>) -> Self {
         Self {
             goods: goods.into_iter().collect(),
+            reading: Reading::Over,
             ..default()
         }
     }

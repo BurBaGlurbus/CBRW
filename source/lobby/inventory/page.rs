@@ -10,8 +10,9 @@ use super::{
         art::{Art, Good, Picture},
         goods::{rarity_color, specials},
         kit::{
-            BLUE, GAP, Group, NeedsPointer, Presses, TAB, WAITING, WINDOW, button, button_colors,
-            close_button, covering, placed, rgb, shown, sized, spawn_shade, tinted,
+            self, BLUE, GAP, Group, ListPlace, ListStyle, NeedsPointer, OpenLists, Presses,
+            WAITING, WINDOW, button, close_button, covering, filled, image, open_list, over,
+            placed, rgb, shown, sized, spawn_shade,
         },
         notice::Notices,
         pause::Pause,
@@ -24,17 +25,13 @@ use crate::{
     AppMode,
     ui::{
         caption::{Caption, Face, OTHER_PAGE, PAGE_HERE, STAR, Side},
-        hover::{HoverBgTint, HoverChildImageTint, HoverSfx},
+        hover::{ColorBlock, HoverChildImageTint, HoverSfx, Shades},
         menu::unit,
     },
 };
 use bevy::{
     ecs::hierarchy::ChildSpawnerCommands,
-    picking::{
-        Pickable,
-        events::{PointerClick, PointerPress},
-        hover::Hovered,
-    },
+    picking::{Pickable, hover::Hovered},
     prelude::*,
 };
 use fps_controller::net::{
@@ -44,17 +41,11 @@ use fps_controller::net::{
 
 /// The same as that of the other windows over the main menu.
 pub const LAYER: i32 = 30;
-/// The open list of orders lies above the window, and above what closes it.
-const BLOCKER_LAYER: i32 = LAYER + 1;
-const LIST_LAYER: i32 = LAYER + 2;
+/// Of what lies behind the open list of orders.
+const LIST_LAYER: i32 = LAYER + 1;
 
 const SIZE: [f32; 2] = [938.0, 837.8];
 pub const TOP: f32 = 121.1;
-
-/// The `ColorBlock` of the tabs, and how strongly the white of those that are not lit covers the
-/// window (`TopNavigate.OnEnable` `0x14D8DE0`).
-const TAB_SHADES: [f32; 3] = [0.886, 0.962, 1.0];
-const UNLIT: f32 = 0.2;
 
 /// The room for the things, and how they stand in it: their size and the way to the next one.
 const GRID: [f32; 2] = [918.0, 652.8];
@@ -79,10 +70,14 @@ const LARGE_ENOUGH: f32 = 0.01;
 const SHADOW: f32 = 0.8;
 const SHADOW_SECONDS: f32 = 0.15;
 
-/// `TMP_Dropdown.m_AlphaFadeSpeed`.
-const LIST_SECONDS: f32 = 0.15;
-const LIST_ROW: f32 = 20.0;
-const LIST_EDGE: f32 = 4.0;
+/// The arrows between the pages.
+const ARROWS: ColorBlock = [0xC8C8C8, 0xFFFFFF, 0xA1A1A1, 0xF5F5F5];
+
+/// The box with the order, from the end of the tabs, and the list below it.
+const ORDER: [f32; 4] = [13.4, 43.1, 118.2, 35.0];
+/// The mark of the chosen order.
+const TICK: [f32; 4] = [3.5, 3.5, 13.0, 13.0];
+const TICK_INK: Color = rgb(0x484848);
 
 /// The window, in one of two scenes.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,16 +160,6 @@ struct Count;
 #[derive(Component)]
 struct OrderName;
 
-/// The list of orders. `is_going` when the player has chosen one.
-#[derive(Component, Default)]
-struct Orders {
-    is_going: bool,
-}
-
-/// Lies behind the list of orders. A click on it closes the list.
-#[derive(Component)]
-struct Blocker;
-
 /// One of the things on the page (`MenuUiItemsDisplayDetails`).
 #[derive(Component, Debug, Clone)]
 pub struct Tile {
@@ -192,33 +177,6 @@ struct Ground(Entity);
 struct Icon(Entity);
 #[derive(Component)]
 struct WornMark;
-
-/// A colour over an opaque one. The original mixes them as they are written.
-pub fn over(ground: Color, color: Color, alpha: f32) -> Color {
-    let color = color.to_srgba();
-    ground.to_srgba().mix(&color, alpha).into()
-}
-
-fn grey(shade: f32) -> Color {
-    Color::srgb(shade, shade, shade)
-}
-
-/// The colours of a tab. The one that was clicked last keeps the brightest until the next click.
-fn tab_colors(is_lit: bool, is_selected: bool) -> [Color; 3] {
-    let [.., pressed] = TAB_SHADES;
-    let shades = if is_selected {
-        [pressed; 3]
-    } else {
-        TAB_SHADES
-    };
-    shades.map(|shade| {
-        if is_lit {
-            tinted(TAB, shade)
-        } else {
-            over(WINDOW, grey(shade), UNLIT)
-        }
-    })
-}
 
 fn window(page: Page) -> impl Bundle {
     let [width, height] = SIZE;
@@ -277,25 +235,19 @@ fn fill(window: &mut ChildSpawnerCommands, page: Page) {
 
 fn spawn_tabs(window: &mut ChildSpawnerCommands, page: Page) {
     let [width, letters] = page.tab_size();
-    for (number, (name, kind)) in page.tabs().into_iter().enumerate() {
-        let [normal, highlighted, pressed] = tab_colors(false, false);
-        window.spawn((
-            Action::Show(kind),
-            TabButton {
-                kind,
-                can_be_lit: page.lights(number),
-            },
-            Node {
-                justify_content: JustifyContent::Center,
-                ..placed(GAP + width * number as f32, GAP, width, 80.0)
-            },
-            BackgroundColor(normal),
-            HoverBgTint::new(normal, highlighted, pressed),
-            HoverSfx::default(),
-            Hovered::default(),
-            children![Caption::new(name, letters, Color::WHITE).fitting(width - 20.0, 18.0)],
-        ));
-    }
+    window
+        .spawn(placed(GAP, GAP, page.tab_end() - GAP, 80.0))
+        .with_children(|header| {
+            for (number, (name, kind)) in page.tabs().into_iter().enumerate() {
+                header.spawn((
+                    TabButton {
+                        kind,
+                        can_be_lit: page.lights(number),
+                    },
+                    kit::tab(Action::Show(kind), name, width, letters, false),
+                ));
+            }
+        });
 }
 
 /// "Sort by" and the button that opens the list of orders.
@@ -307,12 +259,13 @@ fn spawn_order(window: &mut ChildSpawnerCommands, page: Page) {
         children![Caption::new("Sort by", 18.0, Color::WHITE)],
     ));
     let ground = over(WINDOW, Color::BLACK, 0.502);
+    let [left, top, width, height] = ORDER;
     window
         .spawn((
             Action::OpenOrders,
             Hovered::default(),
             HoverSfx::default(),
-            placed(end + 13.4, 43.1, 118.2, 35.0),
+            placed(end + left, top, width, height),
             BackgroundColor(ground),
         ))
         .with_children(|button| {
@@ -322,9 +275,8 @@ fn spawn_order(window: &mut ChildSpawnerCommands, page: Page) {
                 children![(OrderName, Caption::new("", 16.0, Color::WHITE))],
             ));
             button.spawn((
-                Picture("drop_down"),
+                image("drop_down", [92.5, 7.4, 20.0, 20.0]),
                 Pickable::IGNORE,
-                placed(92.5, 7.4, 20.0, 20.0),
             ));
         });
 }
@@ -364,18 +316,14 @@ fn spawn_footer(window: &mut ChildSpawnerCommands) {
 
 /// Goes to the page before or behind.
 fn arrow(step: isize) -> impl Bundle {
-    let normal = grey(0.783);
+    let shades = Shades::new(Color::WHITE, ARROWS);
+    let [normal, ..] = shades.0;
     (
         Action::Turn(step),
         Hovered::default(),
         HoverSfx::default(),
         sized(45.0, 45.0),
-        HoverChildImageTint {
-            normal,
-            highlighted: Color::WHITE,
-            pressed: grey(0.632),
-            ..HoverChildImageTint::menu_text()
-        },
+        HoverChildImageTint::new(shades),
         children![(
             Picture("arrow"),
             Pickable::IGNORE,
@@ -423,26 +371,10 @@ fn refresh(art: Res<Art>, belongings: Res<Belongings>, mut shelf: ResMut<Shelf>)
     shelf.refresh(belongings.stacks(), &art);
 }
 
-fn show_tabs(
-    shelf: Res<Shelf>,
-    mut presses: MessageReader<PointerPress>,
-    parents: Query<&ChildOf>,
-    mut selected: Local<Option<Entity>>,
-    mut tabs: Query<(Entity, &TabButton, &mut HoverBgTint, &mut BackgroundColor)>,
-) {
-    let mut is_due = shelf.is_changed();
-    for press in presses.read() {
-        let mut above = std::iter::once(press.entity).chain(parents.iter_ancestors(press.entity));
-        *selected = above.find(|&entity| tabs.contains(entity));
-        is_due = true;
-    }
-    if !is_due {
-        return;
-    }
-    for (entity, tab, mut tint, mut color) in &mut tabs {
-        let is_lit = tab.can_be_lit && tab.kind == shelf.kind();
-        tint.set_colors(tab_colors(is_lit, *selected == Some(entity)));
-        color.set_if_neq(BackgroundColor(tint.color()));
+fn show_tabs(shelf: Res<Shelf>, mut tabs: Query<(&TabButton, &mut kit::Tab)>) {
+    for (button, mut tab) in &mut tabs {
+        let is_lit = button.can_be_lit && button.kind == shelf.kind();
+        tab.set_if_neq(kit::Tab { is_lit });
     }
 }
 
@@ -627,103 +559,25 @@ fn lift_tiles(
     }
 }
 
-/// Covers the whole screen, wherever on it the node is that has it.
-pub fn everywhere() -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: vw(-100),
-        top: vh(-100),
-        width: vw(300),
-        height: vh(300),
-        ..default()
-    }
-}
-
 /// The list below the button "Sort by".
-fn spawn_orders(commands: &mut Commands, window: Entity, page: Page, chosen: Order) {
-    let blocker = (Blocker, GlobalZIndex(BLOCKER_LAYER), everywhere());
-    commands.spawn((blocker, ChildOf(window)));
-    let place = Node {
-        flex_direction: FlexDirection::Column,
-        padding: UiRect::vertical(unit(LIST_EDGE)),
-        ..placed(page.tab_end() + 13.4, 78.1, 118.2, 48.0)
+fn open_orders(commands: &mut Commands, window: Entity, page: Page, chosen: Order) {
+    let [left, top, width, height] = ORDER;
+    let place = ListPlace {
+        window,
+        layer: LIST_LAYER,
+        corner: [page.tab_end() + left, top + height],
+        width,
     };
-    let list = (
-        Orders::default(),
-        Group(0.0),
-        GlobalZIndex(LIST_LAYER),
-        place,
-        BackgroundColor(Color::WHITE),
-        ChildOf(window),
-    );
-    commands.spawn(list).with_children(|list| {
-        for (order, name) in Order::ALL {
-            list.spawn((
-                Action::Sort(order),
-                sized(118.2, LIST_ROW),
-                button_colors(rgb(0xF5F5F5), 0.961, 0.784),
-                children![
-                    (
-                        Picture("tick"),
-                        Pickable::IGNORE,
-                        shown(order == chosen),
-                        placed(3.5, 3.5, 13.0, 13.0),
-                        ImageNode {
-                            color: rgb(0x484848),
-                            ..default()
-                        },
-                    ),
-                    (
-                        Pickable::IGNORE,
-                        placed(LIST_ROW, 2.0, 88.2, 17.0),
-                        children![Caption::new(name, 14.0, rgb(0x323232))],
-                    ),
-                ],
-            ));
-        }
+    let style = ListStyle {
+        tick: filled("tick", TICK),
+        ink: TICK_INK,
+        makes_sounds: true,
+    };
+    let rows = Order::ALL.map(|(order, name)| {
+        let is_chosen = order == chosen;
+        (Action::Sort(order), name.into(), is_chosen)
     });
-}
-
-fn fade_orders(
-    mut commands: Commands,
-    time: Res<Time>,
-    mut lists: Query<(Entity, &Orders, &mut Group)>,
-) {
-    for (entity, orders, mut group) in &mut lists {
-        let goal = if orders.is_going { 0.0 } else { 1.0 };
-        let next = group.fade(goal, time.delta_secs(), LIST_SECONDS);
-        group.set_if_neq(next);
-        if orders.is_going && next.0 == 0.0 {
-            commands.entity(entity).despawn();
-        }
-    }
-}
-
-/// A click beside the list of orders only closes it.
-fn close_orders(
-    mut commands: Commands,
-    mut clicks: MessageReader<PointerClick>,
-    blockers: Query<Entity, With<Blocker>>,
-    mut lists: Query<&mut Orders>,
-) {
-    for click in clicks.read() {
-        if blockers.contains(click.entity) {
-            dismiss_orders(&mut commands, &blockers, &mut lists);
-        }
-    }
-}
-
-fn dismiss_orders(
-    commands: &mut Commands,
-    blockers: &Query<Entity, With<Blocker>>,
-    lists: &mut Query<&mut Orders>,
-) {
-    for blocker in blockers {
-        commands.entity(blocker).despawn();
-    }
-    for mut orders in lists {
-        orders.is_going = true;
-    }
+    open_list(commands, place, &style, rows.into());
 }
 
 fn act(
@@ -733,7 +587,7 @@ fn act(
     (art, belongings, mut shelf): (Res<Art>, Res<Belongings>, ResMut<Shelf>),
     mut notices: ResMut<Notices>,
     pages: Query<(Entity, &Page)>,
-    (blockers, mut lists): (Query<Entity, With<Blocker>>, Query<&mut Orders>),
+    mut lists: OpenLists,
 ) {
     let mut actions = presses.read();
     let Some((window, &page)) = pages.iter().next() else {
@@ -755,12 +609,12 @@ fn act(
             }
             Action::Turn(step) if shelf.goes_on(step) => shelf.turn(step),
             Action::Show(_) | Action::Turn(_) => {}
-            Action::OpenOrders => spawn_orders(&mut commands, window, page, shelf.order()),
+            Action::OpenOrders => open_orders(&mut commands, window, page, shelf.order()),
             Action::Sort(order) => {
                 if order != shelf.order() {
                     shelf.sort_by(order, &art);
                 }
-                dismiss_orders(&mut commands, &blockers, &mut lists);
+                lists.dismiss();
             }
             Action::Trade => notices.tell(
                 "Steam",
@@ -785,32 +639,25 @@ pub fn install(app: &mut App) {
         .or_eager(resource_changed::<Shelf>)
         .or_eager(resource_changed::<Belongings>)
         .or_eager(resource_changed::<Art>);
-    app.add_systems(
-        PreUpdate,
-        (act, close_orders)
-            .chain()
-            .in_set(WindowInput::Windows)
-            .run_if(is_open),
-    )
-    .add_systems(
-        Update,
-        (
-            belongings::hear,
-            (begin, belongings::ask).chain().run_if(has_opened),
+    app.add_systems(PreUpdate, act.in_set(WindowInput::Windows).run_if(is_open))
+        .add_systems(
+            Update,
             (
-                refresh.run_if(is_new),
-                show_tabs,
-                show_frame.run_if(has_changed),
-                show_tiles.run_if(is_shown),
-                mark_worn,
-                lift_tiles,
-                fade_orders,
+                belongings::hear,
+                (begin, belongings::ask).chain().run_if(has_opened),
+                (
+                    refresh.run_if(is_new),
+                    show_tabs.run_if(is_shown.clone()),
+                    show_frame.run_if(has_changed),
+                    show_tiles.run_if(is_shown),
+                    mark_worn,
+                    lift_tiles,
+                )
+                    .chain()
+                    .run_if(is_open),
             )
-                .chain()
-                .run_if(is_open),
-        )
-            .chain(),
-    );
+                .chain(),
+        );
 }
 
 #[cfg(test)]
@@ -908,11 +755,9 @@ mod tests {
         /// What the tabs that are lit show.
         fn lit(&mut self) -> Vec<Option<Kind>> {
             let world = self.0.world_mut();
-            let [color, ..] = tab_colors(true, false);
-            let mut tabs = world.query::<(&TabButton, &BackgroundColor)>();
-            let tabs = tabs.iter(world);
-            let lit = tabs.filter(|(_, ground)| ground.0 == color);
-            lit.map(|(tab, _)| tab.kind).collect()
+            let mut tabs = world.query::<(&TabButton, &kit::Tab)>();
+            let lit = tabs.iter(world).filter(|(_, tab)| tab.is_lit);
+            lit.map(|(button, _)| button.kind).collect()
         }
     }
 
@@ -963,16 +808,5 @@ mod tests {
         // The original has forgotten this one.
         game.show(Some(Kind::Backpack));
         assert!(game.lit().is_empty());
-    }
-
-    #[test]
-    fn colours_are_mixed_as_they_are_written() {
-        // White at 0.2 over the window, as a painting program would do it.
-        let [normal, _, pressed] = tab_colors(false, false);
-        assert_eq!(normal.to_srgba().to_hex(), "#5E5E6F");
-        assert_eq!(pressed.to_srgba().to_hex(), "#646475");
-        assert_eq!(tab_colors(false, true), [pressed; 3]);
-        let [lit, ..] = tab_colors(true, false);
-        assert_eq!(lit.to_srgba().to_hex(), "#333EB5");
     }
 }

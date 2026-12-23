@@ -6,8 +6,8 @@ use super::{
     field::{Field, Submitted, Typing, spawn_field},
     journey::{self, Travel},
     kit::{
-        BLUE, GAP, Presses, TAB, WAITING, WINDOW, black, button, centered, close_button, column,
-        placed, rgb, screen, scroll_view, shown, sized, tab, tick_box, white,
+        BLUE, GAP, Presses, WAITING, WINDOW, black, button, centered, close_button, column, placed,
+        rgb, screen, scroll_view, shown, sized, tab, tick_box, white,
     },
     notice::Notices,
     service::{Service, ServiceNews},
@@ -30,6 +30,8 @@ const LAYER: i32 = 30;
 /// The digits of a Steam number and a little room for spaces around them.
 const LONGEST_CODE: usize = 24;
 const ROW_WIDTH: f32 = 860.0;
+const TAB_WIDTH: f32 = 214.8;
+const TAB_LETTERS: f32 = 51.6;
 
 const WAITING_LOBBY: Color = rgb(0x53D1FF);
 const PLAYING_LOBBY: Color = rgb(0xFF5B53);
@@ -70,6 +72,8 @@ enum Action {
         host: HostKind,
     },
     Switch(Choice),
+    /// The list is the only page of this window in the original.
+    ShowList,
     /// The maps can also be looked at without a lobby.
     ExploreMaps,
 }
@@ -150,18 +154,17 @@ fn fill_window(window: &mut ChildSpawnerCommands, search: &mut Search) {
     window
         .spawn((placed(GAP, GAP, 940.0, 80.0), BackgroundColor(black(0.102))))
         .with_children(|header| {
-            header.spawn((
-                centered(214.8, 80.0),
-                BackgroundColor(TAB),
-                children![Caption::new("Server List", 36.0, Color::WHITE)],
-            ));
-            header.spawn(tab(
-                Action::ExploreMaps,
-                "Explore Maps",
-                214.8,
-                30.0,
-                black(0.2),
-            ));
+            let list = tab(
+                Action::ShowList,
+                "Server List",
+                TAB_WIDTH,
+                TAB_LETTERS,
+                true,
+            );
+            header.spawn(list);
+            // Only here.
+            let maps = tab(Action::ExploreMaps, "Explore Maps", TAB_WIDTH, 30.0, false);
+            header.spawn(maps);
             header
                 .spawn(placed(515.0, 13.6, 293.1, 52.8))
                 .with_children(|place| {
@@ -529,6 +532,7 @@ fn act(
     for action in actions {
         match action {
             Action::Close => panel.set(Panel::Closed),
+            Action::ShowList => {}
             Action::ExploreMaps => {
                 panel.set(Panel::Closed);
                 open_map_picker(&mut picker);

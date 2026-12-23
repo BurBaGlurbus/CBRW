@@ -12,11 +12,12 @@ use super::{
         figures::{self, Dyes, Workshop},
         goods::{Extra, extras, title},
         kit::{
-            GAP, Presses, WAITING, WINDOW, black, centered, close_button, covering, placed, shown,
+            GAP, Presses, WAITING, WINDOW, black, centered, close_button, covering, everywhere,
+            over, placed, shown,
         },
         waiting::waiting_mark,
     },
-    page::{self, Page, everywhere, over},
+    page::{self, Page},
 };
 use crate::{
     effect::picture::{self, Lens},

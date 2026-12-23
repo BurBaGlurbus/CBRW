@@ -15,7 +15,7 @@ use super::{
     service::Service,
 };
 use crate::{
-    settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
+    settings::ui::{SettingsAppear, SettingsTab, SettingsUiState, open_settings},
     ui::{
         caption::{Caption, Face, Side},
         hover::{HoverChildImageTint, HoverScale, HoverSfx},
@@ -52,6 +52,11 @@ pub enum Pause {
 
 #[derive(Component)]
 struct Root;
+
+/// The buttons and what stands around them ("Menu"). They are gone while the settings are open;
+/// only the dark ground stays then.
+#[derive(Component)]
+struct Menu;
 
 #[derive(Component, Debug, Clone, Copy)]
 enum Action {
@@ -91,10 +96,7 @@ fn act(
     mut invites: Query<(&InviteText, &mut Caption)>,
 ) {
     if settings.open {
-        // A key that is being chosen for the controls belongs to that window.
-        if settings.listening_key.is_none() && keys.clear_just_pressed(KeyCode::Escape) {
-            close_settings(&mut settings);
-        }
+        // That window has its own way back.
         return;
     }
     if keys.clear_just_pressed(KeyCode::Escape) {
@@ -178,12 +180,15 @@ fn show(
             // The original hides everything else as well ("Menu").
             return inventory::spawn_in_pause(root);
         }
-        root.spawn((
-            Picture("logo"),
-            Pickable::IGNORE,
-            placed(100.0, 60.0, 300.0, 300.0),
-        ));
-        spawn_menu(root, lobby_code(&service));
+        root.spawn((Menu, Pickable::IGNORE, covering()))
+            .with_children(|menu| {
+                menu.spawn((
+                    Picture("logo"),
+                    Pickable::IGNORE,
+                    placed(100.0, 60.0, 300.0, 300.0),
+                ));
+                spawn_menu(menu, lobby_code(&service));
+            });
         let mode = online.client().session().map();
         let is_practice = online
             .round()
@@ -400,6 +405,15 @@ fn spawn_maps(root: &mut ChildSpawnerCommands, here: i32) {
         });
 }
 
+fn hide_behind_settings(
+    settings: Res<SettingsUiState>,
+    mut menus: Query<&mut Visibility, With<Menu>>,
+) {
+    for mut visibility in &mut menus {
+        visibility.set_if_neq(shown(!settings.open));
+    }
+}
+
 /// A watcher's camera waits behind the menu.
 fn hold_camera(pause: Res<Pause>, mut paused: ResMut<Paused>) {
     paused.set_if_neq(Paused(*pause != Pause::Closed));
@@ -415,6 +429,11 @@ pub fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (show, hold_camera).run_if(resource_changed::<Pause>),
+            (
+                (show, hold_camera).run_if(resource_changed::<Pause>),
+                hide_behind_settings
+                    .run_if(resource_changed::<SettingsUiState>)
+                    .after(SettingsAppear),
+            ),
         );
 }

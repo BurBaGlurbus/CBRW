@@ -11,14 +11,14 @@ use crate::{
     map::MapPickerState,
     settings::{
         textures::follow_setting,
-        ui::{SettingsTab, SettingsUiState, open_settings},
+        ui::{SettingsAppear, SettingsTab, SettingsUiState, open_settings},
     },
     sound::{
         MenuAudioHandles, PcmClip, UiSfxCooldown, decode_pcm_chunk, derive_hover_clip, play_btn_sfx,
     },
     ui::{
         fade::{FadeState, UiFadeIn},
-        hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+        hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx, Shades},
         snow::{self, SnowData},
         song,
     },
@@ -403,17 +403,14 @@ pub fn install(app: &mut App) -> io::Result<()> {
             (
                 update_menu_camera,
                 update_drag_rotate,
-                sync_main_menu_visibility,
-                handle_button_clicks,
+                handle_button_clicks.before(SettingsAppear),
+                sync_main_menu_visibility.after(SettingsAppear),
                 handle_escape_close,
             )
                 .run_if(in_state(AppMode::Menu)),
         );
     if std::env::args_os().any(|s| s == "--menu-preview") {
         app.add_systems(Update, menu_preview.run_if(in_state(AppMode::Menu)));
-    }
-    if std::env::args_os().any(|s| s == "--settings-preview") {
-        app.add_systems(Update, settings_preview.run_if(in_state(AppMode::Menu)));
     }
     Ok(())
 }
@@ -1321,11 +1318,12 @@ fn spawn_overlay(
                         hdr.spawn((
                             Hovered::default(),
                             MenuAction::CloseOverlay,
-                            HoverBgTint::new(
+                            HoverBgTint::new(Shades([
                                 Color::srgba(0.0, 0.0, 0.0, 0.3),
                                 Color::srgba(0.85, 0.14, 0.14, 0.85),
                                 Color::srgba(0.65, 0.08, 0.08, 0.95),
-                            ),
+                                Color::srgba(0.0, 0.0, 0.0, 0.3),
+                            ])),
                             HoverSfx::default(),
                             Node {
                                 width: unit(44.0),
@@ -1613,50 +1611,6 @@ fn handle_escape_close(
             commands.entity(e).despawn();
         }
         *overlay = ActiveOverlay::None;
-    }
-}
-
-fn settings_preview(
-    mut stage: Local<u8>,
-    mut timer: Local<f32>,
-    time: Res<Time>,
-    mut commands: Commands,
-    mut settings_ui: ResMut<SettingsUiState>,
-    mut exit: MessageWriter<AppExit>,
-) {
-    const TABS: [(SettingsTab, &str); 5] = [
-        (SettingsTab::Gameplay, "target/settings-gameplay.png"),
-        (SettingsTab::Controls, "target/settings-controls.png"),
-        (SettingsTab::Graphics, "target/settings-graphics.png"),
-        (SettingsTab::Video, "target/settings-video.png"),
-        (SettingsTab::Audio, "target/settings-audio.png"),
-    ];
-    *timer += time.delta_secs();
-    let idx = (*stage / 2) as usize;
-    if idx >= TABS.len() {
-        exit.write(AppExit::Success);
-        return;
-    }
-    let (tab, path) = TABS[idx];
-    if *stage % 2 == 0 {
-        if *stage == 0 && *timer < 1.5 {
-            return;
-        }
-        if *stage > 0 && *timer < 0.35 {
-            return;
-        }
-        let _ = fs::remove_file(path);
-        open_settings(&mut settings_ui, tab);
-        *stage += 1;
-        *timer = 0.0;
-    } else if *timer >= 0.45 && !std::path::Path::new(path).exists() && *timer < 0.8 {
-        commands
-            .spawn(Screenshot::primary_window())
-            .observe(save_to_disk(path));
-        *timer = 0.8;
-    } else if std::path::Path::new(path).exists() || *timer >= 4.0 {
-        *stage += 1;
-        *timer = 0.0;
     }
 }
 

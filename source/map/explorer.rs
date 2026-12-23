@@ -10,11 +10,11 @@ use crate::{
     AppMode,
     effect::picture::{self, Lens},
     lobby::{is_online, kit::NeedsKeys},
-    settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
+    settings::ui::{SettingsTab, SettingsUiState, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
         fade::{FadeState, TransitionTarget, UiFadeIn},
-        hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+        hover::{BUTTONS, HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx, Shades},
         menu::{MenuFonts, render_sdf_text, unit},
     },
 };
@@ -235,7 +235,7 @@ fn handle_ingame_hotkeys(
     catalog: Res<MapCatalog>,
     active_map: Res<ActiveMap>,
     mut fade: ResMut<FadeState>,
-    mut settings_ui: ResMut<SettingsUiState>,
+    settings_ui: Res<SettingsUiState>,
     mut picker: ResMut<MapPickerState>,
     mut pause: ResMut<PauseMenuState>,
     mut players: Query<(&mut Position, &mut LinearVelocity, &mut FpsLook), With<FpsController>>,
@@ -243,14 +243,13 @@ fn handle_ingame_hotkeys(
     if is_preview_mode() || !matches!(mode.get(), AppMode::Dorm | AppMode::Map) {
         return;
     }
-    if settings_ui.listening_key.is_some() || fade.is_fading_out() {
+    // The window with the settings has its own way back.
+    if settings_ui.open || fade.is_fading_out() {
         return;
     }
 
     if keys.just_pressed(KeyCode::Escape) {
-        if settings_ui.open {
-            close_settings(&mut settings_ui);
-        } else if picker.open {
+        if picker.open {
             close_map_picker(&mut picker);
         } else {
             pause.open = !pause.open;
@@ -259,7 +258,7 @@ fn handle_ingame_hotkeys(
         return;
     }
 
-    if settings_ui.open || pause.open {
+    if pause.open {
         return;
     }
 
@@ -679,7 +678,7 @@ fn rebuild_picker_ui(
                         hdr.spawn((
                             Hovered::default(),
                             PickerAction::Close,
-                            HoverBgTint::auto(Color::srgb(0.88, 0.08, 0.08)),
+                            HoverBgTint::new(Shades::new(Color::srgb(0.88, 0.08, 0.08), BUTTONS)),
                             HoverSfx::default(),
                             Node {
                                 width: unit(36.0),
@@ -742,7 +741,7 @@ fn rebuild_picker_ui(
                             grid.spawn((
                                 Hovered::default(),
                                 PickerAction::SelectDorm,
-                                HoverBgTint::auto(BG_GREEN),
+                                HoverBgTint::new(Shades::new(BG_GREEN, BUTTONS)),
                                 HoverSfx::default(),
                                 Node {
                                     width: unit(445.0),
@@ -780,7 +779,7 @@ fn rebuild_picker_ui(
                                 grid.spawn((
                                     Hovered::default(),
                                     PickerAction::SelectMap(entry.id),
-                                    HoverBgTint::auto(BG_ROW),
+                                    HoverBgTint::new(Shades::new(BG_ROW, BUTTONS)),
                                     HoverSfx::default(),
                                     Node {
                                         width: unit(445.0),
@@ -988,7 +987,7 @@ fn rebuild_pause_ui(
                         win.spawn((
                             Hovered::default(),
                             act,
-                            HoverBgTint::auto(bg),
+                            HoverBgTint::new(Shades::new(bg, BUTTONS)),
                             HoverChildImageTint::menu_text(),
                             HoverScale::with_offset(0.03),
                             HoverSfx::default(),

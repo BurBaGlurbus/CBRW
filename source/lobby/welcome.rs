@@ -94,7 +94,7 @@ fn open(mut commands: Commands, mut art: ResMut<Art>, settings: Res<GameSettings
                                         chosen: settings.mic_setting,
                                     };
                                     let arrows = [-1, 1].map(Action::OtherUse);
-                                    chooser(row, uses, arrows, 330.2);
+                                    chooser(row, uses, arrows, 330.2, 34.13);
                                 });
                         });
                     let goal = button(Action::Close, "Continue", [157.2, 40.4], 29.35, BLUE);
