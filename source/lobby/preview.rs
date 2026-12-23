@@ -946,17 +946,20 @@ fn before_a_speaker(world: &mut World) -> Option<(Vec3, Vec3)> {
     Some((eyes, eyes - ahead * DISTANCE - Vec3::Y * DOWN))
 }
 
-/// The middle of the first picture with this name, or of the first text with these words.
+/// The middle of the first picture with this name, or of the first text with these words. The
+/// pointer does not count the display's pixels.
 fn find(world: &mut World, what: &str) -> Option<Vec2> {
+    let mut windows = world.query::<&Window>();
+    let scale = windows.iter(world).next()?.scale_factor();
     let mut pictures = world.query::<(&art::Picture, &UiGlobalTransform)>();
     let picture = pictures.iter(world).find(|(picture, _)| picture.0 == what);
     if let Some((_, place)) = picture {
-        return Some(place.translation);
+        return Some(place.translation / scale);
     }
     let mut texts = world.query::<(&Caption, &UiGlobalTransform)>();
     let is_it = |text: &Caption| text.spans.iter().any(|(words, _)| words == what);
     let text = texts.iter(world).find(|(text, _)| is_it(text));
-    text.map(|(_, place)| place.translation)
+    text.map(|(_, place)| place.translation / scale)
 }
 
 fn hold(world: &mut World, key: KeyCode, is_held: bool) {

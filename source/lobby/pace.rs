@@ -10,6 +10,7 @@ use bevy::{
     ecs::schedule::{InternedScheduleLabel, ScheduleLabel},
     prelude::*,
     render::{Render, RenderApp, RenderSystems, diagnostic::RenderDiagnosticsPlugin},
+    window::PresentMode,
 };
 use fps_controller::settings::GameSettings;
 use std::{
@@ -211,9 +212,13 @@ fn note_pace(
     }
 }
 
-fn lift_limit(mut settings: ResMut<GameSettings>) {
-    settings.vsync = 0;
+/// Neither the settings nor the display hold the frames back. The settings of an automatic run
+/// do not reach the window.
+fn lift_limit(mut settings: ResMut<GameSettings>, mut windows: Query<&mut Window>) {
     settings.fps_limit = NO_LIMIT;
+    for mut window in &mut windows {
+        window.present_mode = PresentMode::AutoNoVsync;
+    }
 }
 
 pub fn install(app: &mut App) {
