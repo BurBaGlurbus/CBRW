@@ -1,8 +1,9 @@
 //! Online play without Steam and without other people (`--demo-lobby`). The server list has
 //! a lobby whose host and guests are part of this program, and the same guests come into
 //! every lobby that the player opens. Everything above the lobby service is the real thing:
-//! the host is a second game without a window, and all of them only exchange packets. For
-//! the [`monkey`](super::monkey) everybody comes and goes as they like.
+//! the host is a second game without a window, and all of them only exchange packets. With
+//! `--demo-outfits` everybody has clothes of their own. For the [`monkey`](super::monkey)
+//! everybody comes and goes as they like.
 
 use super::monkey;
 use crate::map::scene::load_ground;
@@ -21,6 +22,7 @@ use fps_controller::{
             key,
         },
         movement::OwnMovement,
+        outfit::Worn,
         packet::{CHANNEL_FROM_HOST, Delivery, HostPacket, PlayerId},
         round::Effect,
         tables::{MAPS, MODES, ModeKind, net_map},
@@ -60,6 +62,8 @@ const DELIBERATION: f64 = 12.0;
 const BREAKS: f64 = 60.0;
 const REPAIR: f64 = 8.0;
 const HOSTS_PATIENCE: f64 = 400.0;
+/// Seconds until somebody puts on other clothes.
+const VANITY: f64 = 20.0;
 /// One of so many unreliable messages gets lost on a slow line.
 const LOSS: u32 = 20;
 
@@ -74,6 +78,25 @@ const LARGEST_CROWD: usize = 38;
 pub const READY_BUTTON: i32 = 4;
 /// Steps per second of the players without a window.
 const RATE: f64 = 100.0;
+
+/// Hair, hats, faces, shoes, tops and backpacks: the first number that Steam knows them by, and
+/// how many there are.
+const WARDROBE: [(i32, i32); 6] = [(1, 12), (200, 25), (400, 21), (600, 13), (800, 2), (900, 4)];
+/// The colours of Steam's items.
+pub const COLORS: [&str; 12] = [
+    "brown",
+    "blond",
+    "gray",
+    "light blue",
+    "creme",
+    "blue",
+    "green",
+    "red",
+    "orange",
+    "pink",
+    "black",
+    "golden",
+];
 
 const REMARKS: [&str; 6] = [
     "hello",
@@ -141,6 +164,33 @@ fn rarely(average: f64) -> f64 {
     }
 }
 
+/// Gives somebody other clothes. Without the monkey they are the same in every run.
+fn dress(lobby: &MemoryLobby, player: PlayerId) {
+    let mut dice = if monkey::is_wanted() {
+        fastrand::Rng::new()
+    } else if std::env::args_os().any(|arg| arg == "--demo-outfits") {
+        fastrand::Rng::with_seed(player)
+    } else {
+        return;
+    };
+    let mut items = Vec::new();
+    for (first, count) in WARDROBE {
+        // Nobody has something at every place.
+        if dice.u32(..3) > 0 {
+            let mut tags = format!("color:{}", COLORS[dice.usize(..COLORS.len())]);
+            if dice.u32(..4) == 0 {
+                tags += &format!(";shiny:{:.2}", dice.f32());
+            }
+            if dice.u32(..4) == 0 {
+                tags += ";brand:crab";
+            }
+            items.push((first + dice.i32(0..count), tags));
+        }
+    }
+    let items: Vec<_> = items.iter().map(|(item, tags)| (*item, &**tags)).collect();
+    lobby.dress(player, &items);
+}
+
 /// The way to the others is as long as `--demo-ping` says, in milliseconds there and back.
 fn open_lobby() -> MemoryLobby {
     let lobby = MemoryLobby::new();
@@ -154,6 +204,8 @@ fn open_lobby() -> MemoryLobby {
         lobby.keep_apart(Some([0.8 * way, 1.2 * way]));
         lobby.drop_every(Some(LOSS));
     }
+    dress(&lobby, ME);
+    dress(&lobby, HOST.0);
     lobby
 }
 
@@ -398,6 +450,24 @@ impl Link for Demo {
     fn accept(&mut self, _: PlayerId) {}
 
     fn close(&mut self, _: PlayerId) {}
+
+    fn own_outfit(&self) -> Vec<u8> {
+        let visit = self.visit.as_ref();
+        visit
+            .map(|visit| visit.link.own_outfit())
+            .unwrap_or_default()
+    }
+
+    fn read_outfit(&mut self, owner: PlayerId, list: Vec<u8>) {
+        if let Some(visit) = &mut self.visit {
+            visit.link.read_outfit(owner, list);
+        }
+    }
+
+    fn outfits(&mut self) -> Vec<(PlayerId, Vec<Worn>)> {
+        let visit = self.visit.as_mut();
+        visit.map(|visit| visit.link.outfits()).unwrap_or_default()
+    }
 }
 
 /// Which maps and modes the demo's host draws from: all, or those of the command line.
@@ -562,6 +632,7 @@ struct Guests {
     next_arrival: f64,
     next_departure: f64,
     next_break: f64,
+    next_change: f64,
     /// Two players who cannot reach each other, and until when.
     broken: Option<([PlayerId; 2], f64)>,
 }
@@ -589,6 +660,7 @@ impl Guests {
             next_arrival: ARRIVALS,
             next_departure: rarely(DEPARTURES),
             next_break: rarely(BREAKS),
+            next_change: rarely(VANITY),
             broken: None,
         }
     }
@@ -603,6 +675,7 @@ impl Guests {
             && self.guests.len() < self.room
             && now > self.next_arrival
         {
+            dress(lobby, id);
             self.guests.push(Guest::new(lobby.join(id, &name), now));
             // The first ones of a crowd come as fast as all of the others.
             self.next_arrival = now + ARRIVALS * GUESTS.len() as f64 / crowd() as f64;
@@ -625,6 +698,12 @@ impl Guests {
             }
         }
         self.break_lines(lobby, now);
+        if now > self.next_change {
+            self.next_change = now + some_time(VANITY);
+            let guests = self.guests.iter().map(|guest| guest.link.me());
+            let players: Vec<_> = [ME, HOST.0].into_iter().chain(guests).collect();
+            dress(lobby, players[fastrand::usize(..players.len())]);
+        }
     }
 
     fn break_lines(&mut self, lobby: &MemoryLobby, now: f64) {

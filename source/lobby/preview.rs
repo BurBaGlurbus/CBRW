@@ -2,8 +2,9 @@
 //! lobby of [`demo`](super::demo) and writes pictures to `target/lobby-*.png`. In a round of
 //! Crab Fight (`--demo-mode 18`) it shows every attack of the crab. Instead of a round it
 //! shows all particle effects with `--demo-effects`, what weapons do with `--demo-weapons`,
-//! how players die with `--demo-deaths`, and how a game ends with `--demo-winner`. With
-//! `--demo-sights` it visits every kind of sign and of moving part that the map has.
+//! how players die with `--demo-deaths`, how a game ends with `--demo-winner`, and all that can
+//! be worn with `--demo-wardrobe`. With `--demo-sights` it visits every kind of sign and of
+//! moving part that the map has.
 
 use super::{
     Panel,
@@ -11,7 +12,7 @@ use super::{
     chat, demo,
     effects::Sparks,
     field::Typing,
-    figures::Fx,
+    figures::{Dancer, Dyes, Fx, Workshop},
     hosting::Hosting,
     journey::{self, Travel},
     notice::Notices,
@@ -31,6 +32,7 @@ use fps_controller::{
     net::{
         convert::{look_along, vector},
         items::{BAT, BOMB, DOUBLE_BARREL, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
+        outfit::{Look, Worn},
         packet::{HostPacket, ModeState, PlayerId},
         round::NO_KILLER,
         tables::{DORM, ModeKind},
@@ -90,15 +92,21 @@ enum Step {
     /// An effect, the way that it is turned to if its caller chooses that, how many metres
     /// ahead it starts, and the seconds until the picture.
     Show(Fx, Option<Vec3>, f32, f32),
+    /// Two rows of figures, each of which wears one of these things.
+    Try(Fitting),
 }
 
 use Step::{
-    Clip, Do, FaceWall, Follow, LookBeside, Overlook, Picture, Rest, Show, Sights, Sit, Stand,
+    Clip, Do, FaceWall, Follow, LookBeside, Overlook, Picture, Rest, Show, Sights, Sit, Stand, Try,
     Until, Wait, Watch,
 };
 
 /// The first three of a [`Show`].
 type Exhibit = (Fx, Option<Vec3>, f32);
+
+/// The name of a picture, the first and the last number of the things on it, the tags that they
+/// have by turns, and whether they are seen from behind.
+type Fitting = (&'static str, i32, i32, &'static [&'static str], bool);
 
 /// Everything up to the start of the first round.
 const ARRIVAL: &[Step] = &[
@@ -339,6 +347,53 @@ const GALLERY: &[Step] = &[
     Show(Fx::Ring, None, 30.0, 0.5),
 ];
 
+/// Everything that players can wear.
+const FITTING_ROOM: &[Step] = &[
+    Do(|_| demo::order([])),
+    Sit([24.0, -2.0, -50.0], [34.0, -2.6, -90.0]),
+    Wait(4.0),
+    Try(("wear-hair", 1, 12, &["color:red"], false)),
+    Try(("wear-hair-behind", 1, 12, &["color:red"], true)),
+    Try(("wear-hats-1", 200, 212, &["color:red"], false)),
+    Try(("wear-hats-2", 213, 224, &["color:red"], false)),
+    Try(("wear-hats-brand", 200, 212, &["brand:crab"], false)),
+    Try(("wear-faces-1", 400, 410, &["color:red"], false)),
+    Try(("wear-faces-2", 411, 420, &["color:red"], false)),
+    Try(("wear-shoes", 600, 612, &["color:red"], false)),
+    Try(("wear-tops", 800, 801, &[""], false)),
+    Try(("wear-backpacks", 900, 903, &["color:red"], true)),
+    Try(("wear-colours", 202, 202, &COLOURED, false)),
+    Try(("wear-shiny", 202, 202, &SHINY, false)),
+];
+const COLOURED: [&str; 12] = [
+    "color:brown",
+    "color:blond",
+    "color:gray",
+    "color:light blue",
+    "color:creme",
+    "color:blue",
+    "color:green",
+    "color:red",
+    "color:orange",
+    "color:pink",
+    "color:black",
+    "color:golden",
+];
+const SHINY: [&str; 12] = [
+    "color:brown;shiny:0.5",
+    "color:blond;shiny:0.5",
+    "color:gray;shiny:0.5",
+    "color:light blue;shiny:0.5",
+    "color:creme;shiny:0.5",
+    "color:blue;shiny:0.5",
+    "color:green;shiny:0.1",
+    "color:red;shiny:0.5",
+    "color:orange;shiny:0.5",
+    "color:pink;shiny:0.5",
+    "color:black;shiny:0.5",
+    "shiny:1",
+];
+
 /// Shots and blows at a wall and by somebody else. The demo's host does not mind weapons that
 /// are forbidden elsewhere, because it does not play any more.
 const ARMOURY: &[Step] = &[
@@ -496,6 +551,7 @@ fn steps() -> Vec<Step> {
         _ if is_given("--demo-weapons") => &[ARMOURY],
         _ if is_given("--demo-deaths") => &[DEATHS],
         _ if is_given("--demo-winner") => &[HONOURS],
+        _ if is_given("--demo-wardrobe") => &[FITTING_ROOM],
         _ if is_given("--demo-sights") => &[SIGHTS, ROUND],
         mode if mode.is_some() && mode == ModeKind::CrabFight.number() => &[CRAB],
         _ => &[ROUND, ROUNDS_END],
@@ -925,6 +981,25 @@ impl Tour {
     }
 }
 
+impl Tour {
+    /// Returns whether the picture of these figures is there.
+    fn try_on(&mut self, world: &mut World, fitting: Fitting) -> bool {
+        const LOOK: f32 = 1.5;
+        if self.shown.is_none() {
+            self.shown = Some(0.0);
+            let _ = world.run_system_cached_with(dress_up, fitting);
+        }
+        if self.waited < LOOK || self.frames < SETTLING || !self.take(world, fitting.0) {
+            return false;
+        }
+        let mut figures = world.query_filtered::<Entity, With<Mannequin>>();
+        for figure in figures.iter(world).collect::<Vec<_>>() {
+            world.despawn(figure);
+        }
+        true
+    }
+}
+
 /// Starts an effect in front of the camera.
 fn start(
     In((fx, way, distance)): In<Exhibit>,
@@ -937,6 +1012,59 @@ fn start(
             Some(way) => sparks.play_turned(fx, spot, look_along(way)),
             None => sparks.play(fx, spot),
         };
+    }
+}
+
+/// A figure of the [`FITTING_ROOM`].
+#[derive(Component)]
+struct Mannequin;
+
+/// Puts figures before the camera, with the numbers of what they wear over their heads.
+fn dress_up(
+    In((_, first, last, tags, from_behind)): In<Fitting>,
+    mut commands: Commands,
+    workshop: Res<Workshop>,
+    mut dyes: ResMut<Dyes>,
+    cameras: Query<&GlobalTransform, With<FpsCamera>>,
+) {
+    const ROW: usize = 7;
+    const ASIDE: f32 = 2.2;
+    const UP: f32 = 4.4;
+    const AHEAD: f32 = 11.0;
+    let (Some(models), Some(camera)) = (workshop.models(), cameras.iter().next()) else {
+        return;
+    };
+    let kinds = (last - first + 1) as usize;
+    let number = kinds.max(tags.len());
+    for (figure, tags) in (0..number).zip(tags.iter().cycle()) {
+        let item = first + (figure % kinds) as i32;
+        let (column, row) = (figure % ROW, figure / ROW);
+        let aside = (column as f32 - 0.5 * (ROW - 1) as f32) * ASIDE;
+        let up = (0.5 - row as f32) * UP;
+        let place = camera.translation()
+            + camera.forward() * AHEAD
+            + camera.right() * aside
+            + camera.up() * up;
+        let to_camera = camera.back().with_y(0.0);
+        let ahead = if from_behind { -to_camera } else { to_camera };
+        let place = Transform::from_translation(place).looking_to(ahead, Vec3::Y);
+        let mannequin = commands
+            .spawn((Mannequin, place, Visibility::default()))
+            .id();
+        let outfit = [Worn {
+            item,
+            look: Look::read(tags),
+        }];
+        let name = item.to_string();
+        let figure = Dancer::new(
+            models,
+            &mut commands,
+            &mut dyes,
+            mannequin,
+            &name,
+            Some(&outfit),
+        );
+        commands.entity(mannequin).insert(figure);
     }
 }
 
@@ -1021,6 +1149,7 @@ fn tour(world: &mut World, mut tour: Local<Tour>) {
             rests || tour.waited > LONGEST_CLIP
         }
         Show(fx, way, distance, seconds) => tour.show(world, (fx, way, distance), seconds),
+        Try(fitting) => tour.try_on(world, fitting),
         Sights => tour.see_the_sights(world),
         Overlook => {
             tour.leave_home(world);

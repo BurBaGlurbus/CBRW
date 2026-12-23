@@ -177,8 +177,9 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--demo-lobby` | Online play in a made-up lobby inside the program, without Steam and other people |
 | `--demo-mode <n>` `--demo-map <n>` | What its host chooses (the numbers of `source/net/tables.rs`) |
 | `--demo-ping <ms>` | Messages in the made-up lobby need so long there and back, and one of twenty unreliable ones gets lost |
-| `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, or `--demo-winner` |
-| `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4), and the frame limit is lifted. Automatic runs log how many frames per second each screen had |
+| `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, `--demo-winner`, or `--demo-wardrobe` (everything that can be worn) |
+| `--demo-outfits` | Everybody in the made-up lobby has clothes of their own |
+| `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4), and the frame limit is lifted. Automatic runs log how many frames per second each screen had, and what the game, the drawing and the graphics card spent their time on |
 | `--hidden` | The window stays invisible, for the previews and tours that write pictures |
 | `--demo-monkey <minutes>` | An automatic player who presses random keys and buttons in made-up lobbies, while guests come and go, lines break and hosts vanish. Its window is invisible, and it changes no settings. The exit code is 0 if nothing went wrong |
 
