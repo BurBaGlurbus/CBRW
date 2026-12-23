@@ -5,7 +5,10 @@ use super::MATERIALS_WRITE_LIGHT;
 use crate::ui::{fade::Wait, shaders::Missing};
 use bevy::{
     camera::Hdr,
-    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    core_pipeline::{
+        prepass::{MotionVectorPrepass, NoBackgroundMotionVectors},
+        tonemapping::{DebandDither, Tonemapping},
+    },
     ecs::query::QueryData,
     prelude::*,
     render::{
@@ -17,16 +20,17 @@ use fps_controller::{online::view::View, settings::GameSettings};
 
 /// Which of the original's cameras it stands for.
 ///
-/// The profile "GamePP" with its bloom and its occlusion is there for all of them: the object
-/// "Managers" brings it along from the menu into every scene (`Object.DontDestroyOnLoad` in its
-/// `Awake` `0xDE02B0`).
+/// The profile "GamePP" with its bloom, its occlusion and its motion blur is there for all of
+/// them: the object "Managers" brings it along from the menu into every scene
+/// (`Object.DontDestroyOnLoad` in its `Awake` `0xDE02B0`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[require(Treatment, Still)]
 pub enum Lens {
     /// "Main Camera", through which the player sees the game. During the flight over a map before
     /// a round it stands for the map's own "MapCamera".
     Eyes,
-    /// The cameras of the menu and the win screen.
+    /// The cameras of the menu and the win screen, where the profile "LobbyPP" adds a depth of
+    /// field.
     Stage,
 }
 
@@ -40,6 +44,10 @@ pub struct Treatment {
     pub is_fancy: bool,
     /// Whether gaps and corners get less light.
     pub has_occlusion: bool,
+    /// Whether things that move are smeared.
+    pub is_smeared: bool,
+    /// Whether only one distance is sharp.
+    pub is_focused: bool,
     /// Whether the edges are smoothed in the finished picture.
     pub is_smoothed: bool,
     /// `Camera.farClipPlane` of the original. Here nothing ends there, but some steps measure
@@ -63,6 +71,8 @@ impl Treatment {
             holds_light: MATERIALS_WRITE_LIGHT,
             is_fancy: settings.bloom == FANCY,
             has_occlusion: settings.ambient_occlusion,
+            is_smeared: settings.motion_blur,
+            is_focused: is_stage,
             is_smoothed: is_stage,
             far: if is_stage { 1000.0 } else { 3000.0 },
         }
@@ -70,7 +80,10 @@ impl Treatment {
 
     /// Of the "MapCamera", which every map has.
     fn of_flight(settings: &GameSettings) -> Self {
-        Self::of(Lens::Stage, settings)
+        Self {
+            is_focused: false,
+            ..Self::of(Lens::Stage, settings)
+        }
     }
 }
 
@@ -173,22 +186,27 @@ pub fn camera(lens: Lens) -> impl Bundle {
         // Bevy's own last steps. The original has nothing like them.
         Tonemapping::None,
         DebandDither::Disabled,
+        // It would take the materials without a prepass for the sky.
+        NoBackgroundMotionVectors,
     )
 }
 
 #[derive(QueryData)]
 #[query_data(mutable)]
 pub struct Eye {
+    entity: Entity,
     lens: &'static Lens,
     camera: &'static Camera,
     treatment: &'static mut Treatment,
     msaa: &'static mut Msaa,
     still: Mut<'static, Still>,
+    has_motion: Has<MotionVectorPrepass>,
 }
 
 /// `PPController` and `CurrentSettings.UpdateAntiAliasing` (`0x104F2D0`) do this whenever a
 /// setting changes.
 pub fn follow(
+    mut commands: Commands,
     settings: Res<GameSettings>,
     samples: Option<Res<Samples>>,
     view: Option<Res<View>>,
@@ -205,7 +223,7 @@ pub fn follow(
             &lens => Treatment::of(lens, &settings),
         };
         eye.treatment.set_if_neq(treatment);
-        let wants_change = *eye.msaa != msaa;
+        let wants_change = *eye.msaa != msaa || eye.has_motion != settings.motion_blur;
         let size = eye.camera.physical_target_size().unwrap_or_default();
         let is_new = eye.still.is_added();
         let still = eye.still.bypass_change_detection();
@@ -217,6 +235,12 @@ pub fn follow(
             *still = Still::Off;
         }
         eye.msaa.set_if_neq(msaa);
+        let mut camera = commands.entity(eye.entity);
+        if settings.motion_blur {
+            camera.insert(MotionVectorPrepass);
+        } else {
+            camera.remove::<MotionVectorPrepass>();
+        }
     }
 }
 
@@ -256,14 +280,18 @@ mod tests {
     }
 
     #[test]
-    fn edges_are_smooth_where_nobody_plays() {
+    fn only_the_stage_has_a_depth_of_field() {
         let settings = GameSettings::default();
         let eyes = Treatment::of(Lens::Eyes, &settings);
         let stage = Treatment::of(Lens::Stage, &settings);
         let flight = Treatment::of_flight(&settings);
         assert_eq!(
-            [eyes, stage, flight].map(|it| (it.is_smoothed, it.far)),
-            [(false, 3000.0), (true, 1000.0), (true, 1000.0)],
+            [eyes, stage, flight].map(|it| (it.is_focused, it.is_smoothed, it.far)),
+            [
+                (false, false, 3000.0),
+                (true, true, 1000.0),
+                (false, true, 1000.0)
+            ],
         );
         // "GamePP" comes along everywhere.
         assert!(

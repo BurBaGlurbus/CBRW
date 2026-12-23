@@ -1,9 +1,14 @@
 // What all steps know about the camera and its picture (`numbers.rs`).
 
 struct Numbers {
+    // From a place in this picture to the one that it had in the last picture, if it stood still
+    // in the world.
+    last_clip_from_clip: mat4x4<f32>,
     // Where this frame's noise begins, and which of the pictures of noise it is.
     noise_start: vec2<u32>,
     noise_layer: u32,
+    // `tile_width` in `motion.rs`.
+    tile_width: u32,
     // `Sizes::reach` in `bloom.rs`.
     bloom_reach: f32,
     // The camera's near plane, and the far plane of the original's camera.

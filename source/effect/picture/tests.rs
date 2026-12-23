@@ -7,7 +7,11 @@ use super::{
     treatment::{Lens, Still, Treatment},
 };
 use crate::ui::fade::Wait;
-use bevy::{core_pipeline::prepass::DepthPrepass, pbr::ScreenSpaceTransmission, prelude::*};
+use bevy::{
+    core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass},
+    pbr::ScreenSpaceTransmission,
+    prelude::*,
+};
 use fps_controller::settings::GameSettings;
 
 fn light(written: f32) -> f32 {
@@ -379,6 +383,140 @@ fn glass_is_mixed_with_written_colours() {
     }
 }
 
+/// Dark on the left and grey on the right, with the edge at so many pixels from the left.
+fn two_sides(edge: u32) -> Canvas {
+    Canvas::new(SIZE, |pixel| {
+        Vec3::splat(if pixel.x < edge { 0.1 } else { 0.4 })
+    })
+}
+
+/// How far around its middle an edge in this row is spread, in pixels, and where the middle is.
+/// `value` says how the numbers add up.
+fn spread(row: &[f32], value: impl Fn(f32) -> f32) -> (f32, f32) {
+    let steps: Vec<f32> = row
+        .windows(2)
+        .map(|pair| value(pair[1]) - value(pair[0]))
+        .collect();
+    let total: f32 = steps.iter().sum();
+    let at = |place: usize| place as f32 + 1.0;
+    let mean = |of: &dyn Fn(f32) -> f32| {
+        let parts = steps.iter().enumerate();
+        parts.map(|(place, step)| step * of(at(place))).sum::<f32>() / total
+    };
+    let middle = mean(&|place| place);
+    let square = mean(&|place| (place - middle) * (place - middle));
+    (square.max(0.0).sqrt(), middle)
+}
+
+fn middle_row(picture: &[f32]) -> &[f32] {
+    let width = SIZE.x as usize;
+    let start = SIZE.y as usize / 2 * width;
+    &picture[start..start + width]
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn only_the_figure_in_the_menu_is_sharp() {
+    let edge = SIZE.x / 2;
+    let half_row = |distance: f32, fov: f32| {
+        let mut studio = studio(Treatment {
+            is_focused: true,
+            ..plain()
+        });
+        let projection = PerspectiveProjection {
+            fov: fov.to_radians(),
+            ..projection()
+        };
+        studio.aim(Transform::IDENTITY, projection);
+        let place = |x, z: f32| Transform::from_xyz(x, 0.0, -z);
+        studio.place(
+            Rectangle::new(4000.0, 4000.0),
+            place(0.0, 1.01 * distance),
+            0.1,
+        );
+        studio.place(Rectangle::new(2000.0, 4000.0), place(1000.0, distance), 0.4);
+        let seen = greys(&studio.look());
+        middle_row(&seen).to_vec()
+    };
+    let (sharp, _) = spread(&half_row(12.8, 60.0), light);
+    assert!(sharp < 0.6, "{sharp}");
+    // `0.046^2 / (0.5 * (12.8 - 0.046) * 0.024 * 141 / 1080 * 2)` of the height, times
+    // `1 - 12.8 / 500`: a radius of 7.3 pixels. In a disc of that size, the way to one side is
+    // half of the radius on average; the few places that the shader looks at lie further outside.
+    // The angle of the picture does not count: the win screen has 5.5 degrees at first.
+    for fov in [5.5, 60.0] {
+        let row = half_row(500.0, fov);
+        let (blurred, middle) = spread(&row, light);
+        println!("{fov}: an edge is spread by {blurred} pixels around {middle}");
+        assert!((3.0..6.5).contains(&blurred), "{blurred}");
+        assert!((middle - edge as f32).abs() < 0.7, "{middle}");
+        assert!((row[edge as usize - 20] - 0.1).abs() < 0.003);
+        assert!((row[edge as usize + 20] - 0.4).abs() < 0.003);
+    }
+}
+
+/// Turned by so much, the camera sees everything 12 pixels further on the side.
+fn turned() -> Transform {
+    let pixel = 2.0 * half_view().x / SIZE.x as f32;
+    Transform::from_rotation(Quat::from_rotation_y((12.0 * pixel).atan()))
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_sky_is_smeared_when_the_camera_turns() {
+    let edge = SIZE.x / 2;
+    let smeared = Treatment {
+        is_smeared: true,
+        ..plain()
+    };
+    let mut studio = studio(smeared);
+    studio.equip(MotionVectorPrepass);
+    studio.hang(&two_sides(edge).to_pixels());
+    for msaa in [Msaa::Off, Msaa::Sample4] {
+        studio.equip(msaa);
+        let still = greys(&studio.look());
+        let (sharp, _) = spread(middle_row(&still), |grey| grey);
+        assert!(sharp < 0.1, "{sharp}");
+        let seen = greys(&studio.look_after(|studio| studio.aim(turned(), projection())));
+        let row = middle_row(&seen);
+        let (wide, middle) = spread(row, |grey| grey);
+        println!("{msaa:?}: an edge is spread by {wide} pixels around {middle}");
+        // The smear reaches over three quarters of 12 pixels.
+        assert!((1.5..3.5).contains(&wide), "{wide}");
+        assert!((middle - edge as f32).abs() < 1.0, "{middle}");
+        let far = [edge - 8, edge + 8].map(|place| row[place as usize]);
+        assert!(
+            (far[0] - 0.1).abs() < 0.003 && (far[1] - 0.4).abs() < 0.003,
+            "{far:?}"
+        );
+        studio.aim(Transform::IDENTITY, projection());
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn only_what_moves_is_smeared() {
+    let mut studio = studio(Treatment {
+        is_smeared: true,
+        ..plain()
+    });
+    studio.equip(MotionVectorPrepass);
+    let pixel = 2.0 * half_view().x / SIZE.x as f32 * 10.0;
+    // Two boxes on the left and on the right, whose right edges can be told apart.
+    let at = |x: f32| Transform::from_xyz(x * pixel, 0.0, -10.0);
+    let shape = Rectangle::new(40.0 * pixel, 100.0);
+    studio.place(shape, at(-60.0), 0.4);
+    let moving = studio.place(shape, at(48.0), 0.4);
+    let seen = greys(&studio.look_after(|studio| studio.put(moving, at(60.0))));
+    let row = middle_row(&seen);
+    let middle = SIZE.x as usize / 2;
+    let (still, _) = spread(&row[middle - 60..middle - 20], |grey| grey);
+    let (moved, _) = spread(&row[middle + 60..middle + 100], |grey| grey);
+    println!("the edges are spread by {still} and {moved} pixels");
+    assert!(still < 0.6, "{still}");
+    assert!((1.5..3.5).contains(&moved), "{moved}");
+}
+
 /// Prints it. The times only mean something while nobody else uses the graphics card, and once it
 /// runs at its full speed (`nvidia-smi`).
 #[test]
@@ -387,9 +525,11 @@ fn how_long_every_step_takes() {
     for (name, treatment, msaa) in [
         ("the game", written(), Msaa::Sample2),
         (
-            "the menu",
+            "the menu, with motion blur",
             Treatment {
                 is_smoothed: true,
+                is_focused: true,
+                is_smeared: true,
                 ..written()
             },
             Msaa::Sample2,
@@ -398,6 +538,9 @@ fn how_long_every_step_takes() {
         let mut studio = Studio::new([2560, 1440], treatment);
         build_the_room(&mut studio, 0.4);
         studio.equip(msaa);
+        if treatment.is_smeared {
+            studio.equip(MotionVectorPrepass);
+        }
         println!("{name}:");
         for (part, milliseconds) in studio.time(1500) {
             println!("  {part}: {milliseconds:.3} ms");
@@ -426,10 +569,11 @@ fn nothing_vanishes_when_a_setting_changes() {
             0.4
         },
     );
-    for anti_aliasing in [2, 0, 1] {
+    for (anti_aliasing, motion_blur) in [(2, false), (0, true), (1, true), (1, false)] {
         let pictures = studio.watch(12, |studio| {
             studio.set(GameSettings {
                 anti_aliasing,
+                motion_blur,
                 ..settings.clone()
             });
         });
@@ -438,7 +582,7 @@ fn nothing_vanishes_when_a_setting_changes() {
             let darkest = greys.iter().copied().fold(1.0, f32::min);
             assert!(
                 darkest > 0.395,
-                "{anti_aliasing}: {darkest} in picture {number}"
+                "{anti_aliasing}, {motion_blur}: {darkest} in picture {number}"
             );
         }
     }

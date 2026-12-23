@@ -13,7 +13,6 @@ use bevy::{
         CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
         PointLightShadowMap, ShadowFilteringMethod,
     },
-    post_process::motion_blur::MotionBlur,
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
@@ -650,9 +649,8 @@ impl GameSettings {
 #[derive(Component)]
 pub struct NoDynamicShadow;
 
-/// Marker on any 3D camera whose field of view, `MotionBlur` and shadow filter should track
-/// `GameSettings` live. What else they do with its finished picture is in
-/// `source/effect/picture`.
+/// Marker on any 3D camera whose field of view and shadow filter should track `GameSettings`
+/// live. What the settings do with its finished picture is in `source/effect/picture`.
 ///
 /// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
 /// everything with other shaders as soon as there is fog, and leaves it out until they are
@@ -821,18 +819,7 @@ fn apply_graphics_settings(
                 p.fov = (settings.fov as f32).to_radians();
             }
         }
-        let mut e = commands.entity(entity);
-        e.insert(filter);
-
-        // Motion Blur: PPController.SetMotionBlur (0x12D1110)
-        if settings.motion_blur {
-            e.insert(MotionBlur {
-                shutter_angle: 0.5,
-                samples: 2,
-            });
-        } else {
-            e.remove::<MotionBlur>();
-        }
+        commands.entity(entity).insert(filter);
     }
 }
 

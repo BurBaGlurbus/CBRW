@@ -2,9 +2,11 @@
 
 use super::{
     bloom::Sizes,
+    motion::tile_width,
     treatment::{Still, Treatment},
 };
 use bevy::{
+    ecs::entity::EntityHashMap,
     prelude::*,
     render::{Extract, render_resource::ShaderType, sync_world::RenderEntity},
 };
@@ -12,8 +14,10 @@ use bevy::{
 /// As in `numbers.wesl`.
 #[derive(Component, Clone, Copy, Debug, Default, ShaderType)]
 pub struct Numbers {
+    last_clip_from_clip: Mat4,
     noise_start: UVec2,
     noise_layer: u32,
+    tile_width: u32,
     bloom_reach: f32,
     near: f32,
     far: f32,
@@ -39,21 +43,33 @@ fn density_of(fog: Option<&DistanceFog>) -> f32 {
 }
 
 type Eye<'a> = (
+    Entity,
     RenderEntity,
     &'a Camera,
+    &'a GlobalTransform,
     &'a Treatment,
     &'a Still,
     Option<&'a DistanceFog>,
 );
 
-pub fn extract(mut commands: Commands, eyes: Extract<Query<Eye>>, mut frame: Local<u32>) {
+pub fn extract(
+    mut commands: Commands,
+    eyes: Extract<Query<Eye>>,
+    mut frame: Local<u32>,
+    mut last: Local<EntityHashMap<Mat4>>,
+) {
     *frame = frame.wrapping_add(1);
-    for (entity, camera, treatment, still, fog) in &eyes {
+    last.retain(|&eye, _| eyes.contains(eye));
+    for (eye, entity, camera, place, treatment, still, fog) in &eyes {
         let size = camera.physical_target_size().unwrap_or(UVec2::ONE);
         let projection = camera.clip_from_view();
+        let clip_from_world = projection * place.to_matrix().inverse();
+        let before = last.insert(eye, clip_from_world);
         let numbers = Numbers {
+            last_clip_from_clip: before.unwrap_or(clip_from_world) * clip_from_world.inverse(),
             noise_start: UVec2::new(fastrand::u32(0..64), fastrand::u32(0..64)),
             noise_layer: *frame,
+            tile_width: tile_width(size),
             bloom_reach: Sizes::of(size).reach,
             // Out of the matrix of a camera whose picture has no far plane.
             near: projection.w_axis.z,

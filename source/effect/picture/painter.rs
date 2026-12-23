@@ -12,7 +12,7 @@ use bevy::{
         render_asset::RenderAssets,
         render_resource::{
             binding_types::{
-                sampler, texture_2d, texture_2d_array, texture_depth_2d,
+                sampler, texture_2d, texture_2d_array, texture_2d_multisampled, texture_depth_2d,
                 texture_depth_2d_multisampled, texture_storage_2d, texture_storage_2d_array,
                 uniform_buffer,
             },
@@ -39,6 +39,8 @@ pub enum Input {
     /// Numbers that are not mixed with those beside them.
     Numbers,
     NumbersStack,
+    /// One of several samples of each pixel.
+    NumbersSamples,
     /// What the camera needs in order to know which of two things is in front.
     Depth,
     DepthSamples,
@@ -56,6 +58,7 @@ impl Input {
             Self::Stack => texture_2d_array(smooth),
             Self::Numbers => texture_2d(exact),
             Self::NumbersStack => texture_2d_array(exact),
+            Self::NumbersSamples => texture_2d_multisampled(exact),
             Self::Depth => texture_depth_2d(),
             Self::DepthSamples => texture_depth_2d_multisampled(),
             Self::Output => texture_storage_2d(NUMBER_FORMAT, write),

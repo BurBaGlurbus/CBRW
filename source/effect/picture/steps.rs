@@ -5,12 +5,15 @@ use super::{
     art::Art,
     bloom::{self, Bloom},
     edges::{Edges, Tables},
+    focus::Focus,
+    motion::Motion,
     numbers::Numbers,
     occlusion::{Occlusion, prepare_darken},
     painter::{Bench, Depth, Input, Painter, Plan, Shot, Step},
     treatment::{Samples, Still, Treatment},
 };
 use bevy::{
+    core_pipeline::prepass::ViewPrepassTextures,
     ecs::query::QueryData,
     prelude::*,
     render::{
@@ -28,6 +31,8 @@ pub struct Steps {
     /// For each number of samples that a pixel can have.
     darken: Vec<(u32, Step)>,
     write: Step,
+    focus: Focus,
+    motion: Motion,
     fast: Quality,
     fancy: Quality,
     edges: Edges,
@@ -88,6 +93,8 @@ pub fn prepare(
             .map(darken)
             .collect(),
         write: bench.prepare(plan("light_to_written_colours", "write")),
+        focus: Focus::new(&bench),
+        motion: Motion::new(&bench),
         fast: Quality::new(&bench, true),
         fancy: Quality::new(&bench, false),
         edges: Edges::new(&bench),
@@ -102,11 +109,16 @@ pub fn prepare(
 impl Steps {
     fn are_ready(&self, painter: &Painter) -> bool {
         let own = [&self.write, &self.finish, &self.copy];
-        let mut all = own.into_iter().chain(self.edges.steps()).chain(
-            [&self.fast, &self.fancy]
-                .into_iter()
-                .flat_map(Quality::steps),
-        );
+        let mut all = own
+            .into_iter()
+            .chain(self.focus.steps())
+            .chain(self.motion.steps())
+            .chain(self.edges.steps())
+            .chain(
+                [&self.fast, &self.fancy]
+                    .into_iter()
+                    .flat_map(Quality::steps),
+            );
         all.all(|step| painter.is_ready(step))
     }
 }
@@ -136,6 +148,7 @@ pub struct Eye {
     target: &'static ViewTarget,
     depth: &'static ViewDepthStencilTexture,
     msaa: &'static Msaa,
+    prepass: Option<&'static ViewPrepassTextures>,
     treatment: &'static Treatment,
     still: &'static Still,
     numbers: &'static DynamicUniformIndex<Numbers>,
@@ -215,7 +228,10 @@ pub fn develop(view: ViewQuery<Eye>, steps: Res<Steps>, art: Res<Art>, mut paint
         painter.draw(&steps.copy, shot.camera, &[&kept], picture);
         return;
     }
-    steps.develop(&mut painter, &shot, eye.treatment, &art);
+    let motion = eye
+        .prepass
+        .and_then(|prepass| prepass.motion_vectors_view());
+    steps.develop(&mut painter, &shot, eye.treatment, motion, &art);
     if let Still::Keeps = eye.still {
         // `picture` is no longer the last one.
         let kept = painter.canvas("kept_picture", shot.size);
@@ -225,7 +241,14 @@ pub fn develop(view: ViewQuery<Eye>, steps: Res<Steps>, art: Res<Art>, mut paint
 }
 
 impl Steps {
-    fn develop(&self, painter: &mut Painter, shot: &Shot, treatment: &Treatment, art: &Pictures) {
+    fn develop(
+        &self,
+        painter: &mut Painter,
+        shot: &Shot,
+        treatment: &Treatment,
+        motion: Option<&TextureView>,
+        art: &Pictures,
+    ) {
         let quality = if treatment.is_fancy {
             &self.fancy
         } else {
@@ -234,6 +257,14 @@ impl Steps {
         if treatment.holds_light {
             painter.time("light_to_written_colours", |painter| {
                 painter.replace(&self.write, shot, &[]);
+            });
+        }
+        if treatment.is_focused {
+            painter.time("depth_of_field", |painter| self.focus.draw(painter, shot));
+        }
+        if let (true, Some(motion)) = (treatment.is_smeared, motion) {
+            painter.time("motion_blur", |painter| {
+                self.motion.draw(painter, shot, motion)
             });
         }
         let glow = painter.time("bloom", |painter| quality.bloom.draw(painter, shot));

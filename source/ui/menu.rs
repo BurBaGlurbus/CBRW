@@ -26,7 +26,6 @@ use bevy::{
     light::{NotShadowCaster, NotShadowReceiver},
     mesh::{Indices, PrimitiveTopology},
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
-    post_process::dof::{DepthOfField, DepthOfFieldMode},
     prelude::*,
     render::{
         render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
@@ -877,16 +876,6 @@ fn spawn_menu(
         }),
         Transform::from_translation(cam_ctrl.menu_pos).with_rotation(cam_ctrl.menu_rot),
         cam_ctrl,
-        DepthOfField {
-            mode: DepthOfFieldMode::Gaussian,
-            focal_distance: 12.8, // LobbyPP sa0#1093 focusDistance = 12.8 m
-            // Match Unity PostProcessing v2 CoC scale f^2/(H*N) = 0.046^2/(0.024*0.5) = 0.17633
-            // at 60 deg FOV where Bevy derives f = sensor_height / (2 * tan(30 deg)).
-            sensor_height: 0.0531,
-            aperture_f_stops: 0.226,
-            max_circle_of_confusion_diameter: 18.0,
-            max_depth: 50.0,
-        },
         ManagedGraphicsCamera { apply_fov: false },
     ));
 

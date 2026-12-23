@@ -7,6 +7,8 @@
 mod art;
 mod bloom;
 mod edges;
+mod focus;
+mod motion;
 mod numbers;
 mod occlusion;
 mod painter;
@@ -63,6 +65,8 @@ fn install_steps(app: &mut App) {
     embedded_asset!(app, "source", "edges.wesl");
     embedded_asset!(app, "source", "enlarge.wesl");
     embedded_asset!(app, "source", "finish.wesl");
+    embedded_asset!(app, "source", "focus.wesl");
+    embedded_asset!(app, "source", "motion.wesl");
     embedded_asset!(app, "source", "numbers.wesl");
     embedded_asset!(app, "source", "occlusion.wesl");
     let files = app.world().resource::<AssetServer>();

@@ -252,6 +252,10 @@ impl Studio {
             .id()
     }
 
+    pub fn put(&mut self, thing: Entity, place: Transform) {
+        self.app.world_mut().entity_mut(thing).insert(place);
+    }
+
     pub fn aim(&mut self, place: Transform, projection: PerspectiveProjection) {
         let projection = Projection::Perspective(projection);
         let mut camera = self.app.world_mut().entity_mut(self.camera);
@@ -283,7 +287,12 @@ impl Studio {
 
     /// The finished picture of what the camera sees.
     pub fn look(&mut self) -> Vec<Pixel> {
-        self.watch(1, |_| {}).remove(0)
+        self.look_after(|_| {})
+    }
+
+    /// The first picture after a change.
+    pub fn look_after(&mut self, change: impl FnOnce(&mut Self)) -> Vec<Pixel> {
+        self.watch(1, change).remove(0)
     }
 
     /// So many pictures after a change.
