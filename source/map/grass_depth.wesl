@@ -13,6 +13,9 @@ fn vertex(blade: Blade) -> VertexOutput {
     var out: VertexOutput;
     out.position = position_world_to_clip(place);
     out.world_position = vec4<f32>(place, 1.0);
+@if(MOTION_VECTOR_PREPASS)
+    // Only the way of the camera counts, as in the original, whose grass does not say how it moves.
+    out.previous_world_position = out.world_position;
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
     out.position.z = min(out.position.z, 1.0);

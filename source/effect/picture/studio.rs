@@ -102,7 +102,7 @@ fn hang_up(
     }
 }
 
-fn new_app() -> App {
+fn new_app(furnish: impl FnOnce(&mut App)) -> App {
     let graphics = WgpuSettings {
         backends: Some(Backends::VULKAN),
         ..default()
@@ -139,6 +139,7 @@ fn new_app() -> App {
         );
     shaders::install(&mut app);
     install_steps(&mut app);
+    furnish(&mut app);
     app.sub_app_mut(RenderApp).add_systems(
         Core3d,
         hang_up
@@ -155,8 +156,16 @@ fn new_app() -> App {
 
 impl Studio {
     pub fn new(size: [u32; 2], treatment: Treatment) -> Self {
+        let mut studio = Self::furnished(size, |_| {});
+        studio.treat(treatment);
+        studio.app.update();
+        studio
+    }
+
+    /// With other parts of the game in it, which have to be there before anything is drawn.
+    pub fn furnished(size: [u32; 2], furnish: impl FnOnce(&mut App)) -> Self {
         let alone = STUDIO.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut app = new_app();
+        let mut app = new_app(furnish);
         let world = app.world_mut();
         let mut images = world.resource_mut::<Assets<Image>>();
         let usages = TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
@@ -171,7 +180,6 @@ impl Studio {
                 RenderTarget::Image(target.clone().into()),
                 CameraMainTextureUsages::default().with(TextureUsages::COPY_DST),
             ))
-            .insert(treatment)
             .id();
         app.update();
         Self {
@@ -195,6 +203,10 @@ impl Studio {
             .world_mut()
             .entity_mut(self.camera)
             .insert(treatment);
+    }
+
+    pub fn world(&mut self) -> &mut World {
+        self.app.world_mut()
     }
 
     /// Changes something that belongs to the whole program.

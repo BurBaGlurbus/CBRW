@@ -20,7 +20,7 @@ mod profile;
 mod reference;
 mod steps;
 #[cfg(test)]
-mod studio;
+pub(crate) mod studio;
 #[cfg(test)]
 mod tests;
 mod treatment;

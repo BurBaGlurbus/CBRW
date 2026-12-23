@@ -325,6 +325,8 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{effect::picture::studio::Studio, light, shadow};
+    use fps_controller::settings::GameSettings;
 
     /// The material "DesertGrass".
     fn desert() -> Grass {
@@ -417,18 +419,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn grass_follows_the_wind_and_the_player() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Mesh>()
-            .init_asset::<GrassMaterial>()
-            .add_systems(Update, move_grass);
-        let meadow = Meadow {
-            grass: desert(),
-            squares: vec![desert().grow(&[Vec3::ZERO])],
-        };
-        let world = app.world_mut();
+    fn plant(world: &mut World, grass: Grass, tufts: &[Vec3]) {
+        let squares = vec![grass.grow(tufts)];
+        let meadow = Meadow { grass, squares };
         world.resource_scope(|world, mut meshes: Mut<Assets<Mesh>>| {
             world.resource_scope(|world, mut materials: Mut<Assets<GrassMaterial>>| {
                 let light = [Vec3::splat(0.5), Vec3::splat(0.9)];
@@ -436,6 +429,82 @@ mod tests {
             });
         });
         world.flush();
+    }
+
+    /// A blade that does not say where it was a picture ago makes everything around it black.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn grass_is_smeared_like_the_ground_around_it() {
+        const WALL: f32 = 0.3;
+        let mut studio = Studio::furnished([250, 141], |app| {
+            app.insert_resource(GameSettings {
+                motion_blur: true,
+                ambient_occlusion: false,
+                anti_aliasing: 0,
+                ..default()
+            });
+            light::install(app);
+            shadow::install(app);
+            install(app);
+        });
+        let grass = Grass {
+            place: Vec3::ZERO,
+            wind_speed: 0.0,
+            ..desert()
+        };
+        let places = (-8..=8).flat_map(|x| [6, 7, 8].map(|z| IVec3::new(x, -1, z)));
+        let tufts: Vec<Vec3> = places.map(|place| place.as_vec3()).collect();
+        plant(studio.world(), grass, &tufts);
+        let wall = Transform::from_xyz(0.0, 0.0, -12.0);
+        studio.place(Rectangle::new(100.0, 100.0), wall, WALL);
+        let look = |studio: &mut Studio, turn: f32| {
+            let eye = Transform::from_rotation(Quat::from_rotation_y(turn));
+            studio.aim(eye, default());
+        };
+        let written = |picture: Vec<[f32; 4]>| -> Vec<Vec3> {
+            let colors = picture.iter().map(|&[red, green, blue, _]| {
+                let shown = Color::linear_rgb(red, green, blue).to_srgba();
+                Vec3::new(shown.red, shown.green, shown.blue)
+            });
+            colors.collect()
+        };
+        look(&mut studio, 0.0);
+        let still = written(studio.look());
+        let turning = written(studio.look_after(|studio| look(studio, 0.05)));
+        let turned = written(studio.look());
+        for (name, picture) in [
+            ("still", &still),
+            ("turning", &turning),
+            ("turned", &turned),
+        ] {
+            let grass = picture.iter().filter(|color| color.x > WALL + 0.1).count();
+            // The feet of the blades are darkest, and brighter than the wall.
+            let dark = picture
+                .iter()
+                .filter(|color| !(color.min_element() > WALL - 0.01));
+            let dark = dark.count();
+            println!(
+                "{name}: {grass} of {} are grass, {dark} dark",
+                picture.len()
+            );
+            assert!(grass > 3000, "{name}: only {grass} are grass");
+            assert_eq!(dark, 0, "{name}");
+        }
+        let smeared = turning.iter().zip(&turned);
+        let smeared = smeared.filter(|(one, other)| one.distance(**other) > 0.1);
+        let smeared = smeared.count();
+        println!("{smeared} are smeared");
+        assert!(smeared > 1000, "only {smeared} are smeared");
+    }
+
+    #[test]
+    fn grass_follows_the_wind_and_the_player() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<GrassMaterial>()
+            .add_systems(Update, move_grass);
+        plant(app.world_mut(), desert(), &[Vec3::ZERO]);
         let numbers = |app: &App| {
             let materials = app.world().resource::<Assets<GrassMaterial>>();
             let (_, material) = materials.iter().next().unwrap();
