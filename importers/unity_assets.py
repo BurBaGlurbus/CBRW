@@ -522,6 +522,7 @@ SCRIPTS = {
     501: "PlayerManager",
     521: "RotationObject",
     574: "DeathFromAboveVoxelRenderer",
+    575: "DiffuseAudio",
     581: "MapCamera",
     586: "BustlingButtonInteract",
     609: "ItemAmmo",
