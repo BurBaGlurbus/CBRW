@@ -130,8 +130,13 @@ pub(super) struct Sight<'w, 's> {
 }
 
 impl Sight<'_, '_> {
-    /// The first wall or living player on the way, except the attacker. This player's own
-    /// body is only hit as a whole, because the attacker decides what that means.
+    /// The first wall or living player on the way, except the attacker.
+    ///
+    /// Bullets, blades and this player's own snowballs meet the parts of the others' bodies.
+    /// (`whatIsHittableBullet` is layers 6, 7 and 13, and this player's own body has nothing on
+    /// them. So what others shoot and swing passes through it.) A snowball of somebody else lies
+    /// on another layer, which meets whole bodies, also this player's own
+    /// (`ThrownSnowball.SetProjectile` `0x172FF00`).
     pub fn first(&self, round: &Round, path: Path, attacker: PlayerId) -> Option<Strike> {
         let wall = self.world.obstacle(path).map(|wall| Strike {
             distance: wall.distance,
@@ -139,22 +144,29 @@ impl Sight<'_, '_> {
             normal: wall.normal,
             target: Target::Wall(wall.entity),
         });
-        let body = self.first_part(round, path, attacker);
-        let me = round.me();
-        let own_body = self.own.iter().next().filter(|_| attacker != me);
-        let own = own_body.and_then(|own| {
-            let hit = self.world.first(path, &|entity| entity == own)?;
-            Some(Strike {
-                distance: hit.distance,
-                place: touching(path, hit.distance, hit.normal),
-                normal: hit.normal,
-                target: Target::Player(me, 1.0),
-            })
-        });
-        [body, own, wall]
+        let body = if path.is_body && attacker != round.me() {
+            self.first_whole_body(round, path, attacker)
+        } else {
+            self.first_part(round, path, attacker)
+        };
+        [body, wall]
             .into_iter()
             .flatten()
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
+
+    fn first_whole_body(&self, round: &Round, path: Path, attacker: PlayerId) -> Option<Strike> {
+        let player = |entity| match self.bodies.get(entity) {
+            Ok((_, other, _)) => Some(other.0).filter(|&id| id != attacker),
+            Err(_) => self.own.contains(entity).then(|| round.me()),
+        };
+        let hit = self.world.first(path, &|entity| player(entity).is_some())?;
+        Some(Strike {
+            distance: hit.distance,
+            place: touching(path, hit.distance, hit.normal),
+            normal: hit.normal,
+            target: Target::Player(player(hit.entity)?, 1.0),
+        })
     }
 
     /// The first part of a living player's body on the way, also behind walls. It is neither

@@ -468,7 +468,7 @@ fn a_shot_hits_a_body_where_it_is_seen() {
 fn a_friends_bat_is_heard_at_whatever_it_meets() {
     let mut game = Game::play(ModeKind::KingOfTheHill, &[FRIEND, STRANGER]);
     game.bots[0].go_to(Vec3::new(0.0, STANDING, 3.0));
-    game.bots[1].go_to(Vec3::new(20.0, STANDING, 20.0));
+    game.bots[1].go_to(Vec3::new(3.0, STANDING, 3.0));
     game.run(1.0);
     game.stand_at(0.0, 0.0);
     let swing = |game: &mut Game, aim: Vec3| {
@@ -477,14 +477,13 @@ fn a_friends_bat_is_heard_at_whatever_it_meets() {
         game.run(0.1);
         game.cues().to_vec()
     };
-    // Packets have the opposite z.
-    let cues = swing(&mut game, Vec3::NEG_Z);
-    let used = CombatCue::Used {
+    let cues = swing(&mut game, Vec3::X);
+    let used = |aim| CombatCue::Used {
         player: FRIEND,
         item: BAT,
-        aim: Vec3::Z,
+        aim,
     };
-    assert_eq!(cues[0], used);
+    assert_eq!(cues[0], used(Vec3::X));
     let &[
         _,
         CombatCue::Struck {
@@ -496,10 +495,16 @@ fn a_friends_bat_is_heard_at_whatever_it_meets() {
         },
     ] = &cues[..]
     else {
-        panic!("this player is in the way: {cues:?}");
+        panic!("somebody is in the way: {cues:?}");
     };
-    assert!((place.z + 0.6).abs() < 0.05 && normal.z < -0.99, "{place}");
-    // What the friend's own computer says is another matter.
+    // Packets have the opposite z.
+    let stranger = Vec3::new(3.0, STANDING, -3.0);
+    let gap = stranger.xz().distance(place.xz());
+    assert!(gap < 0.6 && place.x < 3.0 && normal.x < 0.0, "{place}");
+
+    // This player is as near. What the friend's own computer says about that is another matter.
+    game.run(1.0);
+    assert_eq!(swing(&mut game, Vec3::NEG_Z), [used(Vec3::Z)]);
     assert_eq!(game.round().health(), FULL_HEALTH);
 
     game.run(1.0);
@@ -599,6 +604,34 @@ fn a_friends_snowball_hits_this_player() {
     let burst = burst.expect("a burst");
     let gap = burst.xz().distance(game.position().xz());
     assert!((0.85..=0.95).contains(&gap), "body and ball: {gap}");
+}
+
+/// It meets the whole body, which is wider than the head.
+#[test]
+fn a_friends_snowball_bursts_beside_the_head_of_somebody_else() {
+    let mut game = Game::practice(&[FRIEND, STRANGER]);
+    game.wait_for_everybody();
+    game.stand_at(20.0, 20.0);
+    let stranger = Vec3::new(0.7, STANDING, 17.0);
+    game.bots[0].go_to(Vec3::new(0.0, STANDING, 27.0));
+    game.bots[1].go_to(stranger);
+    game.run(1.0);
+    game.bots[0].act(|client, link| client.interact(link, PILE));
+    game.run(1.0);
+    // On these 10 m the ball falls a quarter of a metre.
+    let aim = Vec3::new(0.0, STANDING + 1.7 + 0.25, 17.0);
+    game.bots[0].act(|client, link| client.use_item(link, aim).expect("a snowball"));
+    game.run(1.0);
+    let burst = game.cues().iter().find_map(|cue| match cue {
+        CombatCue::Burst { place } => Some(*place),
+        _ => None,
+    });
+    // Packets have the opposite z.
+    let burst = burst.expect("a burst") * Vec3::new(1.0, 1.0, -1.0);
+    let gap = burst.xz().distance(stranger.xz());
+    let height = burst.y - stranger.y;
+    assert!((0.85..=0.95).contains(&gap), "body and ball: {burst}");
+    assert!((1.5..1.9).contains(&height), "{burst}");
 }
 
 /// Two seconds of a loud tone, one piece for every 40 ms.
