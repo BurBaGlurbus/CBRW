@@ -8,6 +8,7 @@
 mod aim;
 pub mod combat;
 pub mod controls;
+pub mod doors;
 mod hazards;
 pub mod level;
 pub mod loose;
@@ -28,7 +29,8 @@ use crate::net::movement::OwnMovement;
 use crate::net::packet::{PlayerId, short};
 use crate::net::round::Round;
 use crate::net::transport::Link;
-use avian3d::prelude::LinearVelocity;
+use avian3d::dynamics::solver::schedule::SubstepSolverSystems;
+use avian3d::prelude::{LinearVelocity, SubstepSchedule};
 use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
 use bevy::input::InputSystems;
@@ -154,6 +156,7 @@ impl Plugin for OnlinePlugin {
                     motion::tick,
                     (
                         motion::move_parts,
+                        doors::swing,
                         motion::sound_siren,
                         modes::boulders::wear_off,
                         online((
@@ -183,6 +186,10 @@ impl Plugin for OnlinePlugin {
                     )),
                 )
                     .chain(),
+            )
+            .add_systems(
+                SubstepSchedule,
+                doors::stop_wide_open.after(SubstepSolverSystems::Damping),
             )
             .add_systems(FixedPostUpdate, online(settle))
             .add_systems(Update, online((others::turn_models, own::report_falls)))

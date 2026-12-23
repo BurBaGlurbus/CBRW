@@ -5,6 +5,7 @@ from functools import cache
 
 import numpy as np
 
+from map_loose import doors, lost
 from map_signs import signs_of
 from unity_assets import MIRROR, Scene, Scripts, mat_quat, quat_mat, turn_of, xyz
 
@@ -82,6 +83,7 @@ class MapRules:
         self._paints = {}
         self._usable = set()
         self._collect_winner()
+        self._collect_loose()
         self._collect_moving()
         self._collect_panes()
         self._collect_tiles()
@@ -203,6 +205,13 @@ class MapRules:
         for _, _, f in self.scripts.of("WinManager"):
             f.skip(4 * 3)
             self._left_out.add(self.scripts.owner(f.pointer()[1]))
+
+    def _collect_loose(self):
+        """What physics moves: doors swing, and what the ground does not hold is never seen."""
+        self._left_out.update(lost(self.scene))
+        for gpid, hinge, door in doors(self.scene):
+            if self.is_shown(gpid):
+                self._add_part("door", gpid, hinge=place(hinge), **door)
 
     def _collect_moving(self):
         """`MovingObject`, `RotationObject`, `RisingLava` and `MoveLava` follow the clock."""
