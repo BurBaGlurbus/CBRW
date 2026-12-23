@@ -4,7 +4,7 @@
 
 use super::{
     Fog, HandMaterial, Lamp, LitMaterial, Mix, ambient, ambient_in_haze,
-    formula::{Arriving, Ways, fades, shown},
+    formula::{Arriving, Ways, fades, gloss, shown},
     in_hand, lit, sun,
 };
 use crate::{
@@ -175,9 +175,15 @@ impl Other {
                 FOG.color.lerp(water, FOG.leaves(-place.z)).extend(1.0)
             }
             Self::Light(ShieldMaterial { color, rim, .. }) => {
-                let aside = 1.0 - (plate.turn * Vec3::Z).dot(-place.normalize());
+                let ways = Ways {
+                    normal: plate.turn * Vec3::Z,
+                    to_sun: TO_SUN.normalize(),
+                    to_eye: -place.normalize(),
+                };
+                let aside = 1.0 - ways.normal.dot(ways.to_eye);
                 let opacity = aside * aside;
-                let color = color.truncate() + rim.truncate() * opacity;
+                let gloss = SUN_COLOR * SUN_INTENSITY * gloss(&ways);
+                let color = color.truncate() + rim.truncate() * opacity + gloss;
                 (color * opacity).extend(opacity)
             }
         }

@@ -103,6 +103,13 @@ fn parts(roughness: f32, ways: &Ways) -> (f32, f32, f32) {
     (diffuse * to_sun, specular * to_sun, spread)
 }
 
+/// The spot that a sun of the brightness 1 leaves on something wholly rough without a colour, as
+/// on walls of light.
+pub fn gloss(ways: &Ways) -> f32 {
+    let (_, spot, spread) = parts(1.0, ways);
+    spot * PLAIN_REFLECTION.lerp(1.0, fifth(1.0 - spread))
+}
+
 /// How bright the haze around the main menu is in a direction that goes so far up or down.
 fn haze(up: f32, roughness: f32) -> f32 {
     let blur = roughness * (1.7 - 0.7 * roughness);
@@ -250,6 +257,19 @@ mod tests {
             shown(&white, &day(0.0, 1.0), &ASIDE, None),
             [aside, aside, aside, 1.0],
         );
+    }
+
+    /// The same spot as on a white wall, for whatever has only this.
+    #[test]
+    fn a_wall_of_light_has_the_gloss_of_a_rough_surface() {
+        assert!((gloss(&FACING) - 0.5 * 0.220_916).abs() < 1e-4);
+        assert!((gloss(&ASIDE) - 0.288_673 * 0.220_950).abs() < 1e-4);
+        // Nothing where it looks away from the sun.
+        let away = Ways {
+            to_sun: Vec3::NEG_Z,
+            ..FACING
+        };
+        assert_eq!(gloss(&away), 0.0);
     }
 
     /// Metal has no colour of its own but gives one to what it reflects. With half the smoothness

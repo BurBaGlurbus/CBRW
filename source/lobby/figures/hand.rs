@@ -13,8 +13,11 @@ use crate::{
 };
 use avian3d::prelude::LinearVelocity;
 use bevy::{
-    camera::visibility::NoFrustumCulling, ecs::system::SystemParam,
-    input::mouse::AccumulatedMouseMotion, light::NotShadowCaster, prelude::*,
+    camera::visibility::NoFrustumCulling,
+    ecs::system::SystemParam,
+    input::mouse::AccumulatedMouseMotion,
+    light::{NotShadowCaster, NotShadowReceiver},
+    prelude::*,
 };
 use fps_controller::{
     controller::{FpsCamera, FpsController, FpsLook, MovementEvents, Stance},
@@ -235,10 +238,12 @@ impl Shelf<'_, '_> {
                 continue;
             };
             let material = self.own.add(material);
+            // The items' own camera only draws the shadows of what it sees, so nothing of the world
+            // can shade them.
             self.commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
-                NotShadowCaster,
+                (NotShadowCaster, NotShadowReceiver),
                 NoFrustumCulling,
                 ChildOf(on),
             ));
