@@ -8,6 +8,7 @@ use crate::{
     map::{
         import::has_format,
         paint::{Look, Paint, Paints, Textures, build_mesh, read_vectors},
+        viewpoint,
     },
     ui::writing::WritingSystems,
 };
@@ -199,9 +200,14 @@ pub fn install(app: &mut App) -> io::Result<()> {
                 .run_if(not(is_online)),
         );
     if std::env::args_os().any(|s| s == "--dorm-preview") {
+        let steps = if viewpoint::install(app) {
+            picture.into_configs()
+        } else {
+            preview.into_configs()
+        };
         app.add_systems(
             PostUpdate,
-            preview
+            steps
                 .after(MovementEvents)
                 .before(interact)
                 .run_if(in_state(crate::AppMode::Dorm)),
@@ -341,6 +347,21 @@ fn respawn(
     }
 }
 
+/// The frame of a preview in which `target/dorm.png` is taken.
+const PICTURE: u32 = 357;
+
+/// All that a preview with `--from` does.
+fn picture(mut frame: Local<u32>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
+    *frame += 1;
+    if *frame == PICTURE {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk("target/dorm.png"));
+    } else if *frame == PICTURE + 30 {
+        exit.write(AppExit::Success);
+    }
+}
+
 fn preview(
     mut frame: Local<u32>,
     mut camera: Single<&mut Transform, With<FpsCamera>>,
@@ -378,7 +399,7 @@ fn preview(
         }
     }
     let tick = frame.saturating_sub(112);
-    if tick == 245 {
+    if *frame == PICTURE {
         println!(
             "camera {:?}, visible {}",
             camera.translation,
