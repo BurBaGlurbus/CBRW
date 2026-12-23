@@ -20,9 +20,11 @@ use bevy::{
         motion_blur::MotionBlur,
     },
     prelude::*,
+    reflect::enums::{DynamicEnum, DynamicVariant},
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs,
     path::PathBuf,
@@ -203,7 +205,30 @@ fn parse_key_label(s: &str) -> Option<KeyCode> {
         "Slash" => KeyCode::Slash,
         "Backslash" => KeyCode::Backslash,
         "BackQuote" => KeyCode::Backquote,
-        _ => return None,
+        "Keypad0" => KeyCode::Numpad0,
+        "Keypad1" => KeyCode::Numpad1,
+        "Keypad2" => KeyCode::Numpad2,
+        "Keypad3" => KeyCode::Numpad3,
+        "Keypad4" => KeyCode::Numpad4,
+        "Keypad5" => KeyCode::Numpad5,
+        "Keypad6" => KeyCode::Numpad6,
+        "Keypad7" => KeyCode::Numpad7,
+        "Keypad8" => KeyCode::Numpad8,
+        "Keypad9" => KeyCode::Numpad9,
+        "KeypadPeriod" => KeyCode::NumpadDecimal,
+        "KeypadDivide" => KeyCode::NumpadDivide,
+        "KeypadMultiply" => KeyCode::NumpadMultiply,
+        "KeypadMinus" => KeyCode::NumpadSubtract,
+        "KeypadPlus" => KeyCode::NumpadAdd,
+        "KeypadEnter" => KeyCode::NumpadEnter,
+        "KeypadEquals" => KeyCode::NumpadEqual,
+        "Numlock" => KeyCode::NumLock,
+        "Print" => KeyCode::PrintScreen,
+        "LeftWindows" => KeyCode::SuperLeft,
+        "RightWindows" => KeyCode::SuperRight,
+        "Menu" => KeyCode::ContextMenu,
+        // The others have the name that Bevy gives them, which mostly is that of Unity, too.
+        _ => return KeyCode::from_reflect(&DynamicEnum::new(s, DynamicVariant::Unit)),
     })
 }
 
@@ -283,6 +308,28 @@ fn key_label(k: KeyCode) -> String {
         KeyCode::Slash => "Slash",
         KeyCode::Backslash => "Backslash",
         KeyCode::Backquote => "BackQuote",
+        KeyCode::Numpad0 => "Keypad0",
+        KeyCode::Numpad1 => "Keypad1",
+        KeyCode::Numpad2 => "Keypad2",
+        KeyCode::Numpad3 => "Keypad3",
+        KeyCode::Numpad4 => "Keypad4",
+        KeyCode::Numpad5 => "Keypad5",
+        KeyCode::Numpad6 => "Keypad6",
+        KeyCode::Numpad7 => "Keypad7",
+        KeyCode::Numpad8 => "Keypad8",
+        KeyCode::Numpad9 => "Keypad9",
+        KeyCode::NumpadDecimal => "KeypadPeriod",
+        KeyCode::NumpadDivide => "KeypadDivide",
+        KeyCode::NumpadMultiply => "KeypadMultiply",
+        KeyCode::NumpadSubtract => "KeypadMinus",
+        KeyCode::NumpadAdd => "KeypadPlus",
+        KeyCode::NumpadEnter => "KeypadEnter",
+        KeyCode::NumpadEqual => "KeypadEquals",
+        KeyCode::NumLock => "Numlock",
+        KeyCode::PrintScreen => "Print",
+        KeyCode::SuperLeft => "LeftWindows",
+        KeyCode::SuperRight => "RightWindows",
+        KeyCode::ContextMenu => "Menu",
         _ => return format!("{k:?}"),
     }
     .into()
@@ -290,6 +337,7 @@ fn key_label(k: KeyCode) -> String {
 
 /// Rebindable controls matching `PlayerSave` offsets `0x2C..0x80` (`PlayerSave..ctor` `0x105F670`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct KeyBindings {
     pub forward: InputBind,
     pub backward: InputBind,
@@ -524,14 +572,31 @@ impl GameSettings {
 
     pub fn load_or_default() -> Self {
         let path = Self::settings_path();
-        if let Ok(text) = fs::read_to_string(&path) {
-            let text = text.trim_start_matches('\u{feff}');
-            if let Ok(mut parsed) = serde_json::from_str::<Self>(text) {
-                parsed.clamp_all();
-                return parsed;
-            }
+        let Ok(text) = fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        Self::read(&text).unwrap_or_else(|error| {
+            // The next change would overwrite it.
+            let copy = path.with_extension("unreadable.json");
+            let kept = match fs::copy(&path, &copy) {
+                Ok(_) => format!("A copy is in {}", copy.display()),
+                Err(error) => format!("It cannot be copied: {error}"),
+            };
+            warn!("{} cannot be read ({error}). {kept}", path.display());
+            Self::default()
+        })
+    }
+
+    /// Reads what [`save`](Self::save) has written. A key with an unknown name only costs its
+    /// own place, which gets its first key again.
+    fn read(text: &str) -> serde_json::Result<Self> {
+        let mut saved: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+        if let Some(Value::Object(keys)) = saved.get_mut("keys") {
+            keys.retain(|_, key| InputBind::deserialize(&*key).is_ok());
         }
-        Self::default()
+        let mut settings: Self = serde_json::from_value(saved)?;
+        settings.clamp_all();
+        Ok(settings)
     }
 
     /// Where changes are kept.
@@ -866,6 +931,8 @@ fn apply_fps_limit(settings: Res<GameSettings>, mut last_frame: Local<Option<Ins
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::{input::keyboard::NativeKeyCode, reflect::Typed};
+    use std::collections::HashSet;
 
     #[test]
     fn defaults_match_player_save_ctor() {
@@ -947,5 +1014,41 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: GameSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(s, back);
+    }
+
+    #[test]
+    fn every_key_can_be_read_back() {
+        let keys = KeyCode::type_info().as_enum().unwrap().variant_names();
+        let mut labels = HashSet::new();
+        for name in keys.iter().filter(|name| **name != "Unidentified") {
+            // An older file has the name that Bevy gives the key.
+            let key = InputBind::from_label(name).unwrap();
+            assert_eq!(format!("{key:?}"), format!("Key({name})"));
+            assert_eq!(InputBind::from_label(&key.label()), Some(key));
+            assert!(labels.insert(key.label()), "two keys are {}", key.label());
+        }
+        assert!(labels.len() > 150, "{}", labels.len());
+        assert_eq!(InputBind::from_label("Unidentified"), None);
+    }
+
+    #[test]
+    fn a_key_with_an_unknown_name_only_costs_its_own_place() {
+        let mut settings = GameSettings {
+            first_start: false,
+            mic_setting: MIC_OFF,
+            ..default()
+        };
+        settings.keys.jump = InputBind::Key(KeyCode::Numpad0);
+        settings.keys.crouch = InputBind::Key(KeyCode::Unidentified(NativeKeyCode::Windows(7)));
+        settings.keys.drop = InputBind::Mouse(MouseButton::Other(7));
+        let text = serde_json::to_string_pretty(&settings).unwrap();
+        settings.keys.crouch = KeyBindings::default().crouch;
+        let read = |text: &str| GameSettings::read(text).ok();
+        assert_eq!(read(&format!("\u{feff}{text}")), Some(settings.clone()));
+        // A file from before there was a key for the microphone.
+        let text = text.replace("voip_key", "of_old");
+        assert_eq!(read(&text), Some(settings));
+        assert_eq!(read("{}"), Some(GameSettings::default()));
+        assert_eq!(read("{ \"fov\": 90"), None);
     }
 }
