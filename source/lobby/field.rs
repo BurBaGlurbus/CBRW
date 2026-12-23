@@ -62,13 +62,14 @@ impl Field {
         self.text.extend(letters.take(free));
     }
 
-    fn caption(&self) -> (&str, Color) {
-        if self.text.is_empty() {
-            let faint = self.color.with_alpha(0.5 * self.color.alpha());
-            (self.placeholder, faint)
-        } else {
-            (&self.text, self.color)
-        }
+    /// All placeholders of the original are half as strong as the text and lean to the right.
+    fn caption(&self) -> Caption {
+        let faint = self.color.with_alpha(0.5 * self.color.alpha());
+        let (text, color, face) = match &*self.text {
+            "" => (self.placeholder, faint, Face::Italic),
+            text => (text, self.color, Face::Regular),
+        };
+        Caption::new(text, self.letters, color).face(face)
     }
 }
 
@@ -91,8 +92,7 @@ pub fn spawn_field(
     place: Node,
     background: Color,
 ) -> Entity {
-    let (text, color) = field.caption();
-    let caption = Caption::new(text, field.letters, color).face(Face::Regular);
+    let caption = field.caption();
     let caret_height = field.letters;
     let caret_color = field.color;
     let mut entity = parent.spawn((
@@ -201,8 +201,7 @@ fn type_text(
 fn show_text(fields: Query<&Field, Changed<Field>>, mut lines: Query<(&Line, &mut Caption)>) {
     for (line, mut caption) in &mut lines {
         if let Ok(field) = fields.get(line.field) {
-            let (text, color) = field.caption();
-            Caption::set(&mut caption, text, color);
+            caption.set_if_neq(field.caption());
         }
     }
 }

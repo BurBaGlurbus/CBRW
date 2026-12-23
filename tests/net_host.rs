@@ -8,6 +8,7 @@ use fps_controller::net::facts::BUTTONS;
 use fps_controller::net::host::{BanList, Host, HostSettings, MapObject, SpawnArea, World};
 use fps_controller::net::items::{HeldItem, Item, SNOWBALL, Slot};
 use fps_controller::net::lobby::key;
+use fps_controller::net::loot::Loot;
 use fps_controller::net::movement::OwnMovement;
 use fps_controller::net::packet::{
     CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, Delivery, HostPacket, LeaveReason, ModeState,
@@ -16,7 +17,7 @@ use fps_controller::net::packet::{
 use fps_controller::net::round::{Effect, Round};
 use fps_controller::net::session::{Leaving, Stage};
 use fps_controller::net::tables::{DORM, MODES, ModeKind, PRACTICE, WAITING_ROOM};
-use fps_controller::net::transport::{Link, MemoryLink, MemoryLobby};
+use fps_controller::net::transport::{Link, MemoryLink, MemoryLobby, signed};
 use fps_controller::net::wire::Blob;
 
 /// Two physics steps in a frame.
@@ -865,6 +866,37 @@ fn requests_that_no_game_can_handle_are_not_passed_on() {
         })
     };
     assert!(!game.seats.iter().any(said));
+}
+
+/// The original's host sends them back to whoever has sent them, too, and does not look at what
+/// they say.
+#[test]
+fn everybody_hears_about_new_items() {
+    let mut game = Game::with_mode(3, ModeKind::KingOfTheHill);
+    game.start();
+    game.play();
+    let list = signed(3, &[(1000, ""), (200, "color:red")]);
+    let drop = Blob(list);
+    game.seat(3).force(&ClientPacket::SerializedDrop { drop });
+    game.seat(2).force(&ClientPacket::ReceivedDrop {
+        item_definition: 123_456,
+        attributes: vec![("brand".to_owned(), "yike".to_owned())],
+    });
+    game.run(0.2);
+    let unboxed = Effect::Unboxed {
+        player: 3,
+        loot: Loot::read(200, "color:red"),
+    };
+    let received = Effect::GotDrop {
+        player: 2,
+        loot: Loot::read(123_456, "brand:yike"),
+    };
+    for seat in &game.seats {
+        for news in [&unboxed, &received] {
+            assert_eq!(seat.effects().filter(|effect| *effect == news).count(), 1);
+        }
+    }
+    game.assert_no_complaints();
 }
 
 /// Original games enter the round as soon as the host's time limit lets them in. Then they

@@ -13,7 +13,7 @@ mod sparks;
 mod steps;
 
 pub use music::{Music, WIN_MUSIC};
-pub use sounds::{CHEERS, LIGHTS, Speaker};
+pub use sounds::{CHEERS, DROP, LIGHTS, Speaker};
 pub use sparks::Sparks;
 
 use crate::AppMode;

@@ -70,6 +70,12 @@ fn parts(color: u32) -> [f32; 3] {
     [16, 8, 0].map(|shift| (color >> shift & 0xFF) as f32 / 255.0)
 }
 
+/// Red, green and blue of a colour that an item can have, as they are written.
+pub fn paint(color: &str) -> [f32; 3] {
+    let [paint, _] = dye(color);
+    parts(paint)
+}
+
 impl Look {
     /// Reads the property "tags" of an item: names and values, as in `color:red;shiny:0.6`
     /// (`SteamInventory.SetAttributes` `0xD945C0`).

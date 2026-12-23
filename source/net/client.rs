@@ -7,8 +7,9 @@
 use super::hands::Hands;
 use super::items::{HeldItem, Item, SNOWBALL, Slot};
 use super::lobby::{has_voice_chat, key};
+use super::loot::Loot;
 use super::movement::{Movement, MovementSender, OwnMovement, Whereabouts};
-use super::outfit::{Outfits, Worn};
+use super::outfit::{LONGEST_LIST, Outfits, Worn};
 use super::packet::{ClientPacket, HostPacket, LoadingState, PlayerId};
 use super::round::{Effect, LobbyRules, Round};
 use super::session::{Event, Leaving, Session, Stage};
@@ -37,6 +38,8 @@ const HURT_BY_THING: i32 = -1;
 const NO_OBJECT: i32 = -1;
 /// `item` of damage that a player takes without telling anybody.
 const HURT_ALONE: i32 = 0;
+/// So many things of a crate are shown. There is only one in it.
+const MOST_UNBOXED: usize = 4;
 /// Seconds after which the host has ignored a throw, so the snowball can be thrown again.
 const THROW_LIMIT: f64 = 2.0;
 
@@ -177,6 +180,12 @@ impl Client {
         let session = &self.session;
         self.outfits
             .update(link, |player| session.is_member(player));
+        let crates = link.crates().into_iter();
+        for (player, items) in crates.filter(|(player, _)| session.is_member(*player)) {
+            // The first one is the crate itself.
+            let items = items.into_iter().skip(1).take(MOST_UNBOXED);
+            news.extend(items.map(|loot| News::Round(Effect::Unboxed { player, loot })));
+        }
         if let Some(round) = &mut self.round {
             news.extend(round.update(seconds).into_iter().map(News::Round));
         }
@@ -523,6 +532,25 @@ impl Client {
                 }
                 self.hear(HostPacket::RedLight { red, seconds })
             }
+            // A changed host could name others, or somebody who is not here, for ever.
+            Event::Host(HostPacket::SerializedDrop { player, drop }) => {
+                let is_plausible = (1..=LONGEST_LIST).contains(&drop.0.len());
+                if is_plausible && self.session.is_member(player) {
+                    link.read_crate(player, drop.0);
+                }
+                return;
+            }
+            Event::Host(HostPacket::PlayerReceivedDrop {
+                player,
+                item_definition,
+                attributes,
+            }) => {
+                if self.session.is_member(player) {
+                    let loot = Loot::from_pairs(item_definition, &attributes);
+                    news.push(News::Round(Effect::GotDrop { player, loot }));
+                }
+                return;
+            }
             Event::Host(packet) => {
                 if let HostPacket::SerializedInventory { player, inventory }
                 | HostPacket::SpawnPlayer {
@@ -691,12 +719,13 @@ fn trimmed(text: &str) -> String {
 mod tests {
     use super::super::items::BAT;
     use super::super::packet::{CHANNEL_FROM_HOST, ModeState};
-    use super::super::transport::{MemoryLink, MemoryLobby};
+    use super::super::transport::{MemoryLink, MemoryLobby, signed};
     use super::super::wire::Blob;
     use super::*;
 
     const HOST: PlayerId = 1;
     const ME: PlayerId = 2;
+    const ANN: PlayerId = 3;
 
     fn line(text: &str) -> Option<String> {
         own_line(text, &[])
@@ -775,6 +804,87 @@ mod tests {
             ),
             "{about_death:?}"
         );
+    }
+
+    /// What a player who has just come in notices of packets about items.
+    struct Listener {
+        host: MemoryLink,
+        link: MemoryLink,
+        client: Client,
+    }
+
+    impl Listener {
+        fn new() -> Self {
+            let lobby = MemoryLobby::new();
+            let host = lobby.join(HOST, "Host");
+            let link = lobby.join(ME, "Me");
+            lobby.join(ANN, "Ann");
+            let client = Client::new(0.0, &link, false);
+            Self { host, link, client }
+        }
+
+        fn hear(&mut self, packet: &HostPacket) -> Vec<News> {
+            let bytes = packet.encode();
+            let delivery = packet.delivery();
+            self.host.send(ME, CHANNEL_FROM_HOST, delivery, &bytes);
+            let incoming = self.link.receive();
+            let news = self.client.update(0.0, &mut self.link, &incoming, None);
+            let news = news.into_iter();
+            news.filter(|item| matches!(item, News::Round(_))).collect()
+        }
+
+        /// The host sends this list as what was in the crate of a player.
+        fn open(&mut self, player: PlayerId, list: Vec<u8>) -> Vec<News> {
+            let drop = Blob(list);
+            self.hear(&HostPacket::SerializedDrop { player, drop })
+        }
+    }
+
+    #[test]
+    fn everybody_hears_what_was_in_a_crate() {
+        let mut me = Listener::new();
+        let opened = signed(ANN, &[(1000, ""), (200, "color:red;shiny:0.6")]);
+        // Nobody can read it before there is a chat.
+        assert_eq!(me.open(ANN, opened.clone()), []);
+        let (winner, prize) = (ANN, 1);
+        assert_eq!(me.hear(&HostPacket::ShowWinner { winner, prize }).len(), 1);
+        // The first item is the crate itself.
+        let hat = Effect::Unboxed {
+            player: ANN,
+            loot: Loot::read(200, "color:red;shiny:0.6"),
+        };
+        assert_eq!(me.open(ANN, opened.clone()), [News::Round(hat)]);
+
+        // Nobody else can have opened it.
+        assert_eq!(me.open(HOST, opened), []);
+        assert_eq!(me.open(9, signed(9, &[(1000, ""), (200, "")])), []);
+        for nonsense in [vec![], vec![1, 2, 3], vec![b'3'; LONGEST_LIST + 1]] {
+            assert_eq!(me.open(ANN, nonsense), []);
+        }
+        let flood = signed(ANN, &[(200, ""); 500]);
+        assert_eq!(me.open(ANN, flood).len(), MOST_UNBOXED);
+    }
+
+    #[test]
+    fn everybody_hears_at_any_time_what_steam_has_given_somebody() {
+        let mut me = Listener::new();
+        let mut give = |player| {
+            let pairs = [("rarity", "Common"), ("brand", "yike")];
+            let pairs = pairs.map(|(name, value)| (name.to_owned(), value.to_owned()));
+            me.hear(&HostPacket::PlayerReceivedDrop {
+                player,
+                item_definition: 1000,
+                attributes: pairs.into(),
+            })
+        };
+        // This player waits for the first map.
+        let crab_box = Effect::GotDrop {
+            player: ANN,
+            loot: Loot::read(1000, "brand:yike"),
+        };
+        assert_eq!(give(ANN), [News::Round(crab_box)]);
+        assert_eq!(give(ME).len(), 1);
+        assert_eq!(give(9), [], "nobody has this number");
     }
 
     #[test]

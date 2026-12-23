@@ -9,10 +9,10 @@ import numpy as np
 from PIL import Image
 
 from import_fx import append_clip
-from unity_assets import BankLoader, Fields
+from unity_assets import BankLoader, Fields, Scene, Scripts
 from unity_fonts import draw_font, read_font
 
-FORMAT = 6
+FORMAT = 8
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -22,6 +22,7 @@ BLOCKS = "sharedassets19.assets"
 STAGE = "sharedassets43.assets"
 LAVA = "sharedassets47.assets"
 CRAB = "sharedassets64.assets"
+WIN_SCREEN = "sharedassets55.assets"
 
 # Bank, path id and name of a texture, and our name for it.
 PICTURES = [
@@ -35,6 +36,7 @@ PICTURES = [
     (COMMON, 144, "GradientBottLong", "fade_down"),
     (COMMON, 393, "GradientLeft", "fade_left"),
     (COMMON, 339, "Jeff_icon", "player"),
+    (COMMON, 268, "CircleOuterFade", "dark_edge"),
     (GAME, 56, "GradientFade", "fade_box"),
     (GAME, 59, "HollowCircle_thin", "thin_ring"),
     (GAME, 51, "Jeff_good", "good"),
@@ -145,11 +147,20 @@ SOUNDS = [
     (COMMON, 585, "Scary"),
     (COMMON, 579, "Karslonvibe"),
     (GAME, 111, "crabtheme1"),
-    ("sharedassets55.assets", 5, "Cheering"),
+    (WIN_SCREEN, 5, "Cheering"),
+    # The win screen
+    (WIN_SCREEN, 4, "Pickup"),
 ]
 
 # `ItemData` in `resources.assets`, in the order of the numbers that packets use.
 ITEM_DATA = [499, 502, 505, 508, 511, 514, 517, 520, 523, 526, 529, 532, 533, 534]
+
+# `CosmeticItem.rarity`
+RARITIES = ["common", "uncommon", "rare", "extraordinary", "legendary", "original", "unique"]
+# Width and height of a picture on the sheet with all that players can own. It is shown half as
+# large on a screen with 1080 lines.
+GOOD = 128
+GOOD_COLUMNS = 10
 
 MAP_COUNT = 62
 MODE_COUNT = 19
@@ -261,6 +272,49 @@ def read_items(files, dest):
     return items
 
 
+def read_goods(files, dest):
+    """What players can own, by the number that Steam gives each thing, and a sheet with the
+    pictures. What has none cannot be got."""
+    key = files.loader.load_file(files.source / COMMON)
+    found = []
+    for _, _, fields in Scripts(Scene(files.loader, key)).of("CosmeticItem"):
+        number, name = fields.int(), fields.text()
+        fields.text()  # description
+        fields.int()  # kind
+        rarity = fields.int()
+        _, icon = fields.pointer()
+        if icon:
+            found.append((number, name, RARITIES[rarity], icon))
+    if not found:
+        raise ValueError("Unsupported Steam build, nothing that players can own")
+    rows = -(-len(found) // GOOD_COLUMNS)
+    sheet = Image.new("RGBA", (GOOD_COLUMNS * GOOD, rows * GOOD))
+    goods = {}
+    for place, (number, name, rarity, icon) in enumerate(sorted(found)):
+        picture = smaller(files.picture(COMMON, icon), GOOD)
+        sheet.paste(picture, (place % GOOD_COLUMNS * GOOD, place // GOOD_COLUMNS * GOOD))
+        goods[number] = dict(name=name, rarity=rarity, place=place)
+    save_pixels(dest, "goods", sheet)
+    return goods
+
+
+def smaller(picture, size):
+    """Keeps the colours of what is transparent. Pillow makes them black, which would show as a
+    dark line around everything."""
+    pixels = np.array(picture.resize((size, size), Image.Resampling.LANCZOS))
+    colors = np.array(picture.convert("RGB").resize((size, size), Image.Resampling.LANCZOS))
+    clear = pixels[..., 3] == 0
+    pixels[clear, :3] = colors[clear]
+    return Image.fromarray(pixels)
+
+
+def store(path, data):
+    """Another program may be reading the old file, or have a hard link to it."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
 def write(path, picture):
     tmp = path.with_suffix(".tmp")
     picture.save(tmp, "PNG")
@@ -275,7 +329,7 @@ def save_pixels(dest, name, picture):
     pixels = np.array(picture)
     if pixels[..., 3].min() == 0 and not pixels[pixels[..., 3] > 0][:, :3].min() < 255:
         pixels[..., :3] = 255
-    (dest / f"{name}.rgba").write_bytes(pixels.tobytes())
+    store(dest / f"{name}.rgba", pixels.tobytes())
     sizes[name] = list(picture.size)
 
 
@@ -309,6 +363,7 @@ def main(source: Path, dest: Path):
         maps=read_maps(files, dest),
         modes=read_modes(files),
         items=read_items(files, dest),
+        goods=read_goods(files, dest),
         chat_words=read_chat_words(files),
         fonts=fonts,
         sounds=[sound[-1] for sound in SOUNDS],
@@ -320,11 +375,8 @@ def main(source: Path, dest: Path):
     files = Files(source)
     for bank, path_id, name, *_ in SOUNDS:
         append_clip(sounds, files.object(bank, path_id), name)
-    (dest / "sounds.bin").write_bytes(sounds)
-
-    tmp = dest / "scene.tmp"
-    tmp.write_text(json.dumps(scene, allow_nan=False))
-    tmp.replace(dest / "scene.json")
+    store(dest / "sounds.bin", sounds)
+    store(dest / "scene.json", json.dumps(scene, allow_nan=False).encode())
     print("Online import OK:", len(scene["maps"]), "maps,", len(scene["modes"]), "modes")
 
 

@@ -6,6 +6,7 @@ use super::record;
 use bevy::{input::InputSystems, prelude::*};
 use fps_controller::net::{
     lobby::{Lobbies, LobbyEvent},
+    loot::Loot,
     outfit::Worn,
     packet::{Delivery, PlayerId},
     transport::{Connection, Incoming, Link},
@@ -46,6 +47,10 @@ impl Link for Shared {
 
     fn name(&self, player: PlayerId) -> String {
         self.lock().name(player)
+    }
+
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        self.lock().portrait(player)
     }
 
     fn lobby_data(&self, key: &str) -> Option<String> {
@@ -98,6 +103,14 @@ impl Link for Shared {
 
     fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         self.lock().outfits()
+    }
+
+    fn read_crate(&mut self, owner: PlayerId, list: Vec<u8>) {
+        self.lock().read_crate(owner, list);
+    }
+
+    fn crates(&mut self) -> Vec<(PlayerId, Vec<Loot>)> {
+        self.lock().crates()
     }
 }
 
