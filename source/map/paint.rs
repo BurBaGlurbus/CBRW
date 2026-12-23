@@ -309,11 +309,7 @@ impl Look {
         let image = |texture: Option<usize>| texture.map(|texture| images[texture].clone());
         let texture = image(self.texture);
         if let Some([color, rim]) = self.shield {
-            return Coat::Light(paints.light.add(ShieldMaterial {
-                color,
-                rim,
-                pattern: texture,
-            }));
+            return Coat::Light(paints.light.add(ShieldMaterial::new(color, rim, texture)));
         }
         if let Some(liquid) = self.liquid {
             return Coat::Water(paints.water.add(WaterMaterial::new(liquid, texture)));

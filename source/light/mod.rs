@@ -325,17 +325,19 @@ fn gather_lamps(
 
 /// Modules that other shaders import have to be there before them, and to stay.
 #[derive(Resource)]
-struct Library(#[expect(dead_code, reason = "keeps them loaded")] [Handle<Shader>; 3]);
+struct Library(#[expect(dead_code, reason = "keeps them loaded")] [Handle<Shader>; 4]);
 
 pub fn install(app: &mut App) {
     embedded_asset!(app, "source", "finish.wesl");
     embedded_asset!(app, "source", "fog.wesl");
+    embedded_asset!(app, "source", "holes.wesl");
     embedded_asset!(app, "source", "shine.wesl");
     embedded_asset!(app, "source", "standard.wesl");
     let server = app.world().resource::<AssetServer>();
     let library = [
         server.load("embedded://CBRW/light/finish.wesl"),
         server.load("embedded://CBRW/light/fog.wesl"),
+        server.load("embedded://CBRW/light/holes.wesl"),
         server.load("embedded://CBRW/light/shine.wesl"),
     ];
     let thin = Shader::from_wesl(include_str!("thin.wesl"), "embedded://CBRW/light/thin.wesl");
