@@ -42,6 +42,15 @@ const STAR_ADVANCE: f32 = 0.927;
 const STAR_HEIGHT: f32 = 0.341;
 const STAR_POINTS: f32 = 0.3015;
 const STAR_CORNERS: f32 = 0.1519;
+/// Two more signs of that sheet, a disc for the page that shows and a ring for every other one:
+/// `<sprite=3>` and `<sprite=7>`. The original only writes them in Liberation Sans.
+pub const PAGE_HERE: char = '\u{e003}';
+pub const OTHER_PAGE: char = '\u{e007}';
+/// Their step, their height above the line, their radius and that of the hole, in font sizes.
+const PAGE_ADVANCE: f32 = 0.906;
+const PAGE_HEIGHT: f32 = 0.366;
+const PAGE_RADIUS: f32 = 0.428;
+const PAGE_HOLE: f32 = 0.3015;
 /// Takes the place of what does not fit into a line.
 const ELLIPSIS: char = '…';
 /// `<b>` in a font without bold letters of its own: the edge of a letter lies where the
@@ -103,7 +112,8 @@ pub(super) struct Fonts<'a> {
 
 impl<'a> Fonts<'a> {
     pub fn has(&self, letter: char) -> bool {
-        matches!(letter, '\n' | BULLET | STAR) || self.find(letter).is_some()
+        matches!(letter, '\n' | BULLET | STAR | PAGE_HERE | OTHER_PAGE)
+            || self.find(letter).is_some()
     }
 
     fn find(&self, letter: char) -> Option<(&'a GlyphInfo, Letters<'a>)> {
@@ -334,6 +344,10 @@ enum Shape<'a> {
     Glyph(&'a GlyphInfo, Letters<'a>),
     Bullet,
     Star,
+    /// The sign for a page, as a disc or a ring.
+    Page {
+        is_here: bool,
+    },
     Nothing,
 }
 
@@ -353,6 +367,8 @@ fn letter<'a>(fonts: &Fonts<'a>, letter: char, size: f32, color: Color) -> Optio
         '\n' => (Shape::Nothing, 0.0),
         BULLET => (Shape::Bullet, BULLET_ADVANCE * size),
         STAR => (Shape::Star, STAR_ADVANCE * size),
+        PAGE_HERE => (Shape::Page { is_here: true }, PAGE_ADVANCE * size),
+        OTHER_PAGE => (Shape::Page { is_here: false }, PAGE_ADVANCE * size),
         _ => {
             let (glyph, letters) = fonts.find(letter)?;
             let scale = size / letters.font.point_size as f32;
@@ -611,6 +627,9 @@ fn draw(layout: &Layout, caption: &Caption) -> Canvas {
     canvas
 }
 
+/// The radius of a hole that does not reach the middle of any pixel, with its soft edge.
+const NO_HOLE: f32 = -1.0;
+
 /// What all letters of a text have in common.
 struct Pen {
     /// The font size in pixels.
@@ -652,7 +671,16 @@ impl Canvas {
             }
             Shape::Bullet => {
                 let middle = start + Vec2::new(0.5 * letter.advance, -BULLET_HEIGHT * pen.size);
-                self.draw_disc(middle, BULLET_RADIUS * pen.size, letter.color);
+                self.draw_ring(middle, [NO_HOLE, BULLET_RADIUS * pen.size], letter.color);
+            }
+            Shape::Page { is_here } => {
+                let middle = start + Vec2::new(0.5 * letter.advance, -PAGE_HEIGHT * pen.size);
+                let hole = if is_here {
+                    NO_HOLE
+                } else {
+                    PAGE_HOLE * pen.size
+                };
+                self.draw_ring(middle, [hole, PAGE_RADIUS * pen.size], letter.color);
             }
             Shape::Star => {
                 let middle = start + Vec2::new(0.5 * letter.advance, -STAR_HEIGHT * pen.size);
@@ -693,11 +721,13 @@ impl Canvas {
         });
     }
 
-    fn draw_disc(&mut self, middle: Vec2, radius: f32, color: Color) {
+    /// A disc with a round hole in its middle.
+    fn draw_ring(&mut self, middle: Vec2, [hole, radius]: [f32; 2], color: Color) {
         let alpha = color.alpha();
         self.fill(middle - radius, Vec2::splat(2.0 * radius), color, |x, y| {
             let distance = Vec2::new(x - radius, y - radius).length();
-            ((radius - distance + 0.5).clamp(0.0, 1.0) * alpha, 0.0)
+            let inside = (radius - distance).min(distance - hole);
+            ((inside + 0.5).clamp(0.0, 1.0) * alpha, 0.0)
         });
     }
 
@@ -1217,6 +1247,28 @@ mod tests {
         assert!(!is_painted(x - 4.0, y - 4.5) && !is_painted(x, y + 4.5));
         // It goes before a letter does.
         assert!(!lay_out("aba").0);
+    }
+
+    #[test]
+    fn pages_are_a_disc_and_rings() {
+        let font = font("a");
+        let fonts = fonts(&font);
+        assert!(fonts.has(PAGE_HERE) && fonts.has(OTHER_PAGE));
+        let text = String::from_iter([PAGE_HERE, OTHER_PAGE]);
+        let caption = Caption::new(text, 40.0, Color::BLACK);
+        let layout = lay_out(&fonts, &caption, 1.0).unwrap();
+        let canvas = draw(&layout, &caption);
+        for (sign, is_filled) in [(0, true), (1, false)] {
+            let start = layout.letters[sign].1;
+            assert_eq!(start.x, 40.0 * PAGE_ADVANCE * sign as f32);
+            let middle = start + 40.0 * Vec2::new(0.5 * PAGE_ADVANCE, -PAGE_HEIGHT);
+            let is_painted = |right: f32| {
+                let [x, y] = [middle.x + 40.0 * right, middle.y].map(|at| (at + BORDER) as usize);
+                canvas.pixels[y * canvas.width + x][3] > 0.5
+            };
+            assert_eq!(is_painted(0.0), is_filled);
+            assert!(is_painted(0.5 * (PAGE_HOLE + PAGE_RADIUS)));
+        }
     }
 
     #[test]
