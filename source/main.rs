@@ -216,6 +216,11 @@ impl Plugin for SingleThreadedSchedulesPlugin {
     fn finish(&self, app: &mut App) {
         if let Some(drawing) = app.get_sub_app_mut(bevy::render::RenderApp) {
             Self::apply(drawing.world_mut());
+            // The drawing applies the commands of this one later, while the game goes on
+            // (`ExtractPlugin`). A new executor does not know of that.
+            drawing.edit_schedule(bevy::render::ExtractSchedule, |schedule| {
+                schedule.set_apply_final_deferred(false);
+            });
         }
     }
 
