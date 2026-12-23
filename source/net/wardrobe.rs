@@ -45,10 +45,45 @@ impl Place {
     }
 }
 
+/// What kind of thing something is (`CosmeticItem.type`).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Hair,
+    Hat,
+    Face,
+    Shoes,
+    /// Nothing in the game is of this kind.
+    Other,
+    Box,
+    Top,
+    Backpack,
+    Rags,
+}
+
+impl Kind {
+    /// Where it is worn, or `None` for what nobody can wear.
+    pub fn place(self) -> Option<Place> {
+        match self {
+            Self::Hair => Some(Place::Hair),
+            Self::Hat => Some(Place::Hat),
+            Self::Face => Some(Place::Face),
+            Self::Shoes => Some(Place::Shoes),
+            Self::Top => Some(Place::Top),
+            Self::Backpack => Some(Place::Backpack),
+            Self::Other | Self::Box | Self::Rags => None,
+        }
+    }
+}
+
+/// The hair and the top of everybody who has chosen none (`CosmeticsManager.Start` `0xFEA150`).
+/// Steam does not list them.
+pub const USUAL: [i32; 2] = [1, 0];
+
 /// Things of the same kind that somebody owns (`SteamItemDetails_t`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Stack {
-    /// The number that Steam gives every single one.
+    /// The number that Steam gives every single one, or 0 for the [`USUAL`] ones.
     pub id: u64,
     /// Which item it is (`CosmeticItem.itemdefid`).
     pub item: i32,
@@ -172,9 +207,10 @@ impl Wardrobe {
         self.worn.remove(&place);
     }
 
-    /// `CosmeticsManager.IsItemEquipped` `0xFE9BA0`.
-    pub fn is_worn(&self, id: u64) -> bool {
-        self.worn.values().any(|chosen| chosen.id == id)
+    /// `CosmeticsManager.IsItemEquipped` `0xFE9BA0`, and for the [`USUAL`] things whether nothing
+    /// else has been chosen.
+    pub fn is_worn(&self, place: Place, id: u64) -> bool {
+        self.worn.get(&place).map_or(0, |chosen| chosen.id) == id
     }
 
     /// Steam has named everything that this player owns (`CosmeticsManager.InventoryUpdated`
@@ -322,10 +358,10 @@ mod tests {
         let mut wardrobe = Wardrobe::default();
         wardrobe.wear(Place::Hat, &stack(5, 200, "color:red"));
         wardrobe.wear(Place::Hair, &stack(6, 4, ""));
-        assert!(wardrobe.is_worn(5) && wardrobe.is_worn(6));
+        assert!(wardrobe.is_worn(Place::Hat, 5) && wardrobe.is_worn(Place::Hair, 6));
         // The other hat goes, the hair stays.
         wardrobe.wear(Place::Hat, &stack(7, 205, ""));
-        assert!(!wardrobe.is_worn(5));
+        assert!(!wardrobe.is_worn(Place::Hat, 5));
         assert_eq!(wardrobe.choice(), Choice([6, 7, 0, 0, 0, 0]));
         assert_eq!(items(&wardrobe), [4, 205]);
 
@@ -333,6 +369,19 @@ mod tests {
         assert_eq!(wardrobe.choice(), Choice([0, 7, 0, 0, 0, 0]));
         wardrobe.take_off(Place::Backpack);
         assert_eq!(wardrobe.choice(), Choice([0, 7, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn the_usual_things_are_worn_when_nothing_else_is() {
+        let [hair, _] = USUAL.map(|item| stack(0, item, ""));
+        let mut wardrobe = Wardrobe::default();
+        assert!(wardrobe.is_worn(Place::Hair, hair.id));
+        wardrobe.wear(Place::Hair, &stack(6, 4, ""));
+        assert!(!wardrobe.is_worn(Place::Hair, hair.id));
+        wardrobe.wear(Place::Hair, &hair);
+        assert!(wardrobe.is_worn(Place::Hair, hair.id));
+        // Steam need not be asked about them.
+        assert!(wardrobe.choice().is_empty());
     }
 
     #[test]

@@ -16,8 +16,9 @@ use bevy::{
     asset::RenderAssetUsages,
     image::{CompressedImageFormats, ImageSampler, ImageType},
     prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
-use fps_controller::net::{loot::Rarity, tables::MAPS};
+use fps_controller::net::{loot::Rarity, tables::MAPS, wardrobe::Kind};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -31,7 +32,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 8;
+const FORMAT: u32 = 9;
 
 /// Pictures that the main menu uses as well: its name and size there, and ours.
 const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [
@@ -69,31 +70,49 @@ pub struct ModeText {
     pub music: usize,
 }
 
+/// The sheet with the pictures of all that players can own.
+const GOODS: &str = "goods";
+
 /// Something that players can own (`CosmeticItem`).
 #[derive(Deserialize, Debug, Clone)]
 pub struct Good {
     pub name: String,
+    /// It has the marks of TextMesh Pro for colours in it.
+    pub description: String,
+    pub kind: Kind,
     pub rarity: Rarity,
-    /// Its place on the sheet "goods".
-    place: usize,
+    /// Its place on the sheet "goods", if it has a picture.
+    place: Option<u32>,
 }
 
 impl Good {
     #[cfg(test)]
     pub fn new(name: &str, rarity: Rarity) -> Self {
+        Self::of_kind(Kind::Box, name, rarity)
+    }
+
+    #[cfg(test)]
+    pub fn of_kind(kind: Kind, name: &str, rarity: Rarity) -> Self {
         Self {
             name: name.into(),
+            description: String::new(),
+            kind,
             rarity,
-            place: 0,
+            place: None,
         }
     }
 
     /// Where its picture is on that sheet.
     pub fn picture(&self) -> ImageNode {
-        const SIZE: f32 = 128.0;
-        const COLUMNS: usize = 10;
-        let place = UVec2::new((self.place % COLUMNS) as u32, (self.place / COLUMNS) as u32);
-        let corner = SIZE * place.as_vec2();
+        const SIZE: f32 = 200.0;
+        const COLUMNS: u32 = 10;
+        let Some(place) = self.place else {
+            return ImageNode {
+                color: Color::NONE,
+                ..default()
+            };
+        };
+        let corner = SIZE * UVec2::new(place % COLUMNS, place / COLUMNS).as_vec2();
         ImageNode {
             rect: Some(Rect::from_corners(corner, corner + SIZE)),
             ..default()
@@ -201,6 +220,11 @@ impl Art {
         self.goods.get(&item)
     }
 
+    /// It is still being read.
+    pub fn is_on_its_way(&self) -> bool {
+        matches!(self.reading, Reading::Running(_))
+    }
+
     /// Words that the original replaces in what its player writes.
     pub fn chat_words(&self) -> &[String] {
         &self.chat_words
@@ -294,8 +318,25 @@ fn read_picture(folder: &Path, name: &str, [width, height]: [u32; 2]) -> io::Res
     if pixels.len() != 4 * width as usize * height as usize {
         return Err(io::Error::other(format!("{name}.rgba has a wrong size")));
     }
+    if name == GOODS {
+        return Ok(without_copies(pixels, width, height));
+    }
     // The windows show most pictures far smaller than they are.
     Ok(with_smaller_copies(pixels, width, height))
+}
+
+/// The original has no smaller copies of these pictures, so that their edges are a little rough.
+fn without_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
+    let size = Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let usage = RenderAssetUsages::RENDER_WORLD;
+    let mut image = Image::new(size, TextureDimension::D2, pixels, format, usage);
+    image.sampler = ImageSampler::linear();
+    image
 }
 
 /// The picture of a map that fills the screen while the map is loaded.

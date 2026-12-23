@@ -12,7 +12,7 @@ from import_fx import append_clip
 from unity_assets import BankLoader, Fields, Scene, Scripts
 from unity_fonts import draw_font, read_font
 
-FORMAT = 8
+FORMAT = 9
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -47,6 +47,10 @@ PICTURES = [
     (ITEMS, 82, "MeleeDecal", "cut"),
     ("sharedassets50.assets", 4, "plusParticle", "plus"),
 ]
+
+# The arrow of a list that opens (the sprite "DropdownArrow"): bank, path id and name of its
+# texture, and its place there. Unity counts from the lower left corner.
+DROP_DOWN, DROP_DOWN_PLACE = (COMMON, 129, "DropdownArrow"), (12, 12, 40, 40)
 
 # Bank of the font, its path id and family, bank and path id of the atlas, and our name.
 FONTS = [
@@ -157,9 +161,10 @@ ITEM_DATA = [499, 502, 505, 508, 511, 514, 517, 520, 523, 526, 529, 532, 533, 53
 
 # `CosmeticItem.rarity`
 RARITIES = ["common", "uncommon", "rare", "extraordinary", "legendary", "original", "unique"]
-# Width and height of a picture on the sheet with all that players can own. It is shown half as
-# large on a screen with 1080 lines.
-GOOD = 128
+# `CosmeticItem.type`
+KINDS = ["none", "hair", "hat", "face", "shoes", "other", "box", "top", "backpack", "rags"]
+# Width and height of the picture of something that players can own. All of them are on one sheet.
+GOOD = 200
 GOOD_COLUMNS = 10
 
 MAP_COUNT = 62
@@ -272,40 +277,33 @@ def read_items(files, dest):
     return items
 
 
+def part(picture, left, bottom, width, height):
+    top = picture.height - bottom - height
+    return picture.crop((left, top, left + width, top + height))
+
+
 def read_goods(files, dest):
     """What players can own, by the number that Steam gives each thing, and a sheet with the
-    pictures. What has none cannot be got."""
+    pictures. Only the usual suit, which nobody can get, has none."""
     key = files.loader.load_file(files.source / COMMON)
-    found = []
+    goods, pictures = {}, []
     for _, _, fields in Scripts(Scene(files.loader, key)).of("CosmeticItem"):
-        number, name = fields.int(), fields.text()
-        fields.text()  # description
-        fields.int()  # kind
-        rarity = fields.int()
+        number, name, description = fields.int(), fields.text(), fields.text()
+        kind, rarity = KINDS[fields.int()], RARITIES[fields.int()]
         _, icon = fields.pointer()
+        good = dict(name=name, description=description, kind=kind, rarity=rarity)
         if icon:
-            found.append((number, name, RARITIES[rarity], icon))
-    if not found:
-        raise ValueError("Unsupported Steam build, nothing that players can own")
-    rows = -(-len(found) // GOOD_COLUMNS)
+            good["place"] = len(pictures)
+            pictures.append(files.picture(COMMON, icon))
+        goods[number] = good
+    if not pictures or {picture.size for picture in pictures} != {(GOOD, GOOD)}:
+        raise ValueError("Unsupported Steam build, other pictures of what players can own")
+    rows = -(-len(pictures) // GOOD_COLUMNS)
     sheet = Image.new("RGBA", (GOOD_COLUMNS * GOOD, rows * GOOD))
-    goods = {}
-    for place, (number, name, rarity, icon) in enumerate(sorted(found)):
-        picture = smaller(files.picture(COMMON, icon), GOOD)
+    for place, picture in enumerate(pictures):
         sheet.paste(picture, (place % GOOD_COLUMNS * GOOD, place // GOOD_COLUMNS * GOOD))
-        goods[number] = dict(name=name, rarity=rarity, place=place)
     save_pixels(dest, "goods", sheet)
     return goods
-
-
-def smaller(picture, size):
-    """Keeps the colours of what is transparent. Pillow makes them black, which would show as a
-    dark line around everything."""
-    pixels = np.array(picture.resize((size, size), Image.Resampling.LANCZOS))
-    colors = np.array(picture.convert("RGB").resize((size, size), Image.Resampling.LANCZOS))
-    clear = pixels[..., 3] == 0
-    pixels[clear, :3] = colors[clear]
-    return Image.fromarray(pixels)
 
 
 def store(path, data):
@@ -344,6 +342,7 @@ def main(source: Path, dest: Path):
     files = Files(source)
     for bank, path_id, name, ours in PICTURES:
         save_pixels(dest, ours, files.picture(bank, path_id, name))
+    save_pixels(dest, "drop_down", part(files.picture(*DROP_DOWN), *DROP_DOWN_PLACE))
 
     fonts = {}
     for bank, path_id, family, atlas_bank, atlas, ours in FONTS:
