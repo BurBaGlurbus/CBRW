@@ -584,7 +584,7 @@ What to look at with the voice chat: whether the original hears this player at 5
 
 ### Suggested next steps
 
-1. A private lobby with an original client: movement seen and voices heard from both sides, one full round, then a capture as reference for the modes.
+1. A private lobby with an original client, with `--record-packets`: movement seen and voices heard from both sides, then one full round. What it writes down is the first reference for the modes that is not read from the code.
 2. Distance fog of the 34 maps: the values are in `scene.json` already.
 3. The setting "Texture Resolution": the original drops the largest `3 - setting` copies of every texture (`UpdateTextureQuality` 1053630), which `lod_min_clamp` can do now that the maps have smaller copies.
 4. The cylinder of the player's body, measured with `tests/sim.rs`.
