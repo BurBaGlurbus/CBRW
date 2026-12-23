@@ -6,6 +6,7 @@
 use crate::{
     AppMode,
     effect::picture::{self, Lens},
+    light::{self, LitMaterial, Shine},
     lobby::{MenuStage, Panel, kit::NeedsPointer},
     map::MapPickerState,
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
@@ -37,7 +38,13 @@ use fps_controller::{
     shake::{ShakePreset, Shaker},
 };
 use serde::Deserialize;
-use std::{collections::HashMap, f32::consts::PI, fs, io, path::PathBuf, process::Command};
+use std::{
+    collections::HashMap,
+    f32::consts::PI,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 // Measured from level0 Camera (#226) and MenuCamera (#4739), Z-mirrored into Bevy.
 const MENU_CAM_POS: Vec3 = Vec3::new(0.0, 1.38, 13.5);
@@ -48,6 +55,12 @@ const COSMETICS_CAM_EULER_UNITY: Vec3 = Vec3::new(0.072, -11.803, -0.962);
 const COSMETICS_CAM_FOV_DEG: f32 = 27.15;
 const MENU_CAM_LERP_RATE: f32 = 3.0; // DAT_1818b2f2c in MenuCamera.Update (0x16F2820)
 const MENU_SHAKE_STOP_FADE: f32 = 0.3; // DAT_1818c6e14 in CameraShakeWrap.StopShake (0xBCF9D0)
+
+// RenderSettings (#1660) and Directional Light (#1661), whose shadows are as dark as they can be.
+const AMBIENT: Vec3 = Vec3::new(0.594, 0.645, 0.745);
+const SUN_COLOR: Vec3 = Vec3::new(1.0, 0.957, 0.839);
+const SUN_INTENSITY: f32 = 0.8;
+const SUN_SHADOW: f32 = 1.0;
 
 // CosmeticsPlayer (#1197) world position, Z-mirrored from (0, -2.057, -1.0).
 const PLAYER_POS: Vec3 = Vec3::new(0.0, -2.057, 1.0);
@@ -67,10 +80,12 @@ struct MenuBatch {
     count: usize,
     texture: Option<[u32; 3]>,
     normal: Option<[u32; 3]>,
+    height: Option<[u32; 3]>,
     occlusion: Option<[u32; 3]>,
     gloss: f32,
     metallic: f32,
     bump: f32,
+    parallax: f32,
     ao: f32,
     specular: f32,
 }
@@ -586,13 +601,12 @@ pub fn render_sdf_text(
     (handle, width as f32, height as f32)
 }
 
+/// Colours stay as they are written, because the original mixes neighbours like that. The other
+/// formats are for the way a surface leans and for shades of grey.
 fn load_batch_texture(
-    dir: &PathBuf,
+    dir: &Path,
     [id, width, height]: [u32; 3],
-    normal: bool,
-    ao: bool,
-    bump_scale: f32,
-    ao_strength: f32,
+    format: TextureFormat,
     images: &mut Assets<Image>,
 ) -> Handle<Image> {
     let mut img = Image::new_uninit(
@@ -602,32 +616,20 @@ fn load_batch_texture(
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        if normal || ao || id == 214 {
-            TextureFormat::Rgba8Unorm
-        } else {
-            TextureFormat::Rgba8UnormSrgb
-        },
+        format,
         RenderAssetUsages::RENDER_WORLD,
     );
-    let mut bytes = fs::read(dir.join(format!("{id}.rgba"))).expect("Missing menu 3D texture");
-    if normal {
-        for p in bytes.chunks_exact_mut(4) {
-            let x = (p[3] as f32 / 127.5 - 1.0) * bump_scale;
-            let y = (p[1] as f32 / 127.5 - 1.0) * bump_scale;
-            let z = (1.0 - x * x - y * y).max(0.0).sqrt();
-            p.copy_from_slice(&[
-                (127.5 * (1.0 + x)) as u8,
-                (127.5 * (1.0 + y)) as u8,
-                (127.5 * (1.0 + z)) as u8,
-                255,
-            ]);
-        }
-    } else if ao {
-        for p in bytes.chunks_exact_mut(4) {
-            p[0] = (255.0 - ao_strength * (255.0 - p[1] as f32)).round() as u8;
-        }
-    }
-    img.data = Some(bytes);
+    let bytes = fs::read(dir.join(format!("{id}.rgba"))).expect("Missing menu 3D texture");
+    let (pixels, _) = bytes.as_chunks();
+    img.data = Some(match format {
+        // Unity keeps the way to the right in the alpha, and the way up in the green.
+        TextureFormat::Rg8Unorm => pixels
+            .iter()
+            .flat_map(|&[_, up, _, right]| [right, up])
+            .collect(),
+        TextureFormat::R8Unorm => pixels.iter().map(|&[_, green, ..]| green).collect(),
+        _ => bytes,
+    });
     img.texture_descriptor.mip_level_count = width.max(height).ilog2() + 1;
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         anisotropy_clamp: 8,
@@ -641,11 +643,11 @@ fn load_batch_texture(
 fn build_batch_mesh_and_mat(
     b: &MenuBatch,
     floats: &mut impl Iterator<Item = f32>,
-    dir: &PathBuf,
+    dir: &Path,
     meshes: &mut Assets<Mesh>,
-    mats: &mut Assets<StandardMaterial>,
+    mats: &mut Assets<LitMaterial>,
     images: &mut Assets<Image>,
-) -> (Handle<Mesh>, Handle<StandardMaterial>) {
+) -> (Handle<Mesh>, Handle<LitMaterial>) {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(b.count);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(b.count);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(b.count);
@@ -663,32 +665,33 @@ fn build_batch_mesh_and_mat(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
 
-    let base_color_texture = b
-        .texture
-        .map(|tex| load_batch_texture(dir, tex, false, false, b.bump, b.ao, images));
-    let normal_map_texture = b.normal.map(|tex| {
+    if b.normal.is_some() || b.height.is_some() {
         let _ = mesh.generate_tangents();
-        load_batch_texture(dir, tex, true, false, b.bump, b.ao, images)
-    });
-    let occlusion_texture = b
-        .occlusion
-        .map(|tex| load_batch_texture(dir, tex, false, true, b.bump, b.ao, images));
-
+    }
+    let mut read = |texture: Option<_>, format| {
+        texture.map(|texture| load_batch_texture(dir, texture, format, images))
+    };
     let [r, g, blue] = b.color;
     let [er, eg, eb] = b.glow;
-    let mat = StandardMaterial {
+    let base = StandardMaterial {
         base_color: Color::srgb(r, g, blue),
-        base_color_texture,
-        normal_map_texture,
-        flip_normal_map_y: true,
-        occlusion_texture,
+        base_color_texture: read(b.texture, TextureFormat::Rgba8Unorm),
+        normal_map_texture: read(b.normal, TextureFormat::Rg8Unorm),
+        depth_map: read(b.height, TextureFormat::R8Unorm),
+        occlusion_texture: read(b.occlusion, TextureFormat::R8Unorm),
         emissive: LinearRgba::rgb(er, eg, eb),
-        perceptual_roughness: (1.0 - b.gloss).clamp(0.45, 1.0),
-        reflectance: 0.25 * b.specular,
+        perceptual_roughness: 1.0 - b.gloss,
         metallic: b.metallic,
         ..default()
     };
-    (meshes.add(mesh), mats.add(mat))
+    let extension = Shine {
+        is_dull: b.specular == 0.0,
+        relief: b.bump,
+        occlusion: b.ao,
+        height: b.parallax,
+        ..default()
+    };
+    (meshes.add(mesh), mats.add(LitMaterial { base, extension }))
 }
 
 fn spawn_menu(
@@ -698,7 +701,7 @@ fn spawn_menu(
     mut physics_time: ResMut<Time<Physics>>,
     mut cursor: Single<&mut CursorOptions>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<LitMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut overlay: ResMut<ActiveOverlay>,
 ) {
@@ -765,21 +768,12 @@ fn spawn_menu(
     }
 
     // 3. Lighting from level0 RenderSettings & Directional Light (#1661).
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.594, 0.645, 0.745),
-        brightness: 340.0,
-        ..default()
-    });
+    commands.insert_resource(light::ambient(AMBIENT));
     // Unity forward (-0.3214, -0.766, 0.5567) mirrored on Z -> (-0.3214, -0.766, -0.5567)
     let sun_dir = Vec3::new(-0.3214, -0.766, -0.5567).normalize();
     commands.spawn((
         MenuEntity,
-        DirectionalLight {
-            color: Color::srgb(1.0, 0.957, 0.839),
-            illuminance: 4200.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
+        light::sun(SUN_COLOR, SUN_INTENSITY, SUN_SHADOW),
         Transform::from_translation(-sun_dir * 30.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 

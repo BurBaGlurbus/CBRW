@@ -1,6 +1,6 @@
-//! What `standard.wesl` and `finish.wesl` compute, once more: for tests, for the check of what the
-//! graphics card makes of them (`preview.rs`), and for whoever needs a single number. Colours are
-//! as they are written.
+//! What `standard.wesl` computes, once more: for tests, for the check of what the graphics card
+//! makes of it (`preview.rs`), and for whoever needs a single number. Colours are as they are
+//! written.
 
 use super::{FADING, Fog, Lamp, LitMaterial, Mix};
 use bevy::prelude::*;
@@ -31,7 +31,9 @@ pub fn to_written(light: Vec3) -> Vec3 {
 }
 
 /// The light that stands for what a surface adds to the picture, and the share that it takes away
-/// from the light behind it.
+/// from the light behind it. Only the interface needs this: Bevy mixes it with the finished picture
+/// as light, and the original as written colours. The share is chosen so that the result is right
+/// over black and over white, for greys exactly.
 pub fn finish(written: Vec4) -> Vec4 {
     let added = written.truncate();
     let light = to_light(added);
@@ -328,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_mixes_light_like_written_colours() {
+    fn the_interface_mixes_light_like_written_colours() {
         for (shade, opacity) in [(1.0, 0.5), (0.3, 0.8), (0.0, 0.4), (0.7, 1.0)] {
             for mix in [Mix::Blend, Mix::Veil, Mix::Add] {
                 let written = mixed(mix, Vec3::splat(shade), opacity);

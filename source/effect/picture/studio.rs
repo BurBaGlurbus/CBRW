@@ -40,6 +40,7 @@ use bevy::{
     winit::WinitPlugin,
 };
 use std::{
+    collections::BTreeMap,
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -318,7 +319,7 @@ impl Studio {
         let row = self.size[0] as usize * size_of::<Pixel>();
         bytes
             .chunks_exact(row.next_multiple_of(ROW_BYTES))
-            .flat_map(|line| line[..row].chunks_exact(size_of::<Pixel>()))
+            .flat_map(|line| line[..row].as_chunks::<{ size_of::<Pixel>() }>().0)
             .map(|pixel| {
                 let number = |at: usize| pixel[at..at + 4].try_into().unwrap();
                 [0, 4, 8, 12].map(|at| f32::from_le_bytes(number(at)))
@@ -326,19 +327,23 @@ impl Studio {
             .collect()
     }
 
-    /// How many milliseconds the graphics card needs for each part of a picture, on average over
-    /// the last ones of so many.
-    pub fn time(&mut self, pictures: usize) -> Vec<(String, f64)> {
+    /// How many milliseconds the graphics card needs for each part of a picture, at the quickest
+    /// of so many. It saves power whenever it has little to do, and is slower then.
+    pub fn time(&mut self, pictures: usize) -> BTreeMap<String, f64> {
         self.wait_for_shaders();
+        let mut quickest = BTreeMap::new();
         for _ in 0..pictures {
             self.app.update();
+            let store = self.app.world().resource::<DiagnosticsStore>();
+            for part in store.iter() {
+                let name = part.path().as_str().strip_suffix("/elapsed_gpu");
+                if let (Some(name), Some(now)) = (name, part.value()) {
+                    let least: &mut f64 = quickest.entry(name.into()).or_insert(now);
+                    *least = least.min(now);
+                }
+            }
         }
-        let store = self.app.world().resource::<DiagnosticsStore>();
-        let parts = store.iter().filter_map(|part| {
-            let name = part.path().as_str().strip_suffix("/elapsed_gpu")?;
-            Some((name.replace("render/", ""), part.average()?))
-        });
-        parts.collect()
+        quickest
     }
 
     fn wait_for_shaders(&mut self) {

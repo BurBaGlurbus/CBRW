@@ -202,8 +202,7 @@ fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
         .spawn(player_bundle(FpsTuning::default(), start))
         .id();
     let mut camera = commands.spawn((
-        Camera3d::default(),
-        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
+        picture::camera(Lens::Eyes),
         Projection::from(PerspectiveProjection {
             fov: settings.fov.to_radians(),
             near: settings.near_clip,
@@ -213,11 +212,7 @@ fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
         FpsCamera::new(player),
     ));
     if !test_level() {
-        camera.insert((
-            world::dorm::DormEntity,
-            picture::camera(Lens::Eyes),
-            ManagedGraphicsCamera::default(),
-        ));
+        camera.insert((world::dorm::DormEntity, ManagedGraphicsCamera::default()));
         commands.entity(player).insert((
             world::dorm::DormEntity,
             FpsLook {

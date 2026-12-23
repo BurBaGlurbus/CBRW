@@ -30,7 +30,6 @@ pub struct Steps {
     occlusion: Occlusion,
     /// For each number of samples that a pixel can have.
     darken: Vec<(u32, Step)>,
-    write: Step,
     focus: Focus,
     motion: Motion,
     fast: Quality,
@@ -92,7 +91,6 @@ pub fn prepare(
             .counts()
             .map(darken)
             .collect(),
-        write: bench.prepare(plan("light_to_written_colours", "write")),
         focus: Focus::new(&bench),
         motion: Motion::new(&bench),
         fast: Quality::new(&bench, true),
@@ -108,7 +106,7 @@ pub fn prepare(
 
 impl Steps {
     fn are_ready(&self, painter: &Painter) -> bool {
-        let own = [&self.write, &self.finish, &self.copy];
+        let own = [&self.finish, &self.copy];
         let mut all = own
             .into_iter()
             .chain(self.focus.steps())
@@ -123,15 +121,13 @@ impl Steps {
     }
 }
 
-/// The colour behind everything else gets into the picture as light, whatever the materials write.
-/// So where they write their colours as they are, it has to look like such a light.
+/// Bevy would put the colour behind everything else into the picture as light.
 pub fn fill_with_written_colours(
-    mut eyes: Query<(&mut ExtractedCamera, &Treatment)>,
+    mut eyes: Query<&mut ExtractedCamera, With<Treatment>>,
     everywhere: Res<ClearColor>,
 ) {
-    for (mut camera, treatment) in &mut eyes {
+    for mut camera in &mut eyes {
         let color = match camera.clear_color {
-            _ if treatment.holds_light => continue,
             ClearColorConfig::None => continue,
             ClearColorConfig::Default => everywhere.0,
             ClearColorConfig::Custom(color) => color,
@@ -254,11 +250,6 @@ impl Steps {
         } else {
             &self.fast
         };
-        if treatment.holds_light {
-            painter.time("light_to_written_colours", |painter| {
-                painter.replace(&self.write, shot, &[]);
-            });
-        }
         if treatment.is_focused {
             painter.time("depth_of_field", |painter| self.focus.draw(painter, shot));
         }
@@ -266,6 +257,10 @@ impl Steps {
             painter.time("motion_blur", |painter| {
                 self.motion.draw(painter, shot, motion)
             });
+        }
+        if !treatment.shines {
+            painter.replace(&self.finish, shot, &[&art.noise]);
+            return;
         }
         let glow = painter.time("bloom", |painter| quality.bloom.draw(painter, shot));
         let additions = [&art.noise, &glow, &art.dirt];

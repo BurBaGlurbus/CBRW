@@ -1,8 +1,11 @@
 //! What happens to the finished picture of a camera, as in the original, which uses Unity's
 //! "Post Processing Stack v2".
 //!
-//! The original computes with colours as they are written on the screen. So do all steps here. The
-//! last one turns the picture into light, because Bevy draws the interface on it in light.
+//! The original computes with colours as they are written on the screen, and so does everything here:
+//! all shaders of the world end with `finish` of `source/light/finish.wesl`, which puts such a
+//! colour into the picture, and all steps go on with them. The last one turns the picture into
+//! light, because Bevy draws the interface on it in light. A material or a camera of Bevy's own
+//! does not fit to that, which the tests watch over.
 
 mod art;
 mod bloom;
@@ -40,11 +43,6 @@ use fps_controller::settings::GameSettings;
 use numbers::Numbers;
 use painter::{Samplers, file};
 pub use treatment::{Lens, camera};
-
-/// Whether the shaders of the materials still end with light. As soon as all of them write their
-/// colours as the original does, this becomes `false`, and nothing else has to change here: the
-/// step that turns the light into written colours is then left out.
-pub const MATERIALS_WRITE_LIGHT: bool = true;
 
 /// Shaders that others import. Bevy only finds them while somebody holds them.
 #[derive(Resource)]
