@@ -231,10 +231,19 @@ pub fn sun(color: Vec3, intensity: f32, shadow: f32) -> DirectionalLight {
 pub fn ambient(color: Vec3) -> GlobalAmbientLight {
     let [red, green, blue] = color.to_array();
     GlobalAmbientLight {
-        color: Color::srgb(red, green, blue),
+        // Its opacity says whether there is something to reflect, see `ambient_in_haze`.
+        color: Color::srgba(red, green, blue, 0.0),
         brightness: AMBIENT,
         ..default()
     }
+}
+
+/// The same for the scene of the main menu. It is the only one with a picture of its surroundings
+/// (`m_GeneratedSkyboxReflection`), a white haze, and all surfaces reflect that.
+pub fn ambient_in_haze(color: Vec3) -> GlobalAmbientLight {
+    let mut light = ambient(color);
+    light.color.set_alpha(1.0);
+    light
 }
 
 /// The fog of a scene (`RenderSettings`), which all cameras see and which goes with its entity.

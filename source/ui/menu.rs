@@ -768,7 +768,7 @@ fn spawn_menu(
     }
 
     // 3. Lighting from level0 RenderSettings & Directional Light (#1661).
-    commands.insert_resource(light::ambient(AMBIENT));
+    commands.insert_resource(light::ambient_in_haze(AMBIENT));
     // Unity forward (-0.3214, -0.766, 0.5567) mirrored on Z -> (-0.3214, -0.766, -0.5567)
     let sun_dir = Vec3::new(-0.3214, -0.766, -0.5567).normalize();
     commands.spawn((
