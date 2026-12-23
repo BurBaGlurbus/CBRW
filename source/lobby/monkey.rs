@@ -78,6 +78,7 @@ type Mood = [(u32, Whim)];
 const IN_THE_MENU: &Mood = &[
     (4, Open(Panel::Browser)),
     (4, Open(Panel::Hosting)),
+    (4, Open(Panel::Inventory)),
     (1, Invitation),
     (1, Resize),
 ];

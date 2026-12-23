@@ -67,6 +67,8 @@ enum Notice {
     Invited(u64),
     SessionRequest(SessionRequest),
     SessionFailed(SessionFailed),
+    /// Nobody has asked Steam yet what belongs to this player.
+    NoBelongings,
 }
 
 /// `LobbyChatUpdate_t`. The crate's own type panics when Steam sets two reasons at once.
@@ -403,6 +405,7 @@ impl Lobbies for Steam {
                     }
                 }
                 Notice::Invited(lobby) => events.push(LobbyEvent::Invited { lobby }),
+                Notice::NoBelongings => events.push(LobbyEvent::Belongings(None)),
                 Notice::SessionRequest(request) => {
                     self.strangers.push((request, Instant::now()));
                 }
@@ -562,6 +565,10 @@ impl Lobbies for Steam {
                 friend,
             )
         }
+    }
+
+    fn ask_belongings(&mut self) {
+        notify(&self.notices, Notice::NoBelongings);
     }
 
     fn wear(&mut self, choice: Choice) {

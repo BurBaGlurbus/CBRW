@@ -6,7 +6,7 @@ use crate::{
     map::paint::Cover,
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
-        caption::{self, Caption, Opacity},
+        caption::{self, Caption, Opacity, Side},
         hover::{HoverBgTint, HoverChildImageTint, HoverSfx, SCROLL_ARROW_HIGHLIGHT},
         menu::unit,
     },
@@ -70,7 +70,7 @@ pub fn white(alpha: f32) -> Color {
 }
 
 /// `Color * Color` as a button's `ColorBlock` does it.
-fn tinted(color: Color, shade: f32) -> Color {
+pub fn tinted(color: Color, shade: f32) -> Color {
     let color = color.to_srgba();
     Color::srgba(
         color.red * shade,
@@ -170,7 +170,7 @@ pub fn screen(layer: i32) -> impl Bundle {
 }
 
 /// The colours of a button that is `base` when nobody touches it.
-fn button_colors(base: Color, over: f32, pressed: f32) -> impl Bundle {
+pub fn button_colors(base: Color, over: f32, pressed: f32) -> impl Bundle {
     (
         BackgroundColor(base),
         HoverBgTint::new(base, tinted(base, over), tinted(base, pressed)),
@@ -179,7 +179,8 @@ fn button_colors(base: Color, over: f32, pressed: f32) -> impl Bundle {
     )
 }
 
-/// `UiButtonKids`: one colour with dark edges and a text that fits into it.
+/// `UiButtonKids`: one colour with dark edges and a text that fits into it. Text with several
+/// lines keeps its size.
 pub fn button(
     action: impl Component,
     text: &str,
@@ -187,12 +188,18 @@ pub fn button(
     letters: f32,
     color: Color,
 ) -> impl Bundle {
-    let text = Caption::new(text, letters, Color::WHITE);
+    let room = width - 8.0;
+    let caption = Caption::new(text, letters, Color::WHITE).shadowed();
+    let caption = if text.contains('\n') {
+        caption.side(Side::Middle).wrapped(room)
+    } else {
+        caption.fitting(room, 12.0)
+    };
     (
         action,
         centered(width, height),
         button_colors(color, 0.745, 0.5),
-        children![edges(), text.shadowed().fitting(width - 8.0, 12.0)],
+        children![edges(), caption],
     )
 }
 
