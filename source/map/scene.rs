@@ -5,6 +5,7 @@
 
 use super::{
     glass::{self, GlassMaterial},
+    grass::{self, Grass, GrassMaterial, Meadow},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
@@ -74,6 +75,7 @@ struct SceneData {
     batches: Vec<BatchData>,
     #[serde(default)]
     parts: Vec<PartData>,
+    grass: Option<Grass>,
 }
 
 struct Batch {
@@ -99,6 +101,7 @@ pub struct LoadedMap {
     batches: Vec<Batch>,
     /// The other look of a part.
     open_looks: Vec<(usize, Look)>,
+    grass: Option<Meadow>,
     level: BuiltLevel,
 }
 
@@ -148,6 +151,7 @@ pub struct MapAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     pub paints: Paints<'w>,
     images: ResMut<'w, Assets<Image>>,
+    grasses: ResMut<'w, Assets<GrassMaterial>>,
 }
 
 /// Reads a map, and imports it before if that has not happened yet. `report` gets the share
@@ -193,6 +197,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         .filter_map(|(part, data)| Some((part, data.open.as_ref()?)))
         .map(|(part, paint)| (part, Look::new(paint, &mut textures)))
         .collect();
+    let grass = scene.grass.map(|grass| Meadow::load(grass, &folder));
     let srgb = |[red, green, blue]: [f32; 3]| Color::srgb(red, green, blue);
     Ok(LoadedMap {
         id: scene.id,
@@ -206,6 +211,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         textures: textures.images,
         batches,
         open_looks,
+        grass: grass.transpose()?,
         level: level.build(&corners),
     })
 }
@@ -283,6 +289,13 @@ impl LoadedMap {
             looks
                 .open
                 .insert(part, look.add(&images, &mut assets.paints));
+        }
+        if let Some(grass) = self.grass {
+            let sun = self.lights.iter().find(|light| light.kind == 1);
+            let sun = sun.map(|sun| Vec3::from_array(sun.color) * sun.intensity);
+            let sky = self.ambient.to_srgba().to_vec3();
+            let lights = [sun.unwrap_or_default(), sky];
+            grass.spawn(commands, &mut assets.meshes, &mut assets.grasses, lights);
         }
         commands.insert_resource(looks);
         commands.insert_resource(walls);
@@ -501,6 +514,7 @@ fn fade_shadows(
 
 pub fn install(app: &mut App) {
     glass::install(app);
+    grass::install(app);
     shield::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(

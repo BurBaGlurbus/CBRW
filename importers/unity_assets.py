@@ -520,6 +520,7 @@ SCRIPTS = {
     457: "Money",
     477: "BouncePlayer",
     489: "SnowballPile",
+    493: "GeometryGrassPainter",
     501: "PlayerManager",
     521: "RotationObject",
     574: "DeathFromAboveVoxelRenderer",

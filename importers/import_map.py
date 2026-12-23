@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import UnityPy
 
+from map_grass import grass_of
 from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
@@ -413,6 +414,10 @@ def import_level(source: Path, level_id: int, maps_root: Path):
     ambient, sky_color, fog = environment(scene)
     spawn = explorer_spawn(scene, drawn)
     batches, vertices = drawn.write()
+    grass = None
+    for gpid in rules.owners_of("GeometryGrassPainter"):
+        grass, tufts = grass_of(scene, gpid)
+        write_file(dest / "grass.bin", tufts.tobytes())
 
     write_file(dest / "vertices.bin", vertices.tobytes())
     write_file(dest / "colliders.bin", points.tobytes())
@@ -428,6 +433,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "lights": lights,
         # Shadows reach farther here, whatever the player has set.
         "far_shadows": bool(rules.owners_of("OverrideShadowSettings")),
+        "grass": grass,
         "batches": batches,
         "colliders": colliders,
         "parts": rules.parts,

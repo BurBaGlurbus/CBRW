@@ -2,6 +2,7 @@
 
 pub mod explorer;
 pub mod glass;
+pub mod grass;
 pub mod import;
 pub mod paint;
 pub mod scene;
