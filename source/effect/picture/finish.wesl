@@ -12,8 +12,12 @@ import CBRW::effect::picture::{
 @group(0) @binding(4) var bloom: texture_2d<f32>;
 @group(0) @binding(5) var dirt: texture_2d<f32>;
 
-// `Bloom.intensity` 1, out of which the original makes `2^(1/10) - 1`.
-const BLOOM: f32 = 0.0717735;
+// `LogC` of ARRI: a light in it is `C * log10(A * light + B) + D`. Grading happens there.
+const LOG_A: f32 = 5.555556;
+const LOG_B: f32 = 0.047996;
+// The colour that no contrast changes (`ACEScc_MIDGRAY` 0.4135884), brought back from there by
+// `10^((0.4135884 - D) / C)`, with `C` 0.244161 and `D` 0.386036.
+const MIDDLE: f32 = 1.29672;
 
 fn color_at(pixel: vec4<f32>) -> vec4<f32> {
     return textureLoad(picture, vec2<i32>(pixel.xy), 0);
@@ -41,11 +45,21 @@ fn dirt_at(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(dirt, bilinear, (uv - 0.5) * share + 0.5, 0.0).rgb;
 }
 
+// `ColorGrading` without a tonemapper: a straight line through the middle of the logarithm, which
+// is a power of the light itself. Black stays black.
+fn graded(light: vec3<f32>) -> vec3<f32> {
+    if numbers.steepness == 1.0 {
+        return light;
+    }
+    let steeper = pow((LOG_A * light + LOG_B) / MIDDLE, vec3<f32>(numbers.steepness));
+    return max((MIDDLE * steeper - LOG_B) / LOG_A, vec3<f32>(0.0));
+}
+
 // The only place at which the original computes with light: the bloom is made of written colours,
 // but added as light (shader "Hidden/PostProcessing/Uber").
 fn with_bloom(written: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let glow = BLOOM * larger(bloom, uv);
-    return to_written(to_light(written) + glow * (1.0 + dirt_at(uv)));
+    let glow = numbers.glow * larger(bloom, uv);
+    return to_written(graded(numbers.exposure * to_light(written) + glow * (1.0 + dirt_at(uv))));
 }
 
 // Noise hides the steps between the colours that the screen can show (`Dithering.Render`

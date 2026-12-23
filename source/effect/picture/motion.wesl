@@ -19,9 +19,6 @@ import CBRW::effect::picture::numbers::{bilinear, numbers};
 @group(0) @binding(3) var own_ways: texture_2d<f32>;
 @group(0) @binding(4) var longest_ways: texture_2d<f32>;
 
-// `MotionBlur.shutterAngle` 270 of 360 degrees, and `MotionBlur.sampleCount` 10, for two sides.
-const SHUTTER: f32 = 0.75;
-const MOST_STEPS: f32 = 5.0;
 // The original keeps ways and depths with 10 bits.
 const STEPS_OF_10_BITS: f32 = 1023.0;
 // Less than one of these steps. Whatever is closer has a depth of 0.
@@ -45,7 +42,7 @@ fn way_of(pixel: vec2<i32>, raw: f32, size: vec2<f32>) -> vec2<f32> {
         let before = numbers.last_clip_from_clip * vec4<f32>(here, raw, 1.0);
         by = (here - before.xy / before.w) * vec2<f32>(0.5, -0.5);
     }
-    return 0.5 * SHUTTER * by * size;
+    return 0.5 * numbers.shutter_time * by * size;
 }
 
 // No way is longer than this many pixels.
@@ -141,7 +138,7 @@ fn smear(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let own_reach = max(length(own_way), 0.5);
     // Its own way, made as long as the longest one, unless it hardly moves itself.
     let other = select(way, own_way * reach / own_reach, reach < 2.0 * own_reach);
-    let count = floor(min(MOST_STEPS, reach / 2.0));
+    let count = floor(min(numbers.steps, reach / 2.0));
     let step = 1.0 / count;
     let shift = (noise_at(in.position.xy) - 0.5) * step;
     var far_reach = max(length(own_way), 1.0);

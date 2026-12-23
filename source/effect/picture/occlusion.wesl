@@ -8,9 +8,6 @@ import CBRW::effect::picture::numbers::numbers;
 @group(0) @binding(2) var tiles: texture_2d_array<f32>;
 @group(0) @binding(3) var openness: texture_storage_2d<r32float, write>;
 
-// `AmbientOcclusion.intensity` and `AmbientOcclusion.thicknessModifier` of the profile "GamePP".
-const INTENSITY: f32 = 0.37;
-const THICKNESS: f32 = 1.85;
 // How far the ball reaches, in pixels of a tile.
 const RADIUS: f32 = 5.0;
 
@@ -44,7 +41,7 @@ struct Ball {
 fn openness_between(ball: Ball, step: u32) -> f32 {
     let around = vec2<f32>(distances[ball.middle + step], distances[ball.middle - step]);
     let behind = (around / distances[ball.middle] - 1.0) * ball.flatness + 0.5;
-    let is_other = saturate(-behind / THICKNESS);
+    let is_other = saturate(-behind / numbers.thickness);
     let open = clamp(behind, is_other.yx, vec2<f32>(1.0));
     return saturate(open.x + open.y - is_other.x * is_other.y);
 }
@@ -78,7 +75,7 @@ fn look_around(
     let sum = ring(middle, 0, 2, count) + ring(middle, 0, 4, count) + ring(middle, 1, 1, count)
         + ring(middle, 2, 2, count) + ring(middle, 3, 3, count) + ring(middle, 1, 3, count)
         + ring(middle, 2, 4, count);
-    let open = mix(1.0, sum.x / sum.y, INTENSITY);
+    let open = mix(1.0, sum.x / sum.y, numbers.occlusion);
     let pixel = 4 * texel.xy + vec2<u32>(texel.z % 4, texel.z / 4);
     textureStore(openness, pixel, vec4<f32>(open));
 }

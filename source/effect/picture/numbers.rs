@@ -18,6 +18,13 @@ pub struct Numbers {
     noise_start: UVec2,
     noise_layer: u32,
     tile_width: u32,
+    occlusion: f32,
+    thickness: f32,
+    glow: f32,
+    shutter_time: f32,
+    steps: f32,
+    exposure: f32,
+    steepness: f32,
     bloom_reach: f32,
     near: f32,
     far: f32,
@@ -65,11 +72,19 @@ pub fn extract(
         let projection = camera.clip_from_view();
         let clip_from_world = projection * place.to_matrix().inverse();
         let before = last.insert(eye, clip_from_world);
+        let profile = treatment.profile;
         let numbers = Numbers {
             last_clip_from_clip: before.unwrap_or(clip_from_world) * clip_from_world.inverse(),
             noise_start: UVec2::new(fastrand::u32(0..64), fastrand::u32(0..64)),
             noise_layer: *frame,
             tile_width: tile_width(size),
+            occlusion: profile.occlusion,
+            thickness: profile.thickness,
+            glow: profile.glow(),
+            shutter_time: profile.shutter_time(),
+            steps: profile.steps(),
+            exposure: profile.exposure(),
+            steepness: profile.steepness(),
             bloom_reach: Sizes::of(size).reach,
             // Out of the matrix of a camera whose picture has no far plane.
             near: projection.w_axis.z,
