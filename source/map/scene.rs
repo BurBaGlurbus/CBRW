@@ -9,6 +9,7 @@ use super::{
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
 };
+use crate::shadow::{FarShadows, SharpShadow};
 use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
 use fps_controller::{
     online::{
@@ -47,6 +48,8 @@ struct LightData {
     intensity: f32,
     range: f32,
     shadows: bool,
+    /// Whether the edges of its shadows are soft.
+    is_soft: bool,
     /// Its shadows only show the way of the slab in Death From Above.
     below_slab: bool,
 }
@@ -67,6 +70,7 @@ struct SceneData {
     ambient: [f32; 3],
     sky: [f32; 3],
     lights: Vec<LightData>,
+    far_shadows: bool,
     batches: Vec<BatchData>,
     #[serde(default)]
     parts: Vec<PartData>,
@@ -90,6 +94,7 @@ pub struct LoadedMap {
     pub sky: Color,
     ambient: Color,
     lights: Vec<LightData>,
+    far_shadows: bool,
     textures: Vec<Image>,
     batches: Vec<Batch>,
     /// The other look of a part.
@@ -197,6 +202,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         sky: srgb(scene.sky),
         ambient: srgb(scene.ambient),
         lights: scene.lights,
+        far_shadows: scene.far_shadows,
         textures: textures.images,
         batches,
         open_looks,
@@ -232,6 +238,9 @@ impl LoadedMap {
     /// Puts everything into the world. It all has the marker [`OfMap`].
     pub fn spawn(self, commands: &mut Commands, assets: &mut MapAssets) {
         spawn_lights(commands, &self.lights);
+        if self.far_shadows {
+            commands.spawn((OfMap, FarShadows));
+        }
         self.spawn_unlit(commands, assets);
     }
 
@@ -331,6 +340,9 @@ fn spawn_lights(commands: &mut Commands, lights: &[LightData]) {
         }
         if !light.shadows {
             entity.insert(NoDynamicShadow);
+        }
+        if !light.is_soft {
+            entity.insert(SharpShadow);
         }
     }
     if !lights.iter().any(|light| light.kind == 1) {

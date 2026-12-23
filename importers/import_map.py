@@ -13,7 +13,7 @@ from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 9
+FORMAT = 10
 
 
 def build_catalog(source: Path):
@@ -339,6 +339,7 @@ def scene_lights(scene, slab_sun):
                 "intensity": float(l["m_Intensity"]),
                 "range": float(l["m_Range"]),
                 "shadows": shadows["m_Type"] > 0 and shadows["m_Strength"] > 0.0,
+                "is_soft": shadows["m_Type"] == 2,
                 "below_slab": pid == slab_sun,
             }
         )
@@ -425,6 +426,8 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "sky": sky_color,
         "fog": fog,
         "lights": lights,
+        # Shadows reach farther here, whatever the player has set.
+        "far_shadows": bool(rules.owners_of("OverrideShadowSettings")),
         "batches": batches,
         "colliders": colliders,
         "parts": rules.parts,
