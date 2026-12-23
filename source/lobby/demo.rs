@@ -28,7 +28,7 @@ use fps_controller::{
         packet::{CHANNEL_FROM_HOST, Delivery, HostPacket, PlayerId},
         round::{Effect, Round},
         tables::{MAPS, MODES, ModeKind, net_map},
-        transport::{Connection, Incoming, Link, MemoryLink, MemoryLobby},
+        transport::{Connection, Incoming, Link, MemoryLink, MemoryLobby, PORTRAIT},
     },
     online::{
         Online, OnlineNews, OnlinePlugin,
@@ -74,6 +74,8 @@ const REPAIR: f64 = 8.0;
 const HOSTS_PATIENCE: f64 = 400.0;
 /// Seconds until somebody puts on other clothes.
 const VANITY: f64 = 20.0;
+/// Seconds until the picture of a new guest is there, at most.
+const PORTRAITS: f64 = 6.0;
 /// One of so many unreliable messages gets lost on a slow line.
 const LOSS: u32 = 20;
 /// Seconds that a guest talks, and is silent at most.
@@ -215,6 +217,43 @@ fn dress(lobby: &MemoryLobby, player: PlayerId) {
     lobby.dress(player, &items);
 }
 
+/// When the picture of a guest is there. Some have none.
+fn portrait_time(player: PlayerId, now: f64) -> f64 {
+    if player % 5 == 4 {
+        f64::INFINITY
+    } else {
+        now + PORTRAITS * fastrand::f64()
+    }
+}
+
+/// A made-up picture: a face in front of a colour that nobody else has. One can see which way up
+/// it is.
+fn portrait_of(player: PlayerId) -> Vec<u8> {
+    /// In shares of half its width, from the middle.
+    const EYES: Vec2 = Vec2::new(0.32, -0.3);
+    const EYE: f32 = 0.13;
+    const HEAD: f32 = 0.8;
+    const MOUTH: [f32; 2] = [0.42, 0.58];
+    let hue = 360.0 * fastrand::Rng::with_seed(player).f32();
+    let half = PORTRAIT as f32 / 2.0;
+    let points = (0..PORTRAIT * PORTRAIT).flat_map(|point| {
+        let place = [point % PORTRAIT, point / PORTRAIT];
+        let place = Vec2::from(place.map(|at| (at as f32 + 0.5) / half - 1.0));
+        let from_middle = place.length();
+        let is_eye = Vec2::new(place.x.abs(), place.y).distance(EYES) < EYE;
+        let is_mouth = (MOUTH[0]..MOUTH[1]).contains(&from_middle) && place.y > 0.2;
+        let color = if is_eye || is_mouth {
+            Color::hsv(hue, 0.6, 0.15)
+        } else if from_middle < HEAD {
+            Color::hsv(hue, 0.35, 1.0)
+        } else {
+            Color::hsv(hue, 0.8, 0.6)
+        };
+        color.to_srgba().to_u8_array()
+    });
+    points.collect()
+}
+
 /// The way to the others is as long as `--demo-ping` says, in milliseconds there and back.
 fn open_lobby(places: usize) -> MemoryLobby {
     let lobby = MemoryLobby::new();
@@ -229,8 +268,10 @@ fn open_lobby(places: usize) -> MemoryLobby {
         lobby.keep_apart(Some([0.8 * way, 1.2 * way]));
         lobby.drop_every(Some(LOSS));
     }
-    dress(&lobby, ME);
-    dress(&lobby, HOST.0);
+    for player in [ME, HOST.0] {
+        dress(&lobby, player);
+        lobby.paint(player, portrait_of(player));
+    }
     lobby
 }
 
@@ -442,6 +483,10 @@ impl Link for Demo {
     fn name(&self, player: PlayerId) -> String {
         let visit = self.visit.as_ref();
         visit.map_or_else(|| "You".into(), |visit| visit.link.name(player))
+    }
+
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        self.visit.as_ref()?.link.portrait(player)
     }
 
     fn lobby_data(&self, key: &str) -> Option<String> {
@@ -751,6 +796,7 @@ struct Guest {
     next_remark: f64,
     next_press: f64,
     next_swing: f64,
+    portrait_at: f64,
     has_left: bool,
 }
 
@@ -786,6 +832,11 @@ impl Guests {
         }
         for guest in &mut self.guests {
             guest.update(now, step);
+            if now >= guest.portrait_at {
+                guest.portrait_at = f64::INFINITY;
+                let player = guest.link.me();
+                lobby.paint(player, portrait_of(player));
+            }
         }
         if now > self.next_departure {
             self.next_departure = now + some_time(DEPARTURES);
@@ -831,6 +882,7 @@ impl Guest {
         Self {
             client: Client::new(now, &link, false),
             mouth: has_voices().then(|| Mouth::new(&link, now)),
+            portrait_at: portrait_time(link.me(), now),
             link,
             body: None,
             level: None,

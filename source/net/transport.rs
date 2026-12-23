@@ -25,6 +25,9 @@ pub enum Connection {
     Open,
 }
 
+/// Width and height of a player's picture, in points.
+pub const PORTRAIT: usize = 32;
+
 /// The lobby this player is in and the direct connections to its members.
 pub trait Link: Send + Sync {
     fn me(&self) -> PlayerId;
@@ -42,6 +45,11 @@ pub trait Link: Send + Sync {
 
     /// A player's Steam name; empty until Steam knows it.
     fn name(&self, player: PlayerId) -> String;
+
+    /// The small picture that a player has on Steam: [`PORTRAIT`] times [`PORTRAIT`] points of
+    /// red, green, blue and opacity, the top row first. `None` as long as Steam has none.
+    /// Nothing waits here.
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>>;
 
     /// A lobby setting, `None` when it is missing or empty.
     fn lobby_data(&self, key: &str) -> Option<String>;
@@ -96,6 +104,7 @@ struct LobbyState {
     members: Vec<PlayerId>,
     member_limit: Option<usize>,
     names: HashMap<PlayerId, String>,
+    portraits: HashMap<PlayerId, Vec<u8>>,
     data: HashMap<String, String>,
     departures: HashMap<PlayerId, u32>,
     /// What the players wear, as [`signed`] lists.
@@ -229,6 +238,11 @@ impl MemoryLobby {
         }
     }
 
+    /// Gives a player a picture.
+    pub fn paint(&self, player: PlayerId, portrait: Vec<u8>) {
+        self.state().portraits.insert(player, portrait);
+    }
+
     /// Lets a player wear these items, each with its number and its tags.
     pub fn dress(&self, player: PlayerId, items: &[(i32, &str)]) {
         self.state().outfits.insert(player, signed(player, items));
@@ -320,6 +334,10 @@ impl Link for MemoryLink {
             .get(&player)
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        self.lobby.state().portraits.get(&player).cloned()
     }
 
     fn lobby_data(&self, key: &str) -> Option<String> {

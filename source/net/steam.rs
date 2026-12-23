@@ -587,6 +587,14 @@ impl Link for Steam {
         }
     }
 
+    /// Like the original this asks for the smallest of the three pictures that Steam has
+    /// (`PlayerManager` `0xEE22C0`), which is shown even smaller. Steam gets it by itself for
+    /// everybody in a lobby, together with the name.
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        let friends = self.client.friends();
+        friends.get_friend(SteamId::from_raw(player)).small_avatar()
+    }
+
     fn lobby_data(&self, key: &str) -> Option<String> {
         let lobby = self.lobby.as_ref()?;
         let value = self.client.matchmaking().lobby_data(lobby.id, key)?;

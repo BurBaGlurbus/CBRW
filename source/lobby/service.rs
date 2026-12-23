@@ -48,6 +48,10 @@ impl Link for Shared {
         self.lock().name(player)
     }
 
+    fn portrait(&self, player: PlayerId) -> Option<Vec<u8>> {
+        self.lock().portrait(player)
+    }
+
     fn lobby_data(&self, key: &str) -> Option<String> {
         self.lock().lobby_data(key)
     }
