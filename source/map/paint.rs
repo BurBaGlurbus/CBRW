@@ -8,10 +8,10 @@ use crate::{
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
-    render::render_resource::{Face, TextureFormat},
+    render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -38,6 +38,9 @@ pub struct Paint {
     #[serde(default)]
     edge: Option<[f32; 3]>,
     texture: Option<Picture>,
+    /// The texture has no smaller copies and does not repeat.
+    #[serde(default)]
+    is_sprite: bool,
     normal: Option<Picture>,
     /// How much of the relief in `normal` there is.
     bump: f32,
@@ -127,6 +130,8 @@ pub struct Look {
 enum Content {
     /// A colour, or up to four numbers.
     Whole,
+    /// A colour that is always read from the texture as it is.
+    Sprite,
     /// Where a surface looks.
     Relief,
     /// Only the green of the original, which has a file of its own.
@@ -136,7 +141,7 @@ enum Content {
 impl Content {
     fn read(self, root: &Path, (name, width, height): &Picture) -> Option<Image> {
         let (ending, channels) = match self {
-            Self::Whole | Self::Relief => ("rgba", 4),
+            Self::Whole | Self::Sprite | Self::Relief => ("rgba", 4),
             Self::Green => ("green", 1),
         };
         let size = [*width, *height];
@@ -148,6 +153,17 @@ impl Content {
             Self::Whole => {
                 texture_with_smaller_copies::<4>(pixels, size, TextureFormat::Rgba8Unorm)
             }
+            Self::Sprite => Image::new(
+                Extent3d {
+                    width: *width,
+                    height: *height,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                pixels,
+                TextureFormat::Rgba8Unorm,
+                RenderAssetUsages::RENDER_WORLD,
+            ),
             Self::Relief => {
                 let leaning = unpack_relief(&pixels);
                 texture_with_smaller_copies::<2>(leaning, size, TextureFormat::Rg8Unorm)
@@ -155,6 +171,24 @@ impl Content {
             Self::Green => texture_with_smaller_copies::<1>(pixels, size, TextureFormat::R8Unorm),
         })
     }
+}
+
+/// How the original reads the textures of surfaces. All of them are "Bilinear", which never mixes
+/// two of the smaller copies. Its quality level "Very Low" switches anisotropic filters off, and the
+/// usual "Texture Resolution" leaves the largest copy out
+/// (`CurrentSettings.UpdateTextureQuality` `0x1053630`).
+fn sampler(content: Content) -> ImageSampler {
+    let beyond = match content {
+        Content::Sprite => ImageAddressMode::ClampToEdge,
+        _ => ImageAddressMode::Repeat,
+    };
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: beyond,
+        address_mode_v: beyond,
+        mipmap_filter: ImageFilterMode::Nearest,
+        lod_min_clamp: 1.0,
+        ..ImageSamplerDescriptor::linear()
+    })
 }
 
 /// Unity only keeps how far a surface leans to the right (in the alpha, while the red is 1) and
@@ -188,14 +222,8 @@ impl Textures {
         let (root, images) = (&self.root, &mut self.images);
         let entry = self.known.entry((of.0.clone(), content));
         *entry.or_insert_with(|| {
-            // The original has smaller copies of these textures too. Its quality level "Very Low"
-            // switches anisotropic filters off.
             let mut image = content.read(root, of)?;
-            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                ..ImageSamplerDescriptor::linear()
-            });
+            image.sampler = sampler(content);
             images.push(image);
             Some(images.len() - 1)
         })
@@ -231,6 +259,10 @@ impl Look {
             cull_mode: (!paint.unlit).then_some(Face::Back),
             ..default()
         };
+        let color = match paint.is_sprite {
+            true => Content::Sprite,
+            false => Content::Whole,
+        };
         let strength = |of: &Option<(Picture, f32)>| of.as_ref().map_or(0.0, |of| of.1);
         let extension = Shine {
             specular: paint.specular,
@@ -242,7 +274,7 @@ impl Look {
             ..default()
         };
         Self {
-            texture: read(paint.texture.as_ref(), Content::Whole),
+            texture: read(paint.texture.as_ref(), color),
             normal: read(paint.normal.as_ref(), Content::Relief),
             sheen: read(paint.sheen.as_ref(), Content::Whole),
             occlusion: read(paint.occlusion.as_ref().map(|of| &of.0), Content::Green),
@@ -332,6 +364,22 @@ mod tests {
         ];
         let leaning = unpack_relief(packed.as_flattened());
         assert_eq!(leaning, [204, 128, 128, 204, 64, 32]);
+    }
+
+    #[test]
+    fn textures_are_half_as_fine_and_repeat_unless_they_are_signs() {
+        let descriptor = |content| match sampler(content) {
+            ImageSampler::Descriptor(descriptor) => descriptor,
+            ImageSampler::Default => ImageSamplerDescriptor::default(),
+        };
+        let [wall, sign] = [Content::Whole, Content::Sprite].map(descriptor);
+        // Coarser copies are never mixed with finer ones.
+        assert_eq!(
+            (wall.lod_min_clamp, wall.mipmap_filter),
+            (1.0, ImageFilterMode::Nearest)
+        );
+        assert_eq!(wall.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(sign.address_mode_v, ImageAddressMode::ClampToEdge);
     }
 
     fn paint(rest: &str) -> Paint {

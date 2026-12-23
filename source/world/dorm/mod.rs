@@ -2,22 +2,20 @@ pub mod board;
 mod button;
 mod hud;
 mod round;
-use crate::{lobby::is_online, map::import::has_format, ui::writing::WritingSystems};
+use crate::{
+    light::{self, Lamp, LitMaterial, lit},
+    lobby::is_online,
+    map::{
+        import::has_format,
+        paint::{Look, Paint, Paints, Textures, build_mesh, read_vectors},
+    },
+    ui::writing::WritingSystems,
+};
 use avian3d::prelude::*;
 use bevy::{
     asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    mesh::PrimitiveTopology,
     prelude::*,
-    render::{
-        render_resource::{Extent3d, TextureDimension, TextureFormat},
-        view::screenshot::{Screenshot, save_to_disk},
-    },
-};
-use bevy::{
-    pbr::{ExtendedMaterial, MaterialExtension},
-    render::render_resource::AsBindGroup,
-    shader::ShaderRef,
+    render::view::screenshot::{Screenshot, save_to_disk},
 };
 use board::Board;
 use button::Depth;
@@ -35,33 +33,27 @@ use std::{fs, io, path::PathBuf, process::Command};
 pub const SPAWN: Vec3 = Vec3::new(-25., -17.8, 14.57);
 pub const YAW: f32 = -59.6;
 pub const PITCH: f32 = -0.86;
-/// Brightness of the ambient light.
-const AMBIENT: f32 = 445.;
+/// The lights of the scene (`level2`): the grey of the ambient light, a sun without shadows, and a
+/// lamp below the ceiling.
+const AMBIENT: f32 = 0.773_584_9;
+const SUN: Vec3 = Vec3::new(1., 0.956_862_75, 0.839_215_7);
+const SUN_INTENSITY: f32 = 0.4;
+const TO_SUN: Vec3 = Vec3::new(0., 0.767, 0.6415);
+const LAMP: Lamp = Lamp {
+    color: Vec3::splat(0.2),
+    range: 150.,
+    degrees: None,
+};
+const LAMP_PLACE: Vec3 = Vec3::new(1., 5.267_067, 5.5);
+/// The grey of a snowball (its material "White").
+const SNOW: f32 = 0.952_830_2;
 
 /// Marker for all entities owned by the winter Dorm scene so `OnExit(AppMode::Dorm)` cleans up cleanly.
 #[derive(Component)]
 pub struct DormEntity;
 
-#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
-struct Relief {
-    #[texture(100)]
-    #[sampler(101)]
-    height: Handle<Image>,
-    #[uniform(102)]
-    params: Vec4,
-    /// How much light the lamps throw on the walls next to them, `0..=1`.
-    #[uniform(102)]
-    spill: f32,
-}
-impl MaterialExtension for Relief {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://CBRW/world/dorm/surface.wesl".into()
-    }
-}
-type SurfaceMaterial = ExtendedMaterial<StandardMaterial, Relief>;
-
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// A snow pile or the ready button.
 #[derive(Deserialize)]
@@ -73,23 +65,12 @@ struct Object {
 }
 #[derive(Deserialize)]
 struct Batch {
-    name: String,
+    #[serde(flatten)]
+    paint: Paint,
     role: Role,
     /// Vertices of an object are seen from its own place.
     object: Option<Object>,
-    color: [f32; 3],
-    glow: [f32; 3],
     count: usize,
-    texture: Option<[u32; 3]>,
-    normal: Option<[u32; 3]>,
-    height: Option<[u32; 3]>,
-    occlusion: Option<[u32; 3]>,
-    gloss: f32,
-    metallic: f32,
-    bump: f32,
-    parallax: f32,
-    ao: f32,
-    specular: f32,
 }
 #[derive(Deserialize)]
 struct Shape {
@@ -114,7 +95,7 @@ struct Scene {
     triangles: Vec<Solid>,
 }
 #[derive(Resource)]
-struct Dorm(PathBuf, Scene, Vec<u8>);
+struct Dorm(PathBuf, Scene, Vec<[f32; 8]>);
 
 pub fn install(app: &mut App) -> io::Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -149,20 +130,6 @@ pub fn install(app: &mut App) -> io::Result<()> {
             "snowball.rgba",
             "mono.rgba",
             "atkinson.rgba",
-            "48.rgba",
-            "53.rgba",
-            "54.rgba",
-            "55.rgba",
-            "61.rgba",
-            "62.rgba",
-            "66.rgba",
-            "64.rgba",
-            "65.rgba",
-            "68.rgba",
-            "185.rgba",
-            "159.rgba",
-            "214.rgba",
-            "341.rgba",
         ]
         .iter()
         .any(|name| !dest.join(name).exists())
@@ -186,13 +153,11 @@ pub fn install(app: &mut App) -> io::Result<()> {
         }
     }
     let scene: Scene = serde_json::from_slice(&fs::read(manifest)?)?;
-    let vertices = fs::read(dest.join("vertices.bin"))?;
-    if vertices.len() != scene.batches.iter().map(|b| b.count * 36).sum::<usize>() {
+    let vertices = read_vectors(&dest.join("vertices.bin"))?;
+    if vertices.len() != scene.batches.iter().map(|b| b.count).sum::<usize>() {
         return Err(io::Error::other("Incomplete dorm cache"));
     }
-    bevy::asset::embedded_asset!(app, "source", "surface.wesl");
-    app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default())
-        .insert_resource(Dorm(dest, scene, vertices))
+    app.insert_resource(Dorm(dest, scene, vertices))
         .add_systems(
             OnEnter(crate::AppMode::Dorm),
             (
@@ -297,213 +262,51 @@ fn spawn(
     mut commands: Commands,
     dorm: Res<Dorm>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut paints: Paints,
 ) {
-    collision(&mut commands, &dorm.1);
-    let mut floats = dorm
-        .2
-        .chunks_exact(4)
-        .map(|x| f32::from_le_bytes(x.try_into().unwrap()));
-    for b in &dorm.1.batches {
-        let mut positions = Vec::<[f32; 3]>::with_capacity(b.count);
-        let mut normals = Vec::<[f32; 3]>::with_capacity(b.count);
-        let mut shades = Vec::<[f32; 4]>::with_capacity(b.count);
-        let mut uv = Vec::<[f32; 2]>::with_capacity(b.count);
-        for _ in 0..b.count {
-            positions.push(std::array::from_fn(|_| floats.next().unwrap()));
-            normals.push(std::array::from_fn(|_| floats.next().unwrap()));
-            uv.push(std::array::from_fn(|_| floats.next().unwrap()));
-            let mut light = floats.next().unwrap();
-            // Reduce direct wash on the tiled entrance wall above the sign.
-            if b.name == "Tiles" && normals.last().unwrap()[2] > 0.95 {
-                light *= 0.73;
-            }
-            if b.name == "Tiles"
-                && positions.last().unwrap()[2] < -28.
-                && normals.last().unwrap()[0].abs() > 0.95
-            {
-                light *= 0.79;
-            }
-            shades.push([light, light, light, 1.]);
+    let Dorm(folder, scene, vertices) = &*dorm;
+    collision(&mut commands, scene);
+    let mut textures = Textures::new(folder.join("textures"));
+    let looks = scene.batches.iter();
+    let looks: Vec<_> = looks
+        .map(|batch| Look::new(&batch.paint, &mut textures))
+        .collect();
+    let textures: Vec<_> = textures.images.into_iter().map(|i| images.add(i)).collect();
+    let mut rest = vertices.iter().copied();
+    for (batch, look) in scene.batches.iter().zip(looks) {
+        let mine: Vec<_> = rest.by_ref().take(batch.count).collect();
+        let corners = (0..batch.count as u32).collect();
+        let mut mesh = build_mesh(&mine, corners, look.needs_tangents());
+        if batch.object.is_some() {
+            // The outline of a thing is made out of its mesh.
+            mesh.asset_usage = RenderAssetUsages::default();
         }
-        // The outline of a thing is made out of its mesh.
-        let usage = match b.object {
-            Some(_) => RenderAssetUsages::default(),
-            None => RenderAssetUsages::RENDER_WORLD,
-        };
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
-        mesh.insert_indices(bevy::mesh::Indices::U32((0..b.count as u32).collect()));
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, shades);
-        let mut load_texture = |[id, width, height]: [u32; 3], normal: bool, ao: bool| {
-            let mut img = Image::new_uninit(
-                Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                TextureDimension::D2,
-                if normal || ao || matches!(id, 54 | 55 | 66 | 214) {
-                    TextureFormat::Rgba8Unorm
-                } else {
-                    TextureFormat::Rgba8UnormSrgb
-                },
-                RenderAssetUsages::RENDER_WORLD,
-            );
-            let mut bytes = fs::read(dorm.0.join(format!("{id}.rgba"))).unwrap();
-            if normal {
-                // Unity DXT5nm stores tangent X in alpha and Y in green.
-                let strength = b.bump * if id == 61 { 0.45 } else { 1. };
-                for p in bytes.chunks_exact_mut(4) {
-                    let x = (p[3] as f32 / 127.5 - 1.) * strength;
-                    let y = (p[1] as f32 / 127.5 - 1.) * strength;
-                    let z = (1. - x * x - y * y).max(0.).sqrt();
-                    p.copy_from_slice(&[
-                        (127.5 * (1. + x)) as u8,
-                        (127.5 * (1. + y)) as u8,
-                        (127.5 * (1. + z)) as u8,
-                        255,
-                    ]);
-                }
-            } else if id == 341 {
-                // Restore the broad snow variation lost to mip filtering without
-                // increasing the high-frequency normal detail.
-                for pixel in bytes.chunks_exact_mut(4) {
-                    for (c, center) in pixel.iter_mut().zip([175.5, 194.4, 219.7]) {
-                        *c = (center + (*c as f32 - center) * 1.36).round() as u8;
-                    }
-                }
-            } else if ao {
-                // Unity mixes occlusion with white at the material's strength.
-                for p in bytes.chunks_exact_mut(4) {
-                    p[0] = (255. - b.ao * (255. - p[1] as f32)).round() as u8;
-                }
-            }
-            img.data = Some(bytes);
-            img.texture_descriptor.mip_level_count = width.max(height).ilog2() + 1;
-            img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                anisotropy_clamp: if matches!(id, 159 | 185 | 214 | 341) {
-                    2
-                } else {
-                    8
-                },
-                lod_min_clamp: if matches!(id, 185 | 341) { 1.85 } else { 0. },
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                ..ImageSamplerDescriptor::linear()
-            });
-            images.add(img)
-        };
-        let texture = b.texture.map(|tex| load_texture(tex, false, false));
-        let normal_map_texture = b.normal.map(|descriptor| {
-            mesh.generate_tangents()
-                .expect("Dorm mesh requires UVs for normal mapping");
-
-            load_texture(descriptor, true, false)
-        });
-        let [r, g, blue] = match b.name.as_str() {
-            "Mirror" => [0.515, 0.61, 0.63],
-            "Mirror2" => [0.32, 0.44, 0.45],
-            "MarblesBlack" => [0.255, 0.241, 0.229],
-            "SandSnowBig" => [1.018, 1.014, 0.983],
-            "Red" => [0.87, 0.44, 0.365],
-            "Green" => [0.25, 0.745, 0.325],
-            "Button" => [0.85, 0.09, 0.04],
-            "Black" => [0.207, 0.199, 0.195],
-            "ScreenMaterial" => [0.012; 3],
-            "Tiles" => [0.55, 0.93, 1.115],
-            "Brick3" => [1.04, 1.035, 1.02],
-            _ if b.height.is_some_and(|map| map[0] == 54) && b.texture.is_none() => [0.735; 3],
-            _ => b.color,
-        };
-        let [er, eg, eb] = b.glow;
-        let glow = match b.name.as_str() {
-            "White_EmissionLess" => 1.15,
-            "Red2 1" => 1.10,
-            "Blue 2" => 1.39,
-            _ => 1.28,
-        };
-        let mat = StandardMaterial {
-            base_color: Color::srgb(r, g, blue),
-            base_color_texture: texture,
-            normal_map_texture,
-            flip_normal_map_y: true,
-            emissive: LinearRgba::rgb(er, eg, eb) * glow,
-            perceptual_roughness: (1. - b.gloss).clamp(0.36, 1.),
-            reflectance: 0.23 * b.specular,
-            metallic: b.metallic,
-            occlusion_texture: b.occlusion.map(|map| load_texture(map, false, true)),
-            ..default()
-        };
-        let mut entity = commands.spawn((
-            DormEntity,
-            b.role,
-            Name::new(b.name.clone()),
-            Mesh3d(meshes.add(mesh)),
-        ));
-        if let Some(map) = b.height {
-            let extension = Relief {
-                height: load_texture(map, false, false),
-                params: Vec4::new(
-                    b.parallax,
-                    f32::from(b.name == "SandSnowBig"),
-                    f32::from(b.name == "Tiles"),
-                    f32::from(b.name == "MarblesBlack") - f32::from(b.name == "Brick3"),
-                ),
-                spill: 1.,
-            };
-            entity.insert(MeshMaterial3d(surfaces.add(ExtendedMaterial {
-                base: mat,
-                extension,
-            })));
-        } else {
-            entity.insert(MeshMaterial3d(mats.add(mat)));
-        }
-        if b.name == "Tiles" || b.name == "Brick3" {
-            entity.insert(bevy::light::NotShadowCaster);
-        }
-        if let Some(object) = &b.object {
+        let mut entity = commands.spawn((DormEntity, batch.role, Mesh3d(meshes.add(mesh))));
+        look.add(&textures, &mut paints).put_on(&mut entity);
+        if let Some(object) = &batch.object {
             entity.insert((
                 Usable(Target::Object(object.id)),
                 Transform::from_translation(object.position)
                     .with_rotation(object.rotation.normalize()),
             ));
-            if b.role == Role::Button {
+            if batch.role == Role::Button {
                 entity.insert(Depth::default());
             }
         }
     }
-    commands.insert_resource(GlobalAmbientLight {
-        brightness: AMBIENT,
-        ..default()
-    });
+    commands.insert_resource(light::ambient(Vec3::splat(AMBIENT)));
     commands.spawn((
         DormEntity,
         Role::Lamp,
-        fps_controller::settings::NoDynamicShadow,
-        DirectionalLight {
-            illuminance: 1680.,
-            color: Color::srgb(1., 0.99, 0.98),
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_xyz(0., 0.77, 0.64).looking_at(Vec3::ZERO, Vec3::Y),
+        light::sun(SUN, SUN_INTENSITY, 0.),
+        Transform::default().looking_to(-TO_SUN, Vec3::Y),
     ));
     commands.spawn((
         DormEntity,
         Role::Lamp,
-        PointLight {
-            intensity: 1_900_000.,
-            range: 150.,
-            radius: 8.,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(1., 5.267, 5.5),
+        LAMP,
+        Transform::from_translation(LAMP_PLACE),
     ));
 }
 
@@ -728,7 +531,7 @@ struct Held;
 #[derive(Resource)]
 struct Props {
     ball: Handle<Mesh>,
-    snow: Handle<StandardMaterial>,
+    snow: Handle<LitMaterial>,
     ready: bool,
     carrying: bool,
 }
@@ -736,7 +539,7 @@ struct Props {
 fn props(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut mats: ResMut<Assets<LitMaterial>>,
     online: Option<Res<Online>>,
 ) {
     commands.insert_resource(match online {
@@ -744,7 +547,11 @@ fn props(
         None => Board::alone(false),
     });
     let ball = meshes.add(Sphere::new(0.21).mesh().ico(1).unwrap());
-    let snow = mats.add(Color::srgb(1., 0.99, 0.96));
+    let snow = mats.add(lit(StandardMaterial {
+        base_color: Color::srgb(SNOW, SNOW, SNOW),
+        perceptual_roughness: 1.,
+        ..default()
+    }));
     commands.spawn((
         DormEntity,
         Held,

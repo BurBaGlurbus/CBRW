@@ -1,6 +1,5 @@
 """Reading Crab Game's Unity files: places, materials, textures, meshes and the fields of
 scripts. Shared by the importers."""
-import json
 import math
 import os
 import struct
@@ -174,33 +173,28 @@ class Assets:
         bank_tag = Path(bank_key).stem.replace(" ", "_")
         tex_id = f"{bank_tag}_{path_id}"
         tex_file = self.tex_root / f"{tex_id}{ending}"
-        meta_file = self.tex_root / f"{tex_id}.json"
-        if tex_file.exists() and meta_file.exists():
-            info = json.loads(meta_file.read_text())
-            return [tex_id, info["w"], info["h"]]
+        texture = obj.read()
+        size = [texture.m_Width, texture.m_Height]
+        # Files of older importers can be smaller than the texture.
+        if tex_file.exists() and tex_file.stat().st_size == len(channels) * size[0] * size[1]:
+            return [tex_id, *size]
         try:
-            pixels = obj.read().image.convert("RGBA").transpose(Image.FLIP_TOP_BOTTOM)
+            pixels = texture.image.convert("RGBA").transpose(Image.FLIP_TOP_BOTTOM)
         except Exception:
             return None
-        # Cap individual map textures at 1024px to keep multi-map exploration snappy
-        if max(pixels.size) > 1024:
-            scale = 1024 / max(pixels.size)
-            pixels = pixels.resize(
-                (max(1, int(pixels.width * scale)), max(1, int(pixels.height * scale))),
-                Image.Resampling.BILINEAR,
-            )
-        w, h = pixels.size
         if channels != "RGBA":
             pixels = pixels.getchannel(channels)
         # Two importers can meet at a texture that their maps share.
-        for file, content in [
-            (tex_file, pixels.tobytes()),
-            (meta_file, json.dumps({"w": w, "h": h}).encode()),
-        ]:
-            tmp = file.with_suffix(f"{file.suffix}.{os.getpid()}.tmp")
-            tmp.write_bytes(content)
-            tmp.replace(file)
-        return [tex_id, w, h]
+        tmp = tex_file.with_suffix(f"{ending}.{os.getpid()}.tmp")
+        tmp.write_bytes(pixels.tobytes())
+        tmp.replace(tex_file)
+        return [tex_id, *size]
+
+    @cache
+    def is_sprite(self, bank_key, path_id):
+        """Whether a texture has no smaller copies. Those textures do not repeat either."""
+        obj = self.loader.objects(bank_key).get(path_id)
+        return obj is not None and obj.type.name == "Texture2D" and obj.read().m_MipCount == 1
 
     @cache
     def shader(self, bank_key, file_id, path_id):
@@ -242,6 +236,8 @@ class Assets:
         material = plain_material(obj.peek_name() or f"Mat_{path_id}", [1.0] * 3) | dict(
             color=color("_Color", [1.0] * 4), texture=picture("_MainTex")
         )
+        if picture("_MainTex", self.is_sprite):
+            material["is_sprite"] = True
         if shader in UNLIT:
             mode, has_color = UNLIT[shader]
             material |= dict(unlit=True, alpha_mode=mode)
