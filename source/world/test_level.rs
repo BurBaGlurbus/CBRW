@@ -1,28 +1,38 @@
 //! Diagnostic movement test level with crates, ramps, low ceiling, ice, ladder, and water.
 
-use crate::effect::Grass;
+use crate::{
+    effect::Grass,
+    light::{self, LitMaterial, Mix, Shine, lit},
+};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use fps_controller::player::controller::{
     FpsController, FpsLook, Ladder, Surface, Water, push_player,
 };
 
+/// The light of most maps.
+const SUN: Vec3 = Vec3::new(1.0, 0.957, 0.839);
+const SUN_INTENSITY: f32 = 0.5;
+const AMBIENT: f32 = 0.9434;
+
 pub fn install(app: &mut App) {
-    app.add_systems(Startup, (spawn_level, spawn_hud))
+    app.insert_resource(light::ambient(Vec3::splat(AMBIENT)))
+        .add_systems(Startup, (spawn_level, spawn_hud))
         .add_systems(Update, update_hud);
 }
 
 fn spawn_level(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
-    let ground_mat = materials.add(Color::srgb(0.55, 0.58, 0.52));
-    let box_mat = materials.add(Color::srgb(0.85, 0.45, 0.3));
-    let ramp_mat = materials.add(Color::srgb(0.35, 0.5, 0.8));
+    let mut paint = |red, green, blue| materials.add(lit(Color::srgb(red, green, blue).into()));
+    let ground_mat = paint(0.55, 0.58, 0.52);
+    let box_mat = paint(0.85, 0.45, 0.3);
+    let ramp_mat = paint(0.35, 0.5, 0.8);
 
     let mut solid =
-        |commands: &mut Commands, size: Vec3, tf: Transform, mat: Handle<StandardMaterial>| {
+        |commands: &mut Commands, size: Vec3, tf: Transform, mat: Handle<LitMaterial>| {
             commands
                 .spawn((
                     Mesh3d(meshes.add(Cuboid::from_size(size))),
@@ -91,8 +101,8 @@ fn spawn_level(
     );
 
     // Ice ("Ice" tag) and light ice ("IceButNotThatIcy") platforms, 1 m high.
-    let ice_mat = materials.add(Color::srgb(0.75, 0.9, 1.0));
-    let light_ice_mat = materials.add(Color::srgb(0.6, 0.75, 0.85));
+    let ice_mat = paint(0.75, 0.9, 1.0);
+    let light_ice_mat = paint(0.6, 0.75, 0.85);
     for (x, surface, mat) in [
         (-9.0, Surface::Ice, ice_mat),
         (1.0, Surface::IceButNotThatIcy, light_ice_mat),
@@ -108,7 +118,7 @@ fn spawn_level(
     }
 
     // A 10 m wall with a ladder on its +Z face.
-    let wall_mat = materials.add(Color::srgb(0.5, 0.45, 0.4));
+    let wall_mat = paint(0.5, 0.45, 0.4);
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(6.0, 10.0, 1.0))),
         MeshMaterial3d(wall_mat),
@@ -116,7 +126,7 @@ fn spawn_level(
         RigidBody::Static,
         Collider::cuboid(6.0, 10.0, 1.0),
     ));
-    let ladder_mat = materials.add(Color::srgb(0.6, 0.4, 0.2));
+    let ladder_mat = paint(0.6, 0.4, 0.2);
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(1.5, 10.0, 0.1))),
         MeshMaterial3d(ladder_mat),
@@ -132,10 +142,16 @@ fn spawn_level(
     ));
 
     // Water pool: a pit with a water trigger inside.
-    let water_mat = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.2, 0.4, 0.9, 0.5),
-        alpha_mode: AlphaMode::Blend,
-        ..default()
+    let water_mat = materials.add(LitMaterial {
+        base: StandardMaterial {
+            base_color: Color::srgba(0.2, 0.4, 0.9, 0.5),
+            alpha_mode: AlphaMode::Premultiplied,
+            ..default()
+        },
+        extension: Shine {
+            mix: Mix::Blend,
+            ..default()
+        },
     });
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(10.0, 6.0, 10.0))),
@@ -148,11 +164,7 @@ fn spawn_level(
     ));
 
     commands.spawn((
-        DirectionalLight {
-            illuminance: 12_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
+        light::sun(SUN, SUN_INTENSITY, 1.0),
         Transform::from_xyz(10.0, 30.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
