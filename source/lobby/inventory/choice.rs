@@ -38,12 +38,12 @@ fn read(mut wardrobe: ResMut<Wardrobe>) {
         warn!("What you have chosen to wear cannot be read: {error}");
         None
     });
-    let next = own.unwrap_or_else(|| {
+    let read = own.unwrap_or_else(|| {
         let original = original_save().unwrap_or_default();
-        let mut next = wardrobe.clone();
-        next.follow(Wardrobe::read_save(&original));
-        next
+        Wardrobe::read_save(&original)
     });
+    let mut next = wardrobe.clone();
+    next.follow(read);
     wardrobe.set_if_neq(next);
 }
 

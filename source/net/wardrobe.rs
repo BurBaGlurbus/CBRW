@@ -8,7 +8,11 @@ use super::outfit::{Choice, Look, Worn};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 /// Where something is worn (`CosmeticItem.type`), in the order in which the original asks Steam
 /// for this player's own items (`CosmeticsManager.GetCosmetics` `0xFE8A70`).
@@ -110,6 +114,10 @@ pub struct Wardrobe {
     /// The player has chosen something with this program, so that the choice of the original does
     /// not count any more.
     is_own: bool,
+    /// Copies that Steam does not name any more. The original then empties their places in its
+    /// save. This program only reads that save, which goes on naming them until the original
+    /// starts the next time.
+    gone: BTreeSet<u64>,
 }
 
 impl Wardrobe {
@@ -134,7 +142,7 @@ impl Wardrobe {
         });
         Self {
             worn: places.collect(),
-            is_own: false,
+            ..Self::default()
         }
     }
 
@@ -157,6 +165,7 @@ impl Wardrobe {
         Ok(Self {
             worn: places.collect(),
             is_own: true,
+            ..Self::default()
         })
     }
 
@@ -181,13 +190,17 @@ impl Wardrobe {
         fs::write(path, serde_json::to_string_pretty(&places)?)
     }
 
-    /// Takes over what has been chosen in the original, unless this player has chosen something
-    /// here. What Steam has already said about the same copies stays known.
-    pub fn follow(&mut self, original: Self) {
-        if self.is_own {
+    /// Takes over what has been read. The choice of the original only counts as long as this
+    /// player has not chosen anything here. What Steam has already said stays known: how the same
+    /// copies look, and which ones are gone.
+    pub fn follow(&mut self, read: Self) {
+        if self.is_own && !read.is_own {
             return;
         }
-        let known = std::mem::replace(self, original).worn;
+        self.is_own = read.is_own;
+        let known = std::mem::replace(&mut self.worn, read.worn);
+        self.worn
+            .retain(|_, chosen| !self.gone.contains(&chosen.id));
         for (place, chosen) in &mut self.worn {
             if let Some(known) = known.get(place).filter(|known| known.id == chosen.id) {
                 *chosen = known.clone();
@@ -216,12 +229,15 @@ impl Wardrobe {
     /// Steam has named everything that this player owns (`CosmeticsManager.InventoryUpdated`
     /// `0xFE9190`). What is gone cannot be worn any more, and the rest may look different.
     pub fn compare(&mut self, owned: &[Stack]) {
+        let find = |id: u64| owned.iter().find(|stack| stack.id == id);
+        self.gone.retain(|&id| find(id).is_none());
         self.worn.retain(|_, chosen| {
-            let stack = owned.iter().find(|stack| stack.id == chosen.id);
-            if let Some(stack) = stack {
+            if let Some(stack) = find(chosen.id) {
                 *chosen = Chosen::from(stack);
+                return true;
             }
-            stack.is_some()
+            self.gone.insert(chosen.id);
+            false
         });
     }
 
@@ -416,6 +432,18 @@ mod tests {
         wardrobe.follow(save(5, 7));
         assert_eq!(wardrobe.choice(), Choice([0, 5, 0, 7, 0, 0]));
         assert_eq!(wardrobe.worn()[0].look, Look::read("color:red"));
+
+        // The hat has been sold. The save goes on naming it, but it does not come back.
+        wardrobe.compare(&[stack(7, 600, "")]);
+        wardrobe.follow(save(5, 7));
+        assert_eq!(wardrobe.choice(), Choice([0, 0, 0, 7, 0, 0]));
+        // Another hat has been put on in the original, and Steam has not been asked since.
+        wardrobe.follow(save(8, 7));
+        assert_eq!(wardrobe.choice(), Choice([0, 8, 0, 7, 0, 0]));
+        // What Steam names again counts again.
+        wardrobe.compare(&[stack(5, 200, ""), stack(7, 600, "")]);
+        wardrobe.follow(save(5, 7));
+        assert_eq!(wardrobe.choice(), Choice([0, 5, 0, 7, 0, 0]));
 
         wardrobe.take_off(Place::Shoes);
         wardrobe.follow(save(8, 7));

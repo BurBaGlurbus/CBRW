@@ -228,7 +228,7 @@ impl Steam {
         Ok(Self {
             lists: Lists::new(me),
             crates: Crates::default(),
-            belongings: Belongings::default(),
+            belongings: Belongings::start(),
             me,
             client,
             messages,
