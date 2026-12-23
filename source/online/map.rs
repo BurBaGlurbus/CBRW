@@ -20,7 +20,7 @@ pub const BODY_RADIUS: f32 = 0.6;
 pub const BODY_HALF_HEIGHT: f32 = 1.9;
 /// `SpawnZoneManager.FindGroundedSpawnPosition` `0x170B100`.
 const TRIES: usize = 100;
-const LONGEST_FALL: f32 = 9999.0;
+pub(super) const LONGEST_FALL: f32 = 9999.0;
 /// `RedLightStatue.CanSeePlayer` casts a ball of this radius from the statue's head.
 const STATUE_SIGHT: f32 = 0.05;
 

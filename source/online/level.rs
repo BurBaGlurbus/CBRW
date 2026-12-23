@@ -3,7 +3,7 @@
 //! `colliders.bin`; whoever draws the map hangs its meshes on every new [`Piece`].
 
 use super::Online;
-use super::map::MapFacts;
+use super::map::{LONGEST_FALL, MapFacts};
 use crate::controller::{Ladder, Surface, Water, build_solid_trimesh};
 use crate::net::tables::{ModeKind, net_mode};
 use avian3d::prelude::*;
@@ -281,6 +281,12 @@ pub struct Shape {
 }
 
 impl Shape {
+    /// Whether somebody can stand on it.
+    fn is_ground(&self) -> bool {
+        let is_solid = !matches!(self.matter, Matter::Water | Matter::Ladder);
+        is_solid && !self.is_sensor && !self.is_fence
+    }
+
     fn put_on(&self, entity: &mut EntityCommands) {
         entity.insert((self.collider.clone(), self.place, Friction::ZERO));
         if self.is_sensor {
@@ -403,6 +409,34 @@ impl Level {
 }
 
 impl BuiltLevel {
+    /// The ground straight below, for somebody who has no world: that of the map and of the
+    /// parts that every mode has, where they are at the start.
+    pub fn ground_below(&self, from: Vec3) -> Option<Vec3> {
+        let is_there = |kind: PartKind| {
+            !kind.is_built_later() && !kind.is_for_modes() && !matches!(kind, PartKind::Pane { .. })
+        };
+        let parts = self.parts.iter().zip(&self.of_parts);
+        let parts = parts.filter(|(part, _)| is_there(part.kind));
+        let of_parts = parts.flat_map(|(part, shapes)| {
+            let places = shapes.iter().map(|shape| part.pose() * shape.place);
+            shapes.iter().zip(places)
+        });
+        let ground = self.ground.iter().map(|shape| (shape, shape.place));
+        let shapes = ground
+            .chain(of_parts)
+            .filter(|(shape, _)| shape.is_ground());
+        let distances = shapes.filter_map(|(shape, place)| {
+            let (position, rotation) = (place.translation, place.rotation);
+            let hit =
+                shape
+                    .collider
+                    .cast_ray(position, rotation, from, Vec3::NEG_Y, LONGEST_FALL, true);
+            hit.map(|(distance, _)| distance)
+        });
+        let distance = distances.min_by(f32::total_cmp)?;
+        Some(from - Vec3::Y * distance)
+    }
+
     /// Puts the map into the world, together with [`Parts`] and [`MapFacts`].
     pub fn spawn(self, commands: &mut Commands) {
         for shape in &self.ground {
@@ -583,5 +617,39 @@ pub(super) fn show_mode_parts(
         } else {
             commands.entity(entity).try_insert(Away);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn somebody_without_a_world_finds_the_ground() {
+        let scene = r#"{
+            "colliders": [
+                {"shape": "box", "kind": "solid",
+                 "pos": [0, -0.5, 0], "rot": [0, 0, 0, 1], "size": [20, 1, 20]},
+                {"shape": "box", "kind": "water",
+                 "pos": [0, 1, 0], "rot": [0, 0, 0, 1], "size": [20, 1, 20]},
+                {"shape": "box", "kind": "solid", "fence": true,
+                 "pos": [0, 2, 0], "rot": [0, 0, 0, 1], "size": [20, 1, 1]},
+                {"shape": "box", "kind": "solid", "part": 0,
+                 "pos": [0, 0, 0], "rot": [0, 0, 0, 1], "size": [2, 1, 2]},
+                {"shape": "box", "kind": "solid", "part": 1,
+                 "pos": [0, 0, 0], "rot": [0, 0, 0, 1], "size": [2, 1, 2]}
+            ],
+            "parts": [
+                {"kind": "object", "id": 1, "position": [5, 0.5, 0], "rotation": [0, 0, 0, 1]},
+                {"kind": "only_in", "mode": 2, "position": [-5, 0.5, 0], "rotation": [0, 0, 0, 1]}
+            ]
+        }"#;
+        let level = Level::read(scene).expect("a readable map").build(&[]);
+        let ground = |x| level.ground_below(Vec3::new(x, 5.0, 0.0));
+        // Through the fence and the water.
+        assert!(ground(0.0).is_some_and(|ground| ground.distance(Vec3::ZERO) < 1e-3));
+        assert!(ground(5.0).is_some_and(|ground| (ground.y - 1.0).abs() < 1e-3));
+        assert!(ground(-5.0).is_some_and(|ground| ground.y.abs() < 1e-3));
+        assert_eq!(ground(30.0), None);
     }
 }

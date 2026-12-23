@@ -17,6 +17,7 @@ use fps_controller::{
     },
     net::{
         client::{Client, News, OwnBody},
+        convert::vector,
         host::HostSettings,
         lobby::{
             GAME_VERSION, HostKind, Lobbies, LobbyEvent, LobbyInfo, LobbyState, Search, Visibility,
@@ -32,6 +33,7 @@ use fps_controller::{
     online::{
         Online, OnlineNews, OnlinePlugin,
         level::{BuiltLevel, OfMap},
+        map::BODY_HALF_HEIGHT,
     },
     voice::{
         babble::babble,
@@ -40,6 +42,8 @@ use fps_controller::{
     },
 };
 use std::{
+    array,
+    f32::consts::TAU,
     sync::{
         Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -89,6 +93,10 @@ const LARGEST_CROWD: usize = 38;
 pub const READY_BUTTON: i32 = 4;
 /// Steps per second of the players without a window.
 const RATE: f64 = 100.0;
+/// The middle of a crouching body is so high above the ground.
+const CROUCHING: f32 = 0.55 * BODY_HALF_HEIGHT;
+/// The way of a guest has so many places.
+const PLACES: usize = 40;
 
 /// Hair, hats, faces, shoes, tops and backpacks: the first number that Steam knows them by, and
 /// how many there are.
@@ -554,18 +562,32 @@ fn run_host(lobby: &MemoryLobby, link: MemoryLink, end: &AtomicBool) {
 /// Everything that belongs to one map.
 type OfScene = Or<(With<FpsController>, With<FpsCamera>, With<OfMap>)>;
 
+/// The ground of a map. The host and the guests come there together, so they share it.
+fn level(map: i32) -> Option<Arc<BuiltLevel>> {
+    static LATEST: Mutex<Option<(i32, Arc<BuiltLevel>)>> = Mutex::new(None);
+    let mut latest = LATEST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((number, level)) = &*latest
+        && *number == map
+    {
+        return Some(level.clone());
+    }
+    let level = Arc::new(load_ground(net_map(map)?.scene).ok()?);
+    *latest = Some((map, level.clone()));
+    Some(level)
+}
+
 /// Puts the ground of the map into the world of the host without a window.
 fn build_map(
     mut commands: Commands,
     mut news: MessageReader<OnlineNews>,
     mut online: ResMut<Online>,
-    mut next: Local<Option<BuiltLevel>>,
+    mut next: Local<Option<Arc<BuiltLevel>>>,
     old: Query<Entity, OfScene>,
 ) {
     for OnlineNews(item) in news.read() {
         match item {
             News::LoadMap { map, .. } => {
-                *next = net_map(*map).and_then(|map| load_ground(map.scene).ok());
+                *next = level(*map);
                 online.map_loaded();
             }
             News::EnterMap => {
@@ -574,7 +596,7 @@ fn build_map(
                 }
                 online.scene_ended();
                 if let Some(level) = next.take() {
-                    level.spawn(&mut commands);
+                    Arc::unwrap_or_clone(level).spawn(&mut commands);
                 }
                 let player = player_bundle(FpsTuning::default(), Vec3::Y * 200.0);
                 let player = commands.spawn(player).id();
@@ -638,8 +660,8 @@ fn get_ready(time: Res<Time>, mut online: ResMut<Online>, mut next: Local<f32>) 
     }
 }
 
-/// Players without a world of their own. They know the ground only at the place where the
-/// host puts them, so they walk in a small circle there.
+/// Players without a world of their own. They look for the ground around the place where the
+/// host puts them, and walk in a small circle there.
 struct Guests {
     start: Instant,
     last: f64,
@@ -716,8 +738,11 @@ struct Guest {
     client: Client,
     mouth: Option<Mouth>,
     body: Option<OwnMovement>,
-    /// The middle of the way, in packet axes.
+    level: Option<Arc<BuiltLevel>>,
+    /// The ground below the place where the host has put this player, in packet axes.
     middle: Vec3,
+    /// The ground on the way around it, and how far this player has turned.
+    path: [Vec3; PLACES],
     way: f32,
     next_remark: f64,
     next_press: f64,
@@ -804,8 +829,10 @@ impl Guest {
             mouth: has_voices().then(|| Mouth::new(&link, now)),
             link,
             body: None,
+            level: None,
             middle: Vec3::ZERO,
-            way: std::f32::consts::TAU * fastrand::f32(),
+            path: [Vec3::ZERO; PLACES],
+            way: TAU * fastrand::f32(),
             next_remark: now + 6.0 + 20.0 * fastrand::f64(),
             next_press: now,
             next_swing: now + 3.0,
@@ -841,8 +868,9 @@ impl Guest {
     fn follow(&mut self, news: News) {
         let me = self.link.me();
         match news {
-            News::LoadMap { .. } => {
+            News::LoadMap { map, .. } => {
                 self.body = None;
+                self.level = level(map);
                 self.client.scene_ended();
                 self.client.map_loaded();
             }
@@ -859,15 +887,32 @@ impl Guest {
         }
     }
 
-    /// Hosts put players 3.8 m above the ground, or 1.5 m where they choose the place for each
-    /// of them. The middle of a standing one is at 1.9 m.
+    fn ground_below(&self, from: Vec3) -> Option<Vec3> {
+        let level = self.level.as_ref()?;
+        level.ground_below(vector(from)).map(vector)
+    }
+
+    /// The host has put this player somewhere above the ground.
     fn stand(&mut self, position: Vec3) {
-        let kind = self.client.round().map(|round| round.mode.kind);
-        let is_low = matches!(kind, Some(ModeKind::DodgeBall | ModeKind::FallingPlatforms));
-        let above_ground = if is_low { 1.5 } else { 3.8 };
-        self.middle = position + Vec3::Y * (1.9 - above_ground);
+        // The platforms of The Floor Is Lava are not part of the map. Hosts put players so
+        // high above them (`LOW_HEIGHT` in `net::host::spawns`).
+        const ABOVE_PLATFORM: f32 = 1.5;
+        const HIGHEST: f32 = 4.0;
+        const RADIUS: f32 = 1.6;
+        /// They walk through anything higher and over anything deeper as if it were not there.
+        const STEP: f32 = 1.2;
+        let is_near = |ground: &Vec3| position.y - ground.y < HIGHEST;
+        let ground = self.ground_below(position).filter(is_near);
+        self.middle = ground.unwrap_or(position - ABOVE_PLATFORM * Vec3::Y);
+        self.path = array::from_fn(|place| {
+            let way = TAU * place as f32 / PLACES as f32;
+            let place = self.middle + RADIUS * Vec3::new(way.cos(), 0.0, -way.sin());
+            let ground = self.ground_below(place + 2.0 * STEP * Vec3::Y);
+            let is_near = |ground: &Vec3| (ground.y - place.y).abs() < STEP;
+            ground.filter(is_near).unwrap_or(place)
+        });
         self.body = Some(OwnMovement {
-            position: self.middle,
+            position: self.middle + BODY_HALF_HEIGHT * Vec3::Y,
             yaw: 0.0,
             pitch: 0.0,
             velocity: Vec3::ZERO,
@@ -875,20 +920,21 @@ impl Guest {
     }
 
     fn walk(&mut self, step: f32, crouching: bool) {
-        const RADIUS: f32 = 1.6;
-        const SPEED: f32 = 3.0;
-        /// The middle of a crouched body is so much lower.
-        const CROUCHING: f32 = 0.45 * 1.9;
+        /// Turns per second, in radians.
+        const SPEED: f32 = 1.9;
         let frozen = self.client.round().is_some_and(|round| round.frozen());
         if let Some(body) = &mut self.body
             && !frozen
         {
-            self.way += SPEED / RADIUS * step;
-            let outwards = Vec3::new(self.way.cos(), 0.0, -self.way.sin());
-            body.position = self.middle + RADIUS * outwards;
-            if crouching {
-                body.position.y -= CROUCHING;
-            }
+            self.way = (self.way + SPEED * step) % TAU;
+            let place = self.way / TAU * PLACES as f32;
+            let [last, next] = [0, 1].map(|more| self.path[(place as usize + more) % PLACES]);
+            let height = if crouching {
+                CROUCHING
+            } else {
+                BODY_HALF_HEIGHT
+            };
+            body.position = last.lerp(next, place.fract()) + height * Vec3::Y;
             // Unity's yaw is zero towards +z and grows towards +x.
             body.yaw = (self.way.to_degrees() + 180.0).rem_euclid(360.0);
         }
@@ -902,7 +948,8 @@ impl Guest {
         if now >= self.next_swing {
             self.next_swing = now + 1.0 + 3.0 * fastrand::f64();
             if self.client.ready_item().is_some() {
-                self.client.use_item(&mut self.link, self.middle);
+                let aim = self.middle + BODY_HALF_HEIGHT * Vec3::Y;
+                self.client.use_item(&mut self.link, aim);
             } else {
                 self.client.punch(&mut self.link, None, Vec3::Z);
             }

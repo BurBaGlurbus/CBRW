@@ -692,10 +692,12 @@ fn visit_guest(world: &mut World, guest: usize) {
 
 fn stand_near(world: &mut World, goal: Vec3) {
     const DISTANCE: f32 = 3.5;
+    /// The other one may crouch, or stand lower on a slope.
+    const HIGHER: f32 = 1.2;
     let mut own = world.query::<(&mut Position, &mut LinearVelocity, &FpsLook)>();
     for (mut place, mut velocity, _) in own.iter_mut(world) {
         let way = (goal - place.0).with_y(0.0).normalize_or(Vec3::NEG_Z);
-        place.0 = goal - way * DISTANCE;
+        place.0 = goal - way * DISTANCE + HIGHER * Vec3::Y;
         velocity.0 = Vec3::ZERO;
     }
 }
