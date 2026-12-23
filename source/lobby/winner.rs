@@ -375,7 +375,7 @@ fn begin(
             Visibility::default(),
         );
         let winner = commands.spawn(winner).id();
-        let name = &ceremony.name;
+        let name = Some(&*ceremony.name);
         let outfit = ceremony.outfit.as_deref();
         let dyes = &mut assets.paints.plain;
         let dancer = Dancer::new(models, &mut commands, dyes, winner, name, outfit);

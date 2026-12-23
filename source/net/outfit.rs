@@ -4,33 +4,20 @@
 
 use super::packet::PlayerId;
 use super::transport::Link;
+use super::wardrobe::Place;
 use std::collections::HashMap;
-
-/// The places on a player, in the order in which the original asks Steam for this player's own
-/// items (`CosmeticsManager.GetCosmetics` `0xFE8A70`).
-pub const PLACES: [&str; 6] = ["hair", "hat", "face", "shoes", "top", "backpack"];
 
 /// The longest list that is looked at, in bytes. Nobody wears more than six items.
 pub(super) const LONGEST_LIST: usize = 16 * 1024;
 
 /// The items that this player has chosen to wear, by the number that Steam gives every single
-/// copy. 0 is nothing.
+/// copy, in the order of [`Place::ALL`]. 0 is nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Choice(pub [u64; PLACES.len()]);
+pub struct Choice(pub [u64; Place::ALL.len()]);
 
 impl Choice {
-    /// Reads the choice out of the save of the original, an XML text (`PlayerSave`).
-    pub fn read(save: &str) -> Self {
-        let number = |place: &str| -> Option<u64> {
-            let (_, after) = save.split_once(&format!("<{place}>"))?;
-            let (number, _) = after.split_once('<')?;
-            number.trim().parse().ok()
-        };
-        Self(PLACES.map(|place| number(place).unwrap_or(0)))
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.0 == [0; PLACES.len()]
+        self.0 == [0; Place::ALL.len()]
     }
 }
 
@@ -216,17 +203,6 @@ mod tests {
         outfits.hear(&mut link, ANN, vec![b'2'; LONGEST_LIST + 1]);
         outfits.hear(&mut link, BOB, Vec::new());
         assert!(outfits.lists.is_empty());
-    }
-
-    #[test]
-    fn the_choice_is_read_from_the_save_of_the_original() {
-        let save = "<PlayerSave>\r\n  <hairDefId>4</hairDefId>\r\n  <hatDefId>0</hatDefId>\r\n  \
-                    <hair>76561198000000001</hair>\r\n  <face>0</face>\r\n  <hat>12</hat>\r\n  \
-                    <shoes>x</shoes>\r\n  <top>7</top>\r\n</PlayerSave>";
-        let choice = Choice::read(save);
-        assert_eq!(choice, Choice([76_561_198_000_000_001, 12, 0, 0, 7, 0]));
-        assert!(!choice.is_empty());
-        assert!(Choice::read("").is_empty());
     }
 
     #[test]

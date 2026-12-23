@@ -13,6 +13,7 @@ mod figures;
 mod goods;
 mod hosting;
 mod hud;
+mod inventory;
 mod journey;
 pub mod kit;
 mod loading;
@@ -35,6 +36,8 @@ use crate::{
     settings::ui::{SettingsUiState, close_settings},
     ui::fade::is_preview_run,
 };
+pub use figures::MenuStage;
+
 use bevy::{
     input::InputSystems,
     picking::PickingSystems,
@@ -158,6 +161,7 @@ pub fn install(app: &mut App) {
     drops::install(app);
     hud::install(app);
     signs::install(app);
+    inventory::install(app);
     figures::install(app);
     effects::install(app);
     voice::install(app);
@@ -169,7 +173,7 @@ pub fn install(app: &mut App) {
     if monkey::is_wanted() {
         monkey::install(app);
     }
-    if preview::is_wanted() || monkey::is_wanted() {
+    if preview::is_wanted() || monkey::is_wanted() || pace::is_wanted() {
         pace::install(app);
     }
     if is_hidden() || is_preview_run() {

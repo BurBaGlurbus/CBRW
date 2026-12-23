@@ -5,7 +5,7 @@
 
 use crate::{
     AppMode,
-    lobby::{Panel, kit::NeedsPointer},
+    lobby::{MenuStage, Panel, kit::NeedsPointer},
     map::MapPickerState,
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
     sound::{
@@ -811,10 +811,12 @@ fn spawn_menu(
     }
 
     // 2. CosmeticsPlayer default character with drag-rotation pivot (faces +Z toward camera).
+    // The batches only stand in for the figure of `lobby::figures::menu`.
     let player_root = commands
         .spawn((
             MenuEntity,
             Name::new("CosmeticsPlayer"),
+            MenuStage::default(),
             DragRotate::default(),
             Transform::from_translation(PLAYER_POS).with_rotation(Quat::from_rotation_y(PI)),
             Visibility::Visible,

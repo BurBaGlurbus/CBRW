@@ -26,4 +26,5 @@ pub mod steam;
 pub mod tables;
 mod text;
 pub mod transport;
+pub mod wardrobe;
 pub mod wire;

@@ -26,7 +26,7 @@ use fps_controller::{
         },
         loot::Loot,
         movement::OwnMovement,
-        outfit::Worn,
+        outfit::{Choice, Worn},
         packet::{
             CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, Delivery, HostPacket, PlayerId,
         },
@@ -488,6 +488,9 @@ impl Lobbies for Demo {
     fn invite(&mut self, _: PlayerId) -> bool {
         self.visit.is_some()
     }
+
+    /// Nothing belongs to anybody here. What everybody wears is made up.
+    fn wear(&mut self, _: Choice) {}
 }
 
 impl Link for Demo {

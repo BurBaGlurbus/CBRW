@@ -166,7 +166,9 @@ struct Question {
 /// The items of the players in a lobby.
 pub struct Lists {
     me: PlayerId,
-    /// This player has to be asked for again.
+    /// What this player wears, as soon as somebody has said it.
+    choice: Option<Choice>,
+    /// Steam has to be asked about it.
     is_own_wanted: bool,
     /// Lists that Steam has not seen yet, one for each player.
     unread: VecDeque<(PlayerId, Vec<u8>)>,
@@ -181,7 +183,8 @@ impl Lists {
     pub fn new(me: PlayerId) -> Self {
         Self {
             me,
-            is_own_wanted: true,
+            choice: None,
+            is_own_wanted: false,
             unread: VecDeque::new(),
             asked: None,
             own: Vec::new(),
@@ -189,12 +192,19 @@ impl Lists {
         }
     }
 
-    /// This player comes into a lobby. The clothes may have been changed with the original in the
-    /// meantime.
+    /// This player comes into a lobby. An item may have been sold in the meantime.
     pub fn start_again(&mut self) {
         self.unread.clear();
         self.read.clear();
         self.is_own_wanted = true;
+    }
+
+    /// This player wears something else.
+    pub fn wear(&mut self, choice: Choice) {
+        if self.choice != Some(choice) {
+            self.choice = Some(choice);
+            self.is_own_wanted = true;
+        }
     }
 
     /// Lets Steam read a list. Only the last one of every player counts.
@@ -232,9 +242,9 @@ impl Lists {
     }
 
     fn next_question(&mut self) -> Option<Question> {
-        let is_own = std::mem::take(&mut self.is_own_wanted);
-        let (owner, answer) = if is_own {
-            let Choice(items) = saved_choice();
+        let own = self.choice.filter(|_| self.is_own_wanted);
+        let (owner, answer) = if let Some(Choice(items)) = own {
+            self.is_own_wanted = false;
             let mut number = sys::k_SteamInventoryResultInvalid;
             // SAFETY: Steam copies the numbers during the call.
             let is_asked = unsafe {
@@ -260,7 +270,7 @@ impl Lists {
         };
         Some(Question {
             owner,
-            is_own,
+            is_own: own.is_some(),
             answer,
             since: Instant::now(),
         })
@@ -288,76 +298,5 @@ impl Lists {
             self.own = answer.signed().unwrap_or_default();
         }
         self.read.push((owner, Some(items)));
-    }
-}
-
-/// What this player has put on in the original. Unity keeps it in the registry, as a text with
-/// a zero at its end.
-#[cfg(windows)]
-fn saved_choice() -> Choice {
-    use std::ffi::c_void;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn RegGetValueW(
-            key: *mut c_void,
-            path: *const u16,
-            name: *const u16,
-            wanted: u32,
-            kind: *mut u32,
-            data: *mut c_void,
-            size: *mut u32,
-        ) -> i32;
-    }
-    /// `HKEY_CURRENT_USER`, `RRF_RT_REG_BINARY` and `ERROR_SUCCESS`.
-    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
-    const BYTES: u32 = 0x8;
-    const FOUND: i32 = 0;
-
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let path = wide(r"Software\Dani\Crab Game");
-    let name = wide("save_h2088338340");
-    let read = |data: *mut c_void, size: &mut u32| {
-        // SAFETY: both texts end with a zero, and Windows writes at most `size` bytes.
-        unsafe {
-            RegGetValueW(
-                CURRENT_USER as *mut c_void,
-                path.as_ptr(),
-                name.as_ptr(),
-                BYTES,
-                null_mut(),
-                data,
-                size,
-            )
-        }
-    };
-    let mut size = 0;
-    if read(null_mut(), &mut size) != FOUND {
-        return Choice::default();
-    }
-    let mut save = vec![0_u8; size as usize];
-    if read(save.as_mut_ptr().cast(), &mut size) != FOUND {
-        return Choice::default();
-    }
-    Choice::read(&String::from_utf8_lossy(&save))
-}
-
-#[cfg(not(windows))]
-fn saved_choice() -> Choice {
-    Choice::default()
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "reads the save of the original"]
-    fn the_save_of_the_original_is_found() {
-        let choice = saved_choice();
-        println!("{} of its places are filled", {
-            let Choice(items) = choice;
-            items.iter().filter(|&&item| item != 0).count()
-        });
     }
 }

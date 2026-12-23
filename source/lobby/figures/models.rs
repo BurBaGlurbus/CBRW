@@ -474,11 +474,19 @@ fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/models")
 }
 
+fn list() -> PathBuf {
+    folder().join("scene.json")
+}
+
+/// The importer has done its work, so that reading does not take long.
+pub fn are_imported() -> bool {
+    has_format(&list(), FORMAT)
+}
+
 /// Runs the importer if that has not happened yet, and reads its files.
 fn read() -> io::Result<Read> {
     let folder = folder();
-    let list = folder.join("scene.json");
-    if !has_format(&list, FORMAT) {
+    if !are_imported() {
         let status = python("import_models.py")
             .arg(crate::effect::game_data())
             .arg(&folder)
@@ -487,7 +495,7 @@ fn read() -> io::Result<Read> {
             return Err(io::Error::other("import_models.py failed"));
         }
     }
-    let contents: Contents = serde_json::from_slice(&fs::read(list)?)?;
+    let contents: Contents = serde_json::from_slice(&fs::read(list())?)?;
     let words = |name: &str| -> io::Result<Vec<[u8; 4]>> {
         Ok(fs::read(folder.join(name))?.as_chunks().0.to_vec())
     };
@@ -730,6 +738,22 @@ impl PartData {
     }
 }
 
+/// The only joint that moves a corner. The original runs with its quality level "Very Low", whose
+/// `skinWeights` are 1, and all of its figures leave that to the level (`m_Quality` 0). Unity
+/// then only looks at the largest weight. Its files name that one first.
+fn strongest(joints: [u16; 4], weights: [f32; 4]) -> u16 {
+    let joints = joints.into_iter().zip(weights);
+    let (joint, _) = joints.fold((0, 0.0), |best, (joint, weight)| {
+        if weight > best.1 {
+            (joint, weight)
+        } else {
+            best
+        }
+    });
+    joint
+}
+
+/// Bodies, clothes and crabs: everything that bends is made here.
 fn build_skin(vertices: &[SkinVertex], corners: Vec<u32>, has_relief: bool) -> Mesh {
     let float = |vertex: &SkinVertex, at: usize| {
         f32::from_le_bytes([vertex[at], vertex[at + 1], vertex[at + 2], vertex[at + 3]])
@@ -737,12 +761,13 @@ fn build_skin(vertices: &[SkinVertex], corners: Vec<u32>, has_relief: bool) -> M
     let joint = |vertex: &SkinVertex, at: usize| u16::from_le_bytes([vertex[at], vertex[at + 1]]);
     let mut plain: Vec<[f32; 8]> = Vec::with_capacity(vertices.len());
     let mut joints: Vec<[u16; 4]> = Vec::with_capacity(vertices.len());
-    let mut weights: Vec<[f32; 4]> = Vec::with_capacity(vertices.len());
     for vertex in vertices {
         plain.push(array::from_fn(|number| float(vertex, 4 * number)));
-        joints.push(array::from_fn(|number| joint(vertex, 32 + 2 * number)));
-        weights.push(array::from_fn(|number| float(vertex, 40 + 4 * number)));
+        let named = array::from_fn(|number| joint(vertex, 32 + 2 * number));
+        let weights = array::from_fn(|number| float(vertex, 40 + 4 * number));
+        joints.push([strongest(named, weights), 0, 0, 0]);
     }
+    let weights = vec![[1.0, 0.0, 0.0, 0.0]; vertices.len()];
     build_mesh(&plain, corners, has_relief)
         .with_inserted_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
@@ -885,6 +910,11 @@ impl Models {
         self.wardrobe.get(&item)
     }
 
+    /// Everything that can be worn.
+    pub fn garments(&self) -> impl Iterator<Item = &Garment> {
+        self.wardrobe.values()
+    }
+
     /// The first material of a garment.
     pub fn first_coat(&self, garment: &Garment) -> Option<&Coat> {
         let [Shape::Soft(Skin { parts, .. }) | Shape::Stiff(parts), _] = &garment.shapes;
@@ -1023,12 +1053,102 @@ pub fn read_player() -> Figure {
     read().unwrap().player
 }
 
+/// Where the corners of skins of the player are, if the skeleton stands as `pose` puts it: the
+/// place of every node.
+#[cfg(test)]
+pub fn read_corners(skins: &[&str], pose: impl Fn(&Figure) -> Vec<Mat4>) -> Vec<Vec3> {
+    let read = read().unwrap();
+    let nodes = pose(&read.player);
+    let mut corners = Vec::new();
+    for skin in skins.iter().map(|name| read.player.skin(name).unwrap()) {
+        let bones = skin.joints.iter().zip(&read.bind_poses[skin.poses]);
+        let bones: Vec<Mat4> = bones.map(|(&node, pose)| nodes[node] * *pose).collect();
+        for part in &read.meshes[skin.parts.clone()] {
+            let places = part.mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            let places = places.as_float3().unwrap().iter();
+            let joints = tests::only_joints(&part.mesh).unwrap();
+            let moved = places.zip(joints).map(|(&place, joint)| {
+                bones[usize::from(joint)].transform_point3(Vec3::from_array(place))
+            });
+            corners.extend(moved);
+        }
+    }
+    corners
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         super::{human::tests::check_stored_body, moves::Clip},
         *,
     };
+
+    /// A corner of a skin that hangs on these joints.
+    fn corner(joints: [u16; 4], weights: [f32; 4]) -> SkinVertex {
+        let mut corner = [0; 56];
+        for (number, (joint, weight)) in joints.into_iter().zip(weights).enumerate() {
+            corner[32 + 2 * number..][..2].copy_from_slice(&joint.to_le_bytes());
+            corner[40 + 4 * number..][..4].copy_from_slice(&weight.to_le_bytes());
+        }
+        corner
+    }
+
+    /// The joints of all corners, if each of them follows one alone.
+    pub fn only_joints(mesh: &Mesh) -> Option<Vec<u16>> {
+        let joints = mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)?;
+        let VertexAttributeValues::Uint16x4(joints) = joints else {
+            return None;
+        };
+        let weights = mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)?;
+        let VertexAttributeValues::Float32x4(weights) = weights else {
+            return None;
+        };
+        let alone = weights
+            .iter()
+            .all(|weights| *weights == [1.0, 0.0, 0.0, 0.0]);
+        alone.then(|| joints.iter().map(|joints| joints[0]).collect())
+    }
+
+    #[test]
+    fn each_corner_follows_its_strongest_joint() {
+        let corners = [
+            corner([5, 7, 9, 0], [0.3, 0.45, 0.25, 0.0]),
+            corner([4, 2, 0, 0], [0.75, 0.25, 0.0, 0.0]),
+            corner([3, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            // Between equals the first one counts.
+            corner([8, 6, 0, 0], [0.5, 0.5, 0.0, 0.0]),
+        ];
+        let mesh = build_skin(&corners, vec![0, 1, 2], false);
+        assert_eq!(only_joints(&mesh), Some(vec![7, 4, 3, 8]));
+    }
+
+    /// Everything that bends, with the number of its joints.
+    fn skins(read: &Read) -> Vec<&Skin> {
+        let figures = [&read.player, &read.crab].into_iter();
+        let garments = read.wardrobe.values().flat_map(|garment| &garment.shapes);
+        let garments = garments.filter_map(|shape| match shape {
+            Shape::Soft(skin) => Some(skin),
+            Shape::Stiff(_) => None,
+        });
+        let skins = figures.flat_map(|figure| &figure.skins).chain(garments);
+        skins.collect()
+    }
+
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn everything_that_bends_follows_single_joints() {
+        let read = read().unwrap();
+        let skins = skins(&read);
+        assert!(skins.len() > 100, "{}", skins.len());
+        for skin in skins {
+            for part in &read.meshes[skin.parts.clone()] {
+                let joints = only_joints(&part.mesh);
+                let joints = joints.unwrap_or_else(|| panic!("{} blends its joints", skin.name));
+                let last = joints.into_iter().max().map(usize::from);
+                assert!(last < Some(skin.joints.len()), "{}", skin.name);
+            }
+        }
+    }
 
     #[test]
     #[ignore = "reads the original's files"]

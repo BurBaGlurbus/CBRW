@@ -9,7 +9,7 @@ mod items;
 
 use super::lobby::{self, Lobbies, LobbyEvent, LobbyInfo, Search, Visibility, key};
 use super::loot::Loot;
-use super::outfit::Worn;
+use super::outfit::{Choice, Worn};
 use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId, short};
 use super::transport::{Connection, Incoming, Link};
 use crate::voice::wire as voice;
@@ -562,6 +562,10 @@ impl Lobbies for Steam {
                 friend,
             )
         }
+    }
+
+    fn wear(&mut self, choice: Choice) {
+        self.lists.wear(choice);
     }
 }
 
