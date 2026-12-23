@@ -1,7 +1,9 @@
 //! Shared PCM audio decoding, UI hover/scroll/click sound effects, and menu music handles.
 
+pub mod filters;
 pub mod loudspeaker;
 pub mod placed;
+pub mod reverb;
 
 use bevy::{
     audio::{PlaybackMode, Volume},

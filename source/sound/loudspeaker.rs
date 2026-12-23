@@ -37,7 +37,7 @@ use std::{
 const MONO: NonZeroU16 = NonZeroU16::new(1).unwrap();
 const STEREO: NonZeroU16 = NonZeroU16::new(2).unwrap();
 /// Samples per second of the mixer.
-const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
+pub(super) const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
 /// The other rate that sound devices usually have.
 const OTHER_RATE: NonZeroU32 = NonZeroU32::new(44_100).unwrap();
 /// So many samples are mixed at once (2.7 ms).
