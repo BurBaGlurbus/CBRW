@@ -3,8 +3,9 @@
 //! ([`Bones`]).
 
 use super::{
+    Backstage,
     eyes::Eyes,
-    models::{Figure, Joint, Part, Puppet, Workshop},
+    models::{Figure, Joint, Models, Part, Puppet, Workshop},
     players::OWN_FACE,
     skeleton::Skeleton,
 };
@@ -52,6 +53,31 @@ fn clip_of(motion: Motion) -> &'static str {
     }
 }
 
+fn build(models: &Models, commands: &mut Commands, root: Entity) -> Puppet {
+    let puppet = models.build(&models.crab, commands, root);
+    for skin in &models.crab.skins {
+        models.dress(skin, &puppet, commands, Part::put_on);
+    }
+    for thing in &models.crab.things {
+        models.hang(&thing.parts, commands, puppet.nodes[thing.node]);
+    }
+    puppet
+}
+
+/// Where a crab will come, it gets ready with the map.
+fn rehearse(
+    mut commands: Commands,
+    (workshop, facts): (Res<Workshop>, Res<MapFacts>),
+    stages: Query<Entity, Added<Backstage>>,
+) {
+    let Some(models) = workshop.models().filter(|_| facts.crab.is_some()) else {
+        return;
+    };
+    for stage in &stages {
+        build(models, &mut commands, stage);
+    }
+}
+
 fn appear(
     mut commands: Commands,
     workshop: Res<Workshop>,
@@ -67,17 +93,10 @@ fn appear(
     if !boss.is_there() || has_ended || !crabs.is_empty() {
         return;
     }
-    let (commands, crab) = (&mut commands, &models.crab);
     let root = (OfMap, Transform::default(), Visibility::default());
     let root = commands.spawn(root).id();
-    let puppet = models.build(crab, commands, root);
-    for skin in &crab.skins {
-        models.dress(skin, &puppet, commands, Part::put_on);
-    }
-    for thing in &crab.things {
-        models.hang(&thing.parts, commands, puppet.nodes[thing.node]);
-    }
-    if let Some(hips) = crab.node("Hips") {
+    let puppet = build(models, &mut commands, root);
+    if let Some(hips) = models.crab.node("Hips") {
         commands.entity(puppet.nodes[hips]).insert(CrabHips);
     }
     let eyes = Eyes::new(SIGHT, WIDEST_GLANCE);
@@ -158,7 +177,7 @@ fn pose(
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Update, appear.run_if(is_online))
+    app.add_systems(Update, (appear, rehearse).run_if(is_online))
         .add_systems(
             PostUpdate,
             pose.before(TransformSystems::Propagate).run_if(is_online),

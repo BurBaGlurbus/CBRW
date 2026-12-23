@@ -1,4 +1,7 @@
-use super::curve::{Key, value_at};
+use super::{
+    curve::{Key, value_at},
+    particles::Rehearsal,
+};
 use crate::sound::{PcmClip, decode_pcm_chunk};
 use avian3d::prelude::Position;
 use bevy::{
@@ -85,6 +88,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
     let imported = decode(&std::fs::read(cache)?)?;
     app.insert_resource(imported)
         .add_systems(Startup, prepare)
+        .add_systems(Update, rehearse)
         .add_systems(
             PostUpdate,
             (
@@ -143,6 +147,18 @@ fn prepare(
         material: materials.add(Color::WHITE),
     });
     commands.remove_resource::<Imported>();
+}
+
+/// The smoke of the first step would come late, because the renderer does not know it yet.
+fn rehearse(mut commands: Commands, bank: Res<Bank>, cameras: Query<(), Added<FpsCamera>>) {
+    if !cameras.is_empty() {
+        commands.spawn((
+            Rehearsal::default(),
+            Mesh3d(bank.mesh.clone()),
+            MeshMaterial3d(bank.material.clone()),
+            Transform::from_scale(Vec3::splat(1e-6)),
+        ));
+    }
 }
 
 #[derive(Component)]

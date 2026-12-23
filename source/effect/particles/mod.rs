@@ -53,7 +53,7 @@ struct Flash;
 
 /// Something that nobody sees and that only shows the renderer a material. It goes away soon.
 #[derive(Component, Debug)]
-#[require(Transform, Visibility, NoFrustumCulling, NotShadowCaster)]
+#[require(Transform, Visibility, NoFrustumCulling)]
 pub struct Rehearsal {
     left: f32,
 }
@@ -172,7 +172,7 @@ pub fn rehearse<'a>(
 ) {
     for surface in surfaces {
         let mesh = Mesh3d(meshes.add(draw::nothing(surface.cover)));
-        let mut mesh = commands.spawn((Rehearsal::default(), mesh));
+        let mut mesh = commands.spawn((Rehearsal::default(), mesh, NotShadowCaster));
         surface.coat.put_on(&mut mesh);
     }
 }
