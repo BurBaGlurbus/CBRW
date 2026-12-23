@@ -353,14 +353,14 @@ const SETTLING: u32 = 22;
 
 /// Where the recording's camera stood after 7.5, 12.5, 18.5, 19.5 and 0 seconds: the frame from
 /// which on ours stands there, the name of the picture, the place, and yaw and pitch in degrees.
-/// They were found with hundreds of features that our picture shares with a frame of the recording,
-/// and half of those lie within half a pixel of 1920.
+/// They were found with more than 700 features that our picture shares with a frame of the
+/// recording. Half of those lie within 0.4 pixels of 1920.
 const VIEWS: [(u32, &str, [f32; 3], f32, f32); 5] = [
-    (202, "bunks", [20.553, -15.204, 17.509], -174.182, -6.125),
-    (232, "door", [-2.93, -16.365, -17.353], -21.972, -3.954),
-    (262, "ceiling", [12.353, -10.043, -23.856], 165.687, 16.95),
-    (292, "screen", [10.757, -13.2, -8.411], -0.115, 9.053),
-    (335, "dorm", [-24.996, -16.367, 14.886], -58.67, -1.15),
+    (202, "bunks", [20.549, -15.193, 17.512], -174.17, -6.146),
+    (232, "door", [-2.927, -16.365, -17.351], -21.967, -3.956),
+    (262, "ceiling", [12.355, -10.043, -23.856], 165.686, 16.95),
+    (292, "screen", [10.76, -13.199, -8.411], -0.113, 9.052),
+    (335, "dorm", [-24.996, -16.367, 14.887], -58.67, -1.148),
 ];
 
 /// All that a preview with `--from` does.
@@ -412,7 +412,7 @@ fn preview(
     }
     // Where the recording's camera stood after 15 seconds, on its way from the snow.
     if (265..=294).contains(&tick) {
-        **camera = viewpoint::place([-12.227, -16.36, -28.273], 145.84, 6.492);
+        **camera = viewpoint::place([-12.169, -16.366, -28.244], 145.788, 6.497);
     }
     // Exercise the same interaction path as live input, only in preview mode.
     match tick {
