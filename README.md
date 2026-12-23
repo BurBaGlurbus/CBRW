@@ -57,7 +57,7 @@ CBRW/
     ├── settings/                # All 5 Crab Game settings tabs + live engine sync
     │   ├── config.rs            # GameSettings, KeyBindings, SettingsPlugin, JSON persistence
     │   └── ui.rs                # Gameplay, Controls, Graphics, Video, and Audio UI tabs
-    ├── net/                     # Crab Game's network protocol, without Bevy (library)
+    ├── net/                     # Crab Game's network protocol, without Bevy's schedules (library)
     │   ├── wire.rs, packet.rs   # Byte layout and every packet
     │   ├── transport.rs         # What the protocol needs of a network; a lobby in memory
     │   ├── steam.rs, lobby.rs   # The real thing: Steam lobbies and messages, server list
@@ -66,7 +66,7 @@ CBRW/
     │   ├── client.rs, round.rs  # One player: what they may do, and what they know of the round
     │   ├── movement.rs          # When movement is sent, and how that of others is smoothed
     │   └── host/                # The lobby owner: rounds, spawns, items, rules of all modes
-    ├── voice/                   # Voice chat, without Bevy (library)
+    ├── voice/                   # Voice chat, without Bevy's schedules (library)
     │   ├── wire.rs, session.rs  # Its messages, and who takes part
     │   ├── speech.rs            # Packing and unpacking of speech (Opus)
     │   ├── microphone.rs, ...   # Listens to the own voice and cleans it
@@ -126,7 +126,7 @@ The first time you open one of these windows, the program reads the pictures, so
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
 - **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone.
 - All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Money does not exist here.
-- **Voice chat**: hold `V` to speak, and those near you hear you, as you hear them. The microphone is only open in a lobby with voice chat while somebody else takes part, and nothing leaves this computer before you press the key. **Settings > Audio** changes the key, opens the line by voice instead, switches the microphone off, or makes you deaf to everybody (then you do not speak either). To mute one player, open the player list with `Tab` and click the three dots in their row.
+- **Voice chat**: hold `V` to speak, and those near you hear you, as you hear them. The program asks at its first start how it may use your microphone. The microphone is only open in a lobby with voice chat while somebody else takes part, and nothing leaves this computer before you press the key. **Settings > Audio** changes the key, opens the line by voice instead, switches the microphone off, or makes you deaf to everybody (then you do not speak either). To mute one player, open the player list with `Tab` and click the three dots in their row.
 - Everybody wears their Steam items. You wear what you have put on in the original; this program has no page to change it.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
 - The console says what happens on the way into a lobby: which map the host names, who is connected, and why a connection fails. `NOTES.md` ("The first test with the original") explains the lines.
@@ -187,8 +187,9 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, `--demo-winner`, or `--demo-wardrobe` (everything that can be worn) |
 | `--demo-outfits` | Everybody in the made-up lobby has clothes of their own |
 | `--demo-voices` | The guests of the made-up lobby babble, and so does your own made-up microphone. The real one stays closed |
-| `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4), and the frame limit is lifted. Automatic runs log how many frames per second each screen had, and what the game, the drawing and the graphics card spent their time on |
-| `--hidden` | The window stays invisible, for the previews and tours that write pictures |
+| `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4). In automatic runs neither the frame limit nor the display holds the frames back then. They log how many frames per second each screen had, and what the game, the drawing and the graphics card spent their time on |
+| `--hidden` | The window stays invisible and the program silent, for the previews and tours that write pictures |
+| `--record-sound` | A run with `--hidden` writes everything that would have been heard to `target/sound.wav` |
 | `--demo-monkey <minutes>` | An automatic player who presses random keys and buttons in made-up lobbies, while guests come and go, lines break and hosts vanish. Its window is invisible, and it changes no settings. The exit code is 0 if nothing went wrong |
 
 Pre-export all 67 maps at once with:
@@ -211,7 +212,7 @@ The tests of online play need neither Steam nor the game's files: `tests/net*.rs
 
 ## Using the player controller as a library
 
-The core physics controller, camera shake, settings, and everything of online play that needs no window (`net`, `online`) live in the `fps_controller` library crate (`source/lib.rs`):
+The core physics controller, camera shake, settings, and everything of online play that needs no window (`net`, `online`, `voice`) live in the `fps_controller` library crate (`source/lib.rs`):
 
 ```rust
 use fps_controller::player::controller::*;
