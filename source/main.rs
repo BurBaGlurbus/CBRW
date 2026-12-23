@@ -136,12 +136,14 @@ fn main() -> std::io::Result<()> {
 
 /// A new scene waits behind the black curtain for its shaders. Bevy prepares them on a quarter
 /// of the cores. On three quarters the first dorm is there about a quarter sooner, and the main
-/// menu in half the time. Nothing else has fewer threads for that.
+/// menu in half the time. Nothing else has fewer threads for that: Bevy itself leaves half of
+/// the cores to everything else, or all but eight if there are many.
 fn threads() -> TaskPoolPlugin {
+    let cores = bevy::tasks::available_parallelism();
     let mut options = TaskPoolOptions::default();
     options.async_compute.percent = 0.75;
     options.async_compute.max_threads = 6;
-    options.compute.min_threads = bevy::tasks::available_parallelism().div_ceil(2);
+    options.compute.min_threads = cores.div_ceil(2).max(cores.saturating_sub(8));
     TaskPoolPlugin {
         task_pool_options: options,
     }
