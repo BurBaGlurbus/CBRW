@@ -369,23 +369,16 @@ pub struct GameSettings {
     pub mic_setting: usize, // 0xD0 = 1 (0=Off, 1=HoldToUse, 2=VoiceActivation)
     pub deaf: bool,         // 0xD4 = false
 
+    /// `firstTimeOpeningGame`: the menu has not yet asked how the microphone is to be used.
+    pub first_start: bool,
+
     /// Set when Video -> Resolution "Apply" is clicked so resizing only happens on Apply.
     #[serde(skip)]
     pub pending_resolution_apply: bool,
+    /// Nobody plays. The random player goes through the settings, too, and what it does there
+    /// is not what the user wants, so nothing is saved.
     #[serde(skip)]
-    pub audience: Audience,
-}
-
-/// Who is at this program. The random player goes through the settings, too, and what it does
-/// there is not what the user wants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Audience {
-    #[default]
-    Player,
-    /// Nobody plays: a tour takes pictures. The file of the settings stays as it is.
-    Tour,
-    /// Nobody sees or hears anything either.
-    Nobody,
+    pub is_automatic: bool,
 }
 
 impl Default for GameSettings {
@@ -425,8 +418,10 @@ impl Default for GameSettings {
             mic_setting: 1,
             deaf: false,
 
+            first_start: true,
+
             pending_resolution_apply: false,
-            audience: Audience::Player,
+            is_automatic: false,
         }
     }
 }
@@ -454,9 +449,6 @@ impl GameSettings {
 
     /// `CurrentSettings.volume` (`0x1053D20`): `volume / 10.0`.
     pub fn master_volume(&self) -> f32 {
-        if self.audience == Audience::Nobody {
-            return 0.0;
-        }
         (self.volume as f32 / 10.0).clamp(0.0, 1.0)
     }
 
@@ -544,7 +536,7 @@ impl GameSettings {
 
     /// Where changes are kept.
     fn file(&self) -> Option<PathBuf> {
-        (self.audience == Audience::Player).then(Self::settings_path)
+        (!self.is_automatic).then(Self::settings_path)
     }
 
     pub fn save(&self) {
@@ -561,7 +553,7 @@ impl GameSettings {
 
     pub fn reset_to_defaults(&mut self) {
         *self = Self {
-            audience: self.audience,
+            is_automatic: self.is_automatic,
             ..Self::default()
         };
         if let Some(path) = self.file() {
@@ -655,7 +647,7 @@ fn apply_video_settings(
             || a == "--fx-preview"
             || a == "--lobby-preview"
     });
-    if preview_mode || settings.audience != Audience::Player {
+    if preview_mode || settings.is_automatic {
         return;
     }
     let Ok(mut win) = windows.single_mut() else {
@@ -903,16 +895,12 @@ mod tests {
     }
 
     #[test]
-    fn automatic_runs_keep_nothing_and_make_no_noise() {
+    fn automatic_runs_keep_nothing() {
         let mut settings = GameSettings::default();
         assert!(settings.file().is_some());
-        for audience in [Audience::Tour, Audience::Nobody] {
-            settings.audience = audience;
-            settings.reset_to_defaults();
-            assert_eq!(settings.audience, audience);
-            assert_eq!(settings.file(), None);
-        }
-        assert_eq!(settings.master_volume(), 0.0);
+        settings.is_automatic = true;
+        settings.reset_to_defaults();
+        assert_eq!(settings.file(), None);
     }
 
     #[test]

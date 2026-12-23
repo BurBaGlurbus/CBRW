@@ -3,7 +3,7 @@
 //! Architecture overview (`source/`):
 //! - `player/`   — First-person physics controller, noclip, camera shake, capsule mesh
 //! - `settings/` — 5-tab Crab Game settings (data/sync + interactive UI)
-//! - `sound/`    — Shared PCM clip decoding, UI click SFX, menu soundtrack handles
+//! - `sound/`    — Loudspeaker, shared PCM clip decoding, UI click SFX, menu soundtrack handles
 //! - `effect/`   — Movement smoke particles & footstep/slide/fall audio cues
 //! - `ui/`       — Main Menu (`level0`), TMP SDF text renderer, character preview
 //! - `world/`    — Winter Dorm sandbox (`dorm/`) & diagnostic test level (`test_level.rs`)
@@ -85,7 +85,8 @@ fn main() -> std::io::Result<()> {
         .set(bevy::pbr::PbrPlugin {
             add_default_deferred_lighting_plugin: false,
             ..default()
-        });
+        })
+        .disable::<bevy::audio::AudioPlugin>();
     #[cfg(not(debug_assertions))]
     app.set_error_handler(outlive_failed_commands);
     app.add_plugins((
@@ -105,6 +106,7 @@ fn main() -> std::io::Result<()> {
     );
 
     sound::install(&mut app);
+    sound::loudspeaker::open(&mut app, lobby::is_hidden());
     effect::install(&mut app)?;
 
     if test_level() {

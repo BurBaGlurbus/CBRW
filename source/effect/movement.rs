@@ -197,6 +197,8 @@ fn once(commands: &mut Commands, clip: &Handle<PcmClip>, volume: f32, speed: f32
     ));
 }
 
+type Loop<'a> = (Entity, &'a Sliding, Option<&'a mut AudioSink>);
+
 fn play(
     mut commands: Commands,
     bank: Res<Bank>,
@@ -205,10 +207,7 @@ fn play(
     mut slides: MessageReader<SlideStarted>,
     players: Query<(Entity, &Position, &FpsController)>,
     grass: Query<(), With<Grass>>,
-    (mut loops, master): (
-        Query<(Entity, &Sliding, Option<&mut AudioSink>)>,
-        Option<Res<GlobalVolume>>,
-    ),
+    (mut loops, master): (Query<Loop>, Option<Res<GlobalVolume>>),
 ) {
     let master = master.map_or(Volume::Linear(1.0), |master| master.volume);
     for step in steps.read() {
@@ -329,7 +328,7 @@ mod tests {
             .add_message::<Jumped>()
             .add_message::<SlideStarted>()
             .add_systems(Startup, prepare)
-            .add_systems(Update, (update_smoke, play).chain());
+            .add_systems(Update, (update_smoke, play, fall).chain());
         let w = app.world_mut();
         let floor = w.spawn(Grass).id();
         let mut player = FpsController::default();

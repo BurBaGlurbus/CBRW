@@ -38,7 +38,7 @@ use bevy::{
 };
 use fps_controller::{
     online::{Online, OnlineSystems},
-    settings::{Audience, GameSettings},
+    settings::GameSettings,
 };
 use kit::NeedsPointer;
 use pause::Pause;
@@ -158,9 +158,9 @@ pub fn install(app: &mut App) {
     if preview::is_wanted() || monkey::is_wanted() {
         pace::install(app);
     }
-    if audience() != Audience::Player {
+    if is_hidden() || is_preview_run() {
         let mut settings = app.world_mut().resource_mut::<GameSettings>();
-        settings.audience = audience();
+        settings.is_automatic = true;
     }
     let order = (
         WindowInput::Notices,
@@ -188,19 +188,10 @@ pub fn install(app: &mut App) {
     );
 }
 
-/// Nobody looks at the window of this run. It takes the same pictures as a visible one.
+/// Nobody sees the window of this run or hears its sounds. It takes the same pictures as a
+/// visible one.
 pub fn is_hidden() -> bool {
     monkey::is_wanted() || std::env::args_os().any(|arg| arg == "--hidden")
-}
-
-fn audience() -> Audience {
-    if is_hidden() {
-        Audience::Nobody
-    } else if is_preview_run() {
-        Audience::Tour
-    } else {
-        Audience::Player
-    }
 }
 
 #[cfg(test)]

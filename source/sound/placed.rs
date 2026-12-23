@@ -2,10 +2,10 @@
 //! from the side on which they are, and higher while they come closer. What they play is a clip
 //! or the voice of somebody who speaks right now.
 
-use super::PcmClip;
+use super::{PcmClip, loudspeaker};
 use crate::effect::curve::{Key, value_at};
 use bevy::{
-    audio::{AddAudioSource, GlobalVolume, Source},
+    audio::{GlobalVolume, Source},
     prelude::*,
 };
 use fps_controller::{
@@ -401,15 +401,13 @@ fn tune(
         } else {
             voice.tone.heard(&last_ear, place, velocity)
         });
-        // Bevy only applies it when a sound begins.
+        // It is only applied when a sound begins.
         if let Some(mut sink) = sink.filter(|_| master.is_changed()) {
             sink.set_volume(master.volume);
         }
     }
 }
 
-/// Not a part of [`tune`]: at the same time Bevy begins the new sounds, and one that is gone
-/// by then would end the program.
 fn end(mut commands: Commands, voices: Query<(Entity, &Voice)>) {
     for (entity, _) in voices.iter().filter(|(_, voice)| voice.is_over) {
         commands.entity(entity).try_despawn();
@@ -417,8 +415,8 @@ fn end(mut commands: Commands, voices: Query<(Entity, &Voice)>) {
 }
 
 pub fn install(app: &mut App) {
-    app.add_audio_source::<Track>()
-        .add_systems(PostUpdate, tune.after(TransformSystems::Propagate))
+    loudspeaker::add_source::<Track>(app);
+    app.add_systems(PostUpdate, tune.after(TransformSystems::Propagate))
         .add_systems(Last, end);
 }
 
@@ -484,7 +482,7 @@ mod tests {
         assert_eq!(velocity(Some(Vec3::ZERO), Vec3::X * 90.0, 0.01), Vec3::ZERO);
     }
 
-    /// Bevy begins the new sounds at the same time as they are tuned.
+    /// The new sounds begin at the same time as they are tuned.
     fn begin(mut commands: Commands, voices: Query<Entity, Added<Voice>>) {
         for voice in &voices {
             commands.entity(voice).insert(Name::new("begun"));

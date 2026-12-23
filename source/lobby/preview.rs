@@ -14,6 +14,7 @@ use super::{
     field::Typing,
     figures::{Dancer, Dyes, Fx, Workshop},
     hosting::Hosting,
+    is_hidden,
     journey::{self, Travel},
     monkey,
     notice::Notices,
@@ -1294,5 +1295,7 @@ fn be_quiet(mut settings: ResMut<GameSettings>) {
 }
 
 pub fn install(app: &mut App) {
-    app.add_systems(Startup, be_quiet).add_systems(Update, tour);
+    // A hidden one has no loudspeaker, but its sounds can be recorded.
+    app.add_systems(Startup, be_quiet.run_if(|| !is_hidden()))
+        .add_systems(Update, tour);
 }

@@ -1,9 +1,10 @@
 //! Shared PCM audio decoding, UI hover/scroll/click sound effects, and menu music handles.
 
+pub mod loudspeaker;
 pub mod placed;
 
 use bevy::{
-    audio::{AddAudioSource, PlaybackMode, Volume},
+    audio::{PlaybackMode, Volume},
     prelude::*,
 };
 use rodio::{Source, buffer::SamplesBuffer};
@@ -49,8 +50,7 @@ const PATIENCE: f32 = 10.0;
 #[derive(Component)]
 struct Waiting(f32);
 
-/// Bevy removes a sound at its end. Without a sound device none ever begins, and they would
-/// pile up.
+/// A sound goes at its end. Without a sound device none ever begins, and they would pile up.
 fn drop_unplayed(
     mut commands: Commands,
     time: Res<Time<Real>>,
@@ -73,9 +73,10 @@ fn drop_unplayed(
 
 /// Register the shared `PcmClip` audio source type and UI SFX cooldown state once.
 pub fn install(app: &mut App) {
-    app.add_audio_source::<PcmClip>()
-        .init_resource::<UiSfxCooldown>()
+    app.init_resource::<UiSfxCooldown>()
         .add_systems(Update, drop_unplayed);
+    loudspeaker::install(app);
+    loudspeaker::add_source::<PcmClip>(app);
     placed::install(app);
 }
 
