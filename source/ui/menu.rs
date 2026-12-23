@@ -75,7 +75,6 @@ const SNOW_NOISE_FREQ: f32 = 0.5;
 
 // MusicController (0x13ADFB0 / 0x13A9DC0 / 0x13AABB0) & ===AMBIENCE=== (#1648) constants.
 // MusicController.Start overwrites the 0.2 ctor default with CurrentSettings.music (0..1).
-// GlobalVolume already applies settings.master_volume() (AudioListener.volume).
 const MUSIC_VOL_SCALE: f32 = 0.75;
 const MUSIC_START_VOL: f32 = 0.02;
 const MUSIC_MENU_FADE_SECS: f32 = 1.0; // MenuUI.Start (0x12A47D0) -> PlaySong(2, 1.0)
@@ -1754,8 +1753,8 @@ fn update_music(
     mut last_music_vol: Local<Option<f32>>,
     mut last_amb_vol: Local<Option<f32>>,
 ) {
-    // GlobalVolume already applies settings.master_volume() (AudioListener.volume).
-    let duck = fade.audio_duck_factor();
+    // Bevy's GlobalVolume only counts when a sound begins, AudioListener.volume always does.
+    let duck = fade.audio_duck_factor() * settings.master_volume();
     let target_music = settings.music_volume() * MUSIC_VOL_SCALE;
     for (mut m, sink) in &mut music {
         if m.timer < m.fade_secs {

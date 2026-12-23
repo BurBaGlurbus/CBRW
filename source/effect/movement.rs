@@ -1,7 +1,12 @@
 use super::curve::{Key, value_at};
 use crate::sound::{PcmClip, decode_pcm_chunk};
 use avian3d::prelude::Position;
-use bevy::{asset::RenderAssetUsages, audio::Volume, mesh::PrimitiveTopology, prelude::*};
+use bevy::{
+    asset::RenderAssetUsages,
+    audio::{GlobalVolume, Volume},
+    mesh::PrimitiveTopology,
+    prelude::*,
+};
 use fps_controller::{controller::*, online::Online, shake::perlin_noise};
 use std::{io, path::PathBuf, process::Command};
 
@@ -200,8 +205,12 @@ fn play(
     mut slides: MessageReader<SlideStarted>,
     players: Query<(Entity, &Position, &FpsController)>,
     grass: Query<(), With<Grass>>,
-    mut loops: Query<(Entity, &Sliding, Option<&mut AudioSink>)>,
+    (mut loops, master): (
+        Query<(Entity, &Sliding, Option<&mut AudioSink>)>,
+        Option<Res<GlobalVolume>>,
+    ),
 ) {
+    let master = master.map_or(Volume::Linear(1.0), |master| master.volume);
     for step in steps.read() {
         burst(&mut commands, &bank, step.position);
         let on_grass = players
@@ -233,7 +242,8 @@ fn play(
         if volume <= 0. {
             commands.entity(id).despawn();
         } else if let Some(mut sink) = sink {
-            sink.set_volume(Volume::Linear(volume));
+            // Bevy only applies the master volume when a sound begins.
+            sink.set_volume(Volume::Linear(volume) * master);
         }
     }
     for (entity, _, c) in &players {
