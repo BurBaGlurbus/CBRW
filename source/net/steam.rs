@@ -4,6 +4,7 @@
 //! Steam calls back while [`Client::run_callbacks`] holds its locks, so the callbacks here
 //! only put a [`Notice`] into a queue and [`Steam::poll`] acts on it afterwards.
 
+mod belongings;
 mod crates;
 mod items;
 
@@ -13,6 +14,7 @@ use super::outfit::{Choice, Worn};
 use super::packet::{CHANNEL_FROM_HOST, CHANNEL_TO_HOST, Delivery, PlayerId, short};
 use super::transport::{Connection, Incoming, Link};
 use crate::voice::wire as voice;
+use belongings::Belongings;
 use bevy::log::{info, warn};
 use crates::Crates;
 use items::Lists;
@@ -67,8 +69,6 @@ enum Notice {
     Invited(u64),
     SessionRequest(SessionRequest),
     SessionFailed(SessionFailed),
-    /// Nobody has asked Steam yet what belongs to this player.
-    NoBelongings,
 }
 
 /// `LobbyChatUpdate_t`. The crate's own type panics when Steam sets two reasons at once.
@@ -151,9 +151,10 @@ struct Opening {
 
 /// The connection to the running Steam client.
 pub struct Steam {
-    /// These two go before the client, because they give Steam's answers back.
+    /// These three go before the client, because they give Steam's answers back.
     lists: Lists,
     crates: Crates,
+    belongings: Belongings,
     client: Client,
     messages: NetworkingMessages,
     notices: Notices,
@@ -227,6 +228,7 @@ impl Steam {
         Ok(Self {
             lists: Lists::new(me),
             crates: Crates::default(),
+            belongings: Belongings::default(),
             me,
             client,
             messages,
@@ -405,7 +407,6 @@ impl Lobbies for Steam {
                     }
                 }
                 Notice::Invited(lobby) => events.push(LobbyEvent::Invited { lobby }),
-                Notice::NoBelongings => events.push(LobbyEvent::Belongings(None)),
                 Notice::SessionRequest(request) => {
                     self.strangers.push((request, Instant::now()));
                 }
@@ -431,6 +432,7 @@ impl Lobbies for Steam {
         self.answer_requests();
         self.lists.update();
         self.crates.update();
+        events.extend(self.belongings.update(self.me));
         events
     }
 
@@ -568,7 +570,7 @@ impl Lobbies for Steam {
     }
 
     fn ask_belongings(&mut self) {
-        notify(&self.notices, Notice::NoBelongings);
+        self.belongings.ask();
     }
 
     fn wear(&mut self, choice: Choice) {
