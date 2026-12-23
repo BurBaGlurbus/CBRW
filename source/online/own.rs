@@ -65,8 +65,12 @@ fn rest(controller: &mut FpsController) {
     controller.use_gravity = false;
 }
 
+/// Not a second `ColliderDisabled` for somebody who is away already, see `set_solid`.
 fn leave_world(commands: &mut Commands, player: Entity, absent: Absent) {
-    commands.entity(player).insert((absent, ColliderDisabled));
+    commands
+        .entity(player)
+        .insert(absent)
+        .insert_if_new(ColliderDisabled);
 }
 
 impl OwnPlayerItem<'_, '_> {

@@ -561,7 +561,8 @@ impl Parts {
     }
 }
 
-/// Switches the colliders of a piece on or off.
+/// Switches the colliders of a piece on or off. A second `ColliderDisabled` in the place of the
+/// first would switch one on again: Avian 0.8 takes that for the end of the first.
 pub(super) fn set_solid(
     commands: &mut Commands,
     children: &Children,
@@ -573,7 +574,7 @@ pub(super) fn set_solid(
         if solid {
             child.try_remove::<ColliderDisabled>();
         } else {
-            child.try_insert(ColliderDisabled);
+            child.try_insert_if_new(ColliderDisabled);
         }
     }
 }
