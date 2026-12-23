@@ -11,35 +11,19 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     pbr_bindings,
     pbr_types,
-    shadows::fetch_directional_shadow,
     view_transformations::position_world_to_clip,
 };
 import CBRW::light::finish::{finish, to_written};
+import CBRW::light::shine::{ADDED, GLASS, PLAIN_REFLECTION, VEIL, shine};
+import CBRW::shadow::sun::sun_shadow;
 
 @if(DISTANCE_FOG)
 import bevy_pbr::render::mesh_view_bindings::fog;
 @if(SKINNED)
 import bevy_pbr::render::skinning;
 
-// `Shine` in `mod.rs`.
-struct Shine {
-    // `_SpecColor` of the "Specular setup", which has no metal.
-    specular: vec4<f32>,
-    has_specular: u32,
-    is_dull: u32,
-    mix: u32,
-    relief: f32,
-    occlusion: f32,
-    height: f32,
-}
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> shine: Shine;
 // How many lamps there are, and then three rows for each (`Lamp::rows` in `mod.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> lamps: array<vec4<f32>>;
-
-// `Mix` in `mod.rs`.
-const GLASS: u32 = 1u;
-const VEIL: u32 = 3u;
-const ADDED: u32 = 4u;
 
 // The units of `mod.rs`: a sun of this many lux and an ambient light of this many nits are as bright
 // as white is.
@@ -47,8 +31,6 @@ const SUN: f32 = 3135.6;
 const AMBIENT: f32 = 998.0;
 
 const PI: f32 = 3.1415927;
-// What everything that is no metal reflects from the front.
-const PLAIN_REFLECTION: f32 = 0.220916301;
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
@@ -180,20 +162,18 @@ fn shine_of(surface: Surface, sun: vec3<f32>, to_sun: vec3<f32>, to_eye: vec3<f3
     return sun * (surface.diffuse * diffuse * to_sun_up + specular * reflected);
 }
 
-// How much of a sun arrives. Another way to look into the shadow map only has to replace the call
-// in here.
+// How much of a sun arrives. No shadow falls on what lets light through.
 fn sun_arriving(number: u32, corner: Corner) -> f32 {
     let sun = &lights.directional_lights[number];
-    let is_shaded = ((*sun).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
+    let is_shaded = is_solid()
+        && ((*sun).flags & DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u
         && (mesh[corner.instance].flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
     if (!is_shaded) {
         return 1.0;
     }
-    let arriving = fetch_directional_shadow(
-        number, corner.place, normalize(corner.normal), -depth_of(corner.place), corner.position.xy);
     // The strength of the shadow travels where other colours keep their opacity.
     let strength = (*sun).color.a / SUN;
-    return mix(1.0 - strength, 1.0, arriving);
+    return mix(1.0 - strength, 1.0, sun_shadow(number, corner.place.xyz));
 }
 
 // Metres in front of the eye.

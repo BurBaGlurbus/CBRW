@@ -553,6 +553,7 @@ SCRIPTS = {
     124: "Shaker",
     134: "RedLightStatue",
     148: "ItemGun",
+    185: "OverrideShadowSettings",
     195: "ScrollingGroundCollider",
     231: "Dorm",
     232: "WaterSplash",

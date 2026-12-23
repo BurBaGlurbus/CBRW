@@ -8,16 +8,18 @@ use super::{
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
 };
-use crate::light::{self, Fog, Lamp, LitMaterial};
-use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
-use fps_controller::{
-    online::{
-        level::{BuiltLevel, Level, MadeOf, OfMap, PartKind, Parts, Piece},
-        map::MapFacts,
-        modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
-        things::{Target, Usable},
-    },
-    settings::{GameSettings, NoDynamicShadow},
+use crate::{
+    light::{self, Fog, Lamp, LitMaterial},
+    shadow::{FarShadows, SharpShadow},
+};
+use bevy::{
+    asset::RenderAssetUsages, ecs::system::SystemParam, light::NotShadowCaster, prelude::*,
+};
+use fps_controller::online::{
+    level::{BuiltLevel, Level, MadeOf, OfMap, PartKind, Parts, Piece},
+    map::MapFacts,
+    modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
+    things::{Target, Usable},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, fs, io, path::Path};
@@ -35,6 +37,8 @@ struct BatchData {
     /// Gets an outline when a player can use it.
     #[serde(default)]
     usable: bool,
+    #[serde(default)]
+    shadowless: bool,
 }
 
 /// `LightType` of Unity. No map has another kind that shines.
@@ -54,6 +58,8 @@ struct LightData {
     range: f32,
     /// How much of its light its shadows take away.
     shadow: f32,
+    /// Whether the edges of its shadows are soft.
+    is_soft: bool,
     /// Its shadows only show the way of the slab in Death From Above.
     below_slab: bool,
 }
@@ -88,6 +94,7 @@ struct SceneData {
     sky: [f32; 3],
     fog: Option<FogData>,
     lights: Vec<LightData>,
+    far_shadows: bool,
     batches: Vec<BatchData>,
     #[serde(default)]
     parts: Vec<PartData>,
@@ -100,6 +107,7 @@ struct Batch {
     part: Option<usize>,
     scroll: Option<Vec2>,
     usable: bool,
+    shadowless: bool,
 }
 
 /// A map that only has to be put into the world.
@@ -112,6 +120,7 @@ pub struct LoadedMap {
     ambient: Vec3,
     fog: Option<Fog>,
     lights: Vec<LightData>,
+    far_shadows: bool,
     textures: Vec<Image>,
     batches: Vec<Batch>,
     /// The other look of a part.
@@ -124,6 +133,7 @@ struct PartMesh {
     mesh: Handle<Mesh>,
     coat: Coat,
     usable: bool,
+    shadowless: bool,
 }
 
 /// What every copy of a part looks like.
@@ -199,6 +209,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
             part: data.part,
             scroll: data.scroll,
             usable: data.usable,
+            shadowless: data.shadowless,
         });
     }
     let open_looks = scene.parts.iter().enumerate();
@@ -219,6 +230,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         ambient: scene.ambient,
         fog: scene.fog.map(fog),
         lights: scene.lights,
+        far_shadows: scene.far_shadows,
         textures: textures.images,
         batches,
         open_looks,
@@ -254,6 +266,9 @@ impl LoadedMap {
     /// Puts everything into the world. It all has the marker [`OfMap`].
     pub fn spawn(self, commands: &mut Commands, assets: &mut MapAssets) {
         spawn_lights(commands, &self.lights);
+        if self.far_shadows {
+            commands.spawn((OfMap, FarShadows));
+        }
         self.spawn_unlit(commands, assets);
     }
 
@@ -283,6 +298,7 @@ impl LoadedMap {
                     mesh,
                     coat,
                     usable: batch.usable,
+                    shadowless: batch.shadowless,
                 });
                 continue;
             }
@@ -290,6 +306,9 @@ impl LoadedMap {
             coat.put_on(&mut entity);
             if let Some(speed) = batch.scroll {
                 entity.insert(Scroll(speed));
+            }
+            if batch.shadowless {
+                entity.insert(NotShadowCaster);
             }
         }
         for (part, look) in self.open_looks {
@@ -320,8 +339,8 @@ fn spawn_lights(commands: &mut Commands, lights: &[LightData]) {
         if sun.below_slab {
             entity.insert(FadingSun);
         }
-        if sun.below_slab || sun.shadow == 0.0 {
-            entity.insert(NoDynamicShadow);
+        if !sun.is_soft {
+            entity.insert(SharpShadow);
         }
     }
     for light in lights {
@@ -371,6 +390,9 @@ fn dress_pieces(
                 part.coat.put_on(&mut mesh);
                 if let Some(target) = target.filter(|_| part.usable) {
                     mesh.insert(Usable(target));
+                }
+                if part.shadowless {
+                    mesh.insert(NotShadowCaster);
                 }
             }
         });
@@ -475,16 +497,14 @@ fn paint_force_fields(
     }
 }
 
-/// The slab of Death From Above has a shadow on its way down.
-fn fade_shadows(
-    slabs: Query<&Slab>,
-    settings: Res<GameSettings>,
-    mut suns: Query<&mut DirectionalLight, With<FadingSun>>,
-) {
+/// The slab of Death From Above has a shadow on its way down. Without any strength it is not drawn
+/// at all (`shadow/mod.rs`).
+fn fade_shadows(slabs: Query<&Slab>, mut suns: Query<&mut DirectionalLight, With<FadingSun>>) {
     let shadow = slabs.iter().map(Slab::shadow).fold(0.0, f32::max);
     for mut sun in &mut suns {
-        sun.color.set_alpha(shadow);
-        sun.shadow_maps_enabled = shadow > 0.0 && settings.shadow_quality > 0;
+        if sun.color.alpha() != shadow {
+            sun.color.set_alpha(shadow);
+        }
     }
 }
 
@@ -550,6 +570,7 @@ mod tests {
             intensity,
             range: 8.0,
             shadow,
+            is_soft: true,
             below_slab: false,
         }
     }
@@ -561,10 +582,10 @@ mod tests {
         spawn_lights(&mut app.world_mut().commands(), &lights);
         app.world_mut().flush();
         let world = app.world_mut();
-        let mut suns = world.query::<(&DirectionalLight, &Transform, Has<NoDynamicShadow>)>();
-        let (sun, place, is_plain) = suns.single(world).unwrap();
+        let mut suns = world.query::<(&DirectionalLight, &Transform, Has<SharpShadow>)>();
+        let (sun, place, is_sharp) = suns.single(world).unwrap();
         assert_eq!(sun.color, Color::srgba(0.5, 0.25, 0.0, 0.25));
-        assert!(sun.shadow_maps_enabled && !is_plain);
+        assert!(!is_sharp);
         assert!(place.forward().distance(Vec3::NEG_Z) < 1e-6);
         let mut lamps = world.query::<(&Lamp, &Transform)>();
         let lamps: Vec<_> = lamps.iter(world).collect();
@@ -581,20 +602,19 @@ mod tests {
     #[test]
     fn the_sun_over_a_slab_has_no_shadows_of_its_own() {
         let mut app = app();
-        app.insert_resource(GameSettings::default())
-            .add_systems(Update, fade_shadows);
+        app.add_systems(Update, fade_shadows);
         let above = LightData {
+            is_soft: false,
             below_slab: true,
             ..light(1, 0.5, 1.0)
         };
         spawn_lights(&mut app.world_mut().commands(), &[above]);
         app.update();
         let world = app.world_mut();
-        // The settings do not switch them on either.
-        let mut suns = world.query_filtered::<&DirectionalLight, With<NoDynamicShadow>>();
+        let mut suns = world.query_filtered::<&DirectionalLight, With<SharpShadow>>();
         let sun = suns.single(world).unwrap();
+        // The strength is where other colours have their opacity.
         assert_eq!(sun.color, Color::srgba(0.5, 0.25, 0.0, 0.0));
-        assert!(!sun.shadow_maps_enabled);
     }
 
     #[test]

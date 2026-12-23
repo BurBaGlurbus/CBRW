@@ -3,16 +3,18 @@
 //! wrong by more than two of 255 steps.
 
 use super::{
-    Fog, HandMaterial, Lamp, LitMaterial, Mix, Shine, ambient, finish,
+    Fog, HandMaterial, Lamp, LitMaterial, Mix, ambient, finish,
     formula::{Arriving, Ways, fades, shown, to_light, to_written},
     in_hand, lit, sun,
 };
+use crate::shadow;
 use bevy::{
     app::PluginGroupBuilder,
     asset::RenderAssetUsages,
-    camera::visibility::NoFrustumCulling,
+    camera::visibility::{NoFrustumCulling, RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    light::Cascades,
     mesh::VertexAttributeValues,
     prelude::*,
     render::{
@@ -20,7 +22,8 @@ use bevy::{
         view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
     },
 };
-use std::f32::consts::FRAC_PI_6;
+use fps_controller::settings::GameSettings;
+use std::f32::consts::{FRAC_PI_6, PI};
 
 const TOLERANCE: f32 = 2.0 / 255.0;
 /// Seconds between two pictures, and until the shaders have to be ready.
@@ -29,11 +32,16 @@ const PATIENCE: f32 = 60.0;
 const PICTURE: &str = "target/light.png";
 
 const COLUMNS: usize = 8;
+const ROWS: usize = 6;
 /// Metres to the plates and between their middles.
 const DEPTH: f32 = 10.0;
 const GAP: f32 = 1.3;
-/// Half the width of a plate.
+/// Half the width of a plate, and of a wall that hides it.
 const HALF: f32 = 0.45;
+const WALL: f32 = 0.6;
+/// Half the width of a square on a plate, in pixels, and all of it.
+const EVEN: i32 = 24;
+const LINE: usize = 2 * EVEN as usize + 1;
 /// The hand's own camera sees as much, so that a plate in the hand is where it seems to be.
 const FIELD_OF_VIEW: f32 = 2.0 * FRAC_PI_6;
 
@@ -44,7 +52,7 @@ const SHADOW: f32 = 0.635;
 const TO_SUN: Vec3 = Vec3::new(0.35, 0.55, 1.0);
 const FOG: Fog = Fog {
     color: Vec3::new(0.3, 0.6, 0.9),
-    density: 0.03,
+    density: 0.012,
 };
 const LAMP: Lamp = Lamp {
     color: Vec3::new(0.5, 0.3, 0.1),
@@ -60,6 +68,45 @@ const SPOT: Lamp = Lamp {
 };
 const SPOT_PLACE: Vec3 = Vec3::new(4.0, 0.0, -5.0);
 
+/// What only the sun sees.
+const SHADE_LAYER: usize = 1;
+/// The filter of soft shadows looks so many texels to each side.
+const SOFTNESS: f32 = 3.5;
+
+/// What stands between a plate and the sun.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shade {
+    Nothing,
+    Wall,
+    /// A wall that hides the right half of the plate.
+    HalfWall,
+    /// A pane that lets half of what it does not reflect through.
+    Pane,
+}
+
+impl Shade {
+    /// How much of the sun stays away from the middle of a plate.
+    fn at(self, place: Vec3) -> f32 {
+        let share = match self {
+            Self::Nothing => 0.0,
+            Self::Wall => 1.0,
+            Self::HalfWall => 0.5,
+            // The opacity of the pane is 0.61, so it has the tenth of 16 steps.
+            Self::Pane => 10.0 / 16.0,
+        };
+        share * (1.0 - fading(place))
+    }
+}
+
+/// Shadows get lighter on the last fifth of the way to the end of the sphere that all of them are
+/// in.
+fn fading(place: Vec3) -> f32 {
+    let reach = GameSettings::default().shadow_max_distance();
+    let middle = 0.4 * (1.0 - FIELD_OF_VIEW / PI) * reach;
+    let away = place.distance(Vec3::NEG_Z * middle);
+    ((away - (reach - middle)) / (0.2 * reach) + 1.0).clamp(0.0, 1.0)
+}
+
 /// A plate, and what it should look like.
 #[derive(Clone)]
 struct Plate {
@@ -73,7 +120,9 @@ struct Plate {
     lean: Vec2,
     /// How many times farther away it is, and larger.
     away: f32,
-    is_shaded: bool,
+    shade: Shade,
+    /// Its colour is the same everywhere, and it is large enough for a square of [`EVEN`].
+    is_even: bool,
     /// The grey behind it, for what lets light through.
     behind: Option<f32>,
     is_in_hand: bool,
@@ -90,15 +139,17 @@ impl Plate {
             turn: Quat::IDENTITY,
             lean: Vec2::ZERO,
             away: 1.0,
-            is_shaded: false,
+            shade: Shade::Nothing,
+            is_even: false,
             behind: None,
             is_in_hand: false,
             corners: None,
         }
     }
 
-    /// The colour in its middle. What is behind it shines through as [`finish`] lets it.
-    fn expected(&self, place: Vec3) -> Vec3 {
+    /// The colour in its middle. What is behind it shines through as [`finish`] lets it. `shade`
+    /// is how much of the sun does not arrive.
+    fn expected(&self, place: Vec3, shade: f32) -> Vec3 {
         let normal = self.turn * Vec3::Z;
         let leaning = self.turn * self.lean.extend((1.0 - self.lean.length_squared()).sqrt());
         let from = |lamp: Lamp, at: Vec3| {
@@ -110,7 +161,7 @@ impl Plate {
         let arriving = Arriving {
             ambient: AMBIENT_COLOR,
             lamps: from(LAMP, LAMP_PLACE) + from(SPOT, SPOT_PLACE),
-            sun: SUN_COLOR * SUN_INTENSITY * if self.is_shaded { 1.0 - SHADOW } else { 1.0 },
+            sun: SUN_COLOR * SUN_INTENSITY * (1.0 - SHADOW * shade),
         };
         let ways = Ways {
             normal: leaning,
@@ -187,10 +238,13 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
         ("smooth", &smooth),
         ("gold", &gold),
     ] {
-        let plain = Plate::new(name, material.clone());
+        let plain = Plate {
+            is_even: name == "white",
+            ..Plate::new(name, material.clone())
+        };
         plates.push(plain.clone());
         plates.push(Plate {
-            is_shaded: true,
+            shade: Shade::Wall,
             ..plain.clone()
         });
         plates.push(Plate {
@@ -200,6 +254,7 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
         plates.push(Plate {
             turn: aside,
             away: 4.0,
+            is_even: false,
             ..plain
         });
     }
@@ -295,6 +350,22 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
     deep.material.extension.height = 0.2;
     deep.turn = Quat::from_rotation_y(0.7);
     plates.push(deep);
+
+    let shaded = |name, shade, away| Plate {
+        shade,
+        away,
+        ..Plate::new(name, white.clone())
+    };
+    plates.push(shaded("below a pane", Shade::Pane, 1.0));
+    plates.push(shaded("below an edge", Shade::HalfWall, 1.0));
+    // Most of the way to where the shadows end.
+    plates.push(shaded("far away", Shade::Wall, 7.0));
+    // The sun hardly touches it. It would have stripes if it stood in its own shadow.
+    plates.push(Plate {
+        turn: Quat::from_rotation_y(-1.1),
+        is_even: true,
+        ..Plate::new("steep", white)
+    });
     plates
 }
 
@@ -318,6 +389,7 @@ fn build(
     commands.spawn((
         sun(SUN_COLOR, SUN_INTENSITY, SHADOW),
         Transform::default().looking_to(-TO_SUN, Vec3::Y),
+        RenderLayers::from_layers(&[0, SHADE_LAYER]),
     ));
     commands.insert_resource(ambient(AMBIENT_COLOR));
     commands.insert_resource(ClearColor(Color::BLACK));
@@ -341,27 +413,16 @@ fn build(
         // All of them have normals and places in a texture.
         unreachable!("a plate has no tangents")
     });
-    let wall = meshes.add(Plane3d::new(Vec3::Z, Vec2::splat(HALF * 1.3)));
-    let nothing = LitMaterial {
-        base: StandardMaterial {
-            unlit: true,
-            base_color: Color::BLACK,
-            alpha_mode: AlphaMode::Premultiplied,
-            cull_mode: None,
-            ..default()
-        },
-        extension: Shine {
-            mix: Mix::Add,
-            ..default()
-        },
-    };
-    let nothing = materials.add(nothing);
+    let wall = meshes.add(Plane3d::new(Vec3::Z, Vec2::splat(WALL)));
+    let solid = materials.add(surface(Vec3::ONE, 0.0, 0.0));
+    let pane = materials.add(translucent(1.0, 0.5, 0.0, Mix::Glass));
 
     let mut placed = Vec::new();
     for (number, mut plate_of) in plates(&mut images).into_iter().enumerate() {
         let (column, row) = (number % COLUMNS, number / COLUMNS);
         let right = (column as f32 - (COLUMNS - 1) as f32 / 2.0) * GAP;
-        let place = Vec3::new(right, (3.0 - row as f32) * GAP - 0.5 * GAP, -DEPTH) * plate_of.away;
+        let up = ((ROWS - 1) as f32 / 2.0 - row as f32) * GAP;
+        let place = Vec3::new(right, up, -DEPTH) * plate_of.away;
         let transform = Transform::from_translation(place)
             .with_rotation(plate_of.turn)
             .with_scale(Vec3::splat(plate_of.away));
@@ -388,10 +449,22 @@ fn build(
                 Transform::from_translation(place * 1.02),
             ));
         }
-        if plate_of.is_shaded {
-            // Nobody sees what adds nothing, but the sun does.
-            let place = Transform::from_translation(place + TO_SUN.normalize());
-            commands.spawn((Mesh3d(wall.clone()), MeshMaterial3d(nothing.clone()), place));
+        if plate_of.shade != Shade::Nothing {
+            let aside = match plate_of.shade {
+                Shade::HalfWall => Vec3::X * WALL,
+                _ => Vec3::ZERO,
+            };
+            let above = (TO_SUN.normalize() + aside) * plate_of.away;
+            let material = match plate_of.shade {
+                Shade::Pane => pane.clone(),
+                _ => solid.clone(),
+            };
+            commands.spawn((
+                Mesh3d(wall.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(place + above).with_scale(Vec3::splat(plate_of.away)),
+                RenderLayers::layer(SHADE_LAYER),
+            ));
         }
         placed.push((plate_of, place));
     }
@@ -427,20 +500,41 @@ fn compare(
     plates: Res<Plates>,
     time: Res<Time>,
     cameras: Query<(&Camera, &GlobalTransform)>,
+    suns: Query<(&GlobalTransform, &Cascades)>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let Ok((camera, eye)) = cameras.single() else {
+    let (Ok((camera, eye)), Ok((sun, cascades))) = (cameras.single(), suns.single()) else {
         return;
     };
+    let shadow_map = cascades
+        .cascades
+        .values()
+        .next()
+        .and_then(|all| all.first());
     let mut worst = 0.0_f32;
     let mut lines = Vec::new();
     for (plate, place) in &plates.0 {
-        let expected = plate.expected(*place);
-        let found = camera
-            .world_to_viewport(eye, *place)
-            .ok()
-            .and_then(|at| mean_around(&picture.image, at));
-        let error = found.map_or(1.0, |found| (found - expected).abs().max_element());
+        let expected = plate.expected(*place, plate.shade.at(*place));
+        let middle = camera.world_to_viewport(eye, *place).ok();
+        let seen = |half| middle.and_then(|at| pixels_around(&picture.image, at, half));
+        let mean = |pixels: Vec<Vec3>| pixels.iter().sum::<Vec3>() / pixels.len() as f32;
+        // The holes in a shadow leave a pattern behind.
+        let half = if plate.shade == Shade::Pane { 24 } else { 2 };
+        let found = seen(half).map(mean);
+        let mut error = found.map_or(1.0, |found| (found - expected).abs().max_element());
+        if plate.is_even {
+            error = error.max(seen(EVEN).map_or(1.0, |pixels| unevenness(&pixels)));
+        }
+        if plate.shade == Shade::HalfWall {
+            let texel = shadow_map.map_or(1.0, |map| map.texel_size);
+            let metre = camera.world_to_viewport(eye, *place + Vec3::X).ok();
+            let pixels = metre
+                .zip(middle)
+                .map_or(1.0, |(end, start)| end.x - start.x);
+            let texels = sun.right().x / texel / pixels;
+            let ends = [plate.expected(*place, 0.0), plate.expected(*place, 1.0)];
+            error = seen(EVEN).map_or(1.0, |pixels| edge_error(middle_line(&pixels), ends, texels));
+        }
         worst = worst.max(error);
         let steps = |color: Vec3| color.to_array().map(|part| (part * 255.0).round() as i32);
         lines.push(format!(
@@ -464,17 +558,53 @@ fn compare(
     });
 }
 
-/// The mean of a few pixels, because the last step of the picture adds a little noise.
-fn mean_around(image: &Image, at: Vec2) -> Option<Vec3> {
-    let mut sum = Vec3::ZERO;
-    for x in -2..=2 {
-        for y in -2..=2 {
-            let at = at.floor().as_ivec2() + IVec2::new(x, y);
-            let color = image.get_color_at(at.x as u32, at.y as u32).ok()?;
-            sum += color.to_srgba().to_vec3();
-        }
-    }
-    Some(sum / 25.0)
+/// A square of pixels, line by line. The last step of the picture adds a little noise, so nobody
+/// asks for a single one.
+fn pixels_around(image: &Image, at: Vec2, half: i32) -> Option<Vec<Vec3>> {
+    let middle = at.floor().as_ivec2();
+    let square = (-half..=half).flat_map(|y| (-half..=half).map(move |x| IVec2::new(x, y)));
+    let pixels = square.map(|way| {
+        let at = middle + way;
+        let color = image.get_color_at(at.x as u32, at.y as u32).ok()?;
+        Some(color.to_srgba().to_vec3())
+    });
+    pixels.collect()
+}
+
+/// How far neighbours of a square with the half width [`EVEN`] differ.
+fn unevenness(pixels: &[Vec3]) -> f32 {
+    let lines = pixels.chunks(LINE);
+    let steps = lines.flat_map(|line| line.windows(2).map(|pair| (pair[1] - pair[0]).abs()));
+    steps.fold(0.0, |most, step| most.max(step.max_element()))
+}
+
+fn middle_line(pixels: &[Vec3]) -> &[Vec3] {
+    &pixels[EVEN as usize * LINE..][..LINE]
+}
+
+/// How wrong the colours across the edge of a soft shadow are. `ends` are the colours in the sun
+/// and in the shadow, and `texels` is how many texels of the shadow map one pixel is wide. Where
+/// exactly the edge is depends on where the texels lie.
+fn edge_error(line: &[Vec3], [lit, shaded]: [Vec3; 2], texels: f32) -> f32 {
+    let error = |shift: f32| {
+        let wrong = line.iter().enumerate().map(|(number, found)| {
+            let way = (number as f32 - EVEN as f32) * texels + shift;
+            (lit.lerp(shaded, beside_edge(way)) - found)
+                .abs()
+                .max_element()
+        });
+        wrong.fold(0.0, f32::max)
+    };
+    let shifts = (-40..=40).map(|step| step as f32 / 20.0);
+    shifts.map(error).fold(1.0, f32::min)
+}
+
+/// How dark it is so many texels inside of the edge of a shadow: the part of a tent over this
+/// place that stands in the shadow.
+fn beside_edge(texels: f32) -> f32 {
+    let left = (SOFTNESS - texels.abs()).max(0.0) / SOFTNESS;
+    let share = left * left / 2.0;
+    if texels < 0.0 { share } else { 1.0 - share }
 }
 
 pub fn is_wanted() -> bool {
@@ -487,7 +617,9 @@ pub fn run(plugins: PluginGroupBuilder) -> AppExit {
     app.add_plugins(plugins)
         .insert_resource(bevy::winit::WinitSettings::continuous());
     super::install(&mut app);
-    app.add_systems(Startup, build)
+    shadow::install(&mut app);
+    app.insert_resource(GameSettings::default())
+        .add_systems(Startup, build)
         .add_systems(Update, take_picture)
         .run()
 }

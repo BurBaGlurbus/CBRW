@@ -91,7 +91,9 @@ class Batches:
             material = paint or (bank_key, ptr["m_FileID"], ptr["m_PathID"])
             info, tiling = self.assets.material(*material)
             scroll = scroll_of(idx) if scroll_of else None
-            key = (part, *material, scroll is not None, usable)
+            # The shaders that light does not matter to have no pass for shadows.
+            has_shadow = bool(renderer["m_CastShadows"]) and not info.get("unlit")
+            key = (part, *material, scroll is not None, usable, has_shadow)
             if key not in self.infos:
                 self.infos[key] = dict(info)
                 if part is not None:
@@ -100,6 +102,8 @@ class Batches:
                     self.infos[key]["scroll"] = scroll
                 if usable:
                     self.infos[key]["usable"] = True
+                if not has_shadow:
+                    self.infos[key]["shadowless"] = True
             uv = tiled(uvs[inds], tiling)
             self.groups[key].append(np.hstack([pos, nrm, uv]).astype(np.float32))
             if part is None:
@@ -427,6 +431,8 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "sky": sky_color,
         "fog": fog,
         "lights": lights,
+        # Shadows reach farther here, whatever the player has set.
+        "far_shadows": bool(rules.owners_of("OverrideShadowSettings")),
         "batches": batches,
         "colliders": colliders,
         "parts": rules.parts,

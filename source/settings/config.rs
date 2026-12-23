@@ -10,10 +10,7 @@ use crate::controller::{FpsCamera, FpsSettings};
 use bevy::{
     anti_alias::fxaa::{Fxaa, Sensitivity},
     audio::{GlobalVolume, Volume},
-    light::{
-        CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
-        PointLightShadowMap, ShadowFilteringMethod,
-    },
+    light::{PointLightShadowMap, ShadowFilteringMethod},
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
     post_process::{
         bloom::{Bloom, BloomPrefilter},
@@ -519,13 +516,18 @@ impl GameSettings {
         format!("{w} x {h} @ {hz}Hz")
     }
 
-    /// Shadow map pixel size matching Unity `ShadowResolution` (`0..=3`).
-    pub fn dir_shadow_map_size(&self) -> usize {
-        match self.shadow_resolution {
-            0 => 512,
-            1 => 1024,
-            2 => 2048,
-            _ => 4096,
+    /// How many texels each picture of the sun's shadows is wide when the longer side of the game's
+    /// picture has this many pixels (Unity 2020.3, `UnityPlayer.dll` `0x5A3000`). Each step of the
+    /// setting below "Very High" halves it, and several cascades share one picture.
+    pub fn sun_shadow_size(&self, longest_side: u32) -> usize {
+        const TEXELS_FOR_A_PIXEL: f64 = 3.8;
+        let wanted = (f64::from(longest_side) * TEXELS_FOR_A_PIXEL) as usize;
+        let size = wanted.next_power_of_two() >> (3 - self.shadow_resolution.min(3));
+        let size = size.clamp(32, 4096);
+        if self.shadow_cascade_count() > 1 {
+            size / 2
+        } else {
+            size
         }
     }
 
@@ -537,17 +539,12 @@ impl GameSettings {
         }
     }
 
-    /// Shadow distance in meters (`0=Low, 1=Medium, 2=High, 3=Very High`).
+    /// `UpdateShadowDistance` (`0x1053170`): 40 m for each step, so there are no shadows with "Low".
     pub fn shadow_max_distance(&self) -> f32 {
-        match self.shadow_distance {
-            0 => 30.0,
-            1 => 65.0,
-            2 => 120.0,
-            _ => 240.0,
-        }
+        self.shadow_distance as f32 * 40.0
     }
 
-    /// `UpdateShadowCascades` (`0x1053080`): `param * 2` (clamped to `1..=4` for Bevy).
+    /// `UpdateShadowCascades` (`0x1053080`): `param * 2`, and no cascades are one picture.
     pub fn shadow_cascade_count(&self) -> usize {
         match self.shadow_cascades {
             0 => 1,
@@ -768,12 +765,7 @@ fn apply_video_settings(
 fn apply_graphics_settings(
     mut commands: Commands,
     settings: Res<GameSettings>,
-    mut dir_shadow_map: Option<ResMut<DirectionalLightShadowMap>>,
     mut point_shadow_map: Option<ResMut<PointLightShadowMap>>,
-    mut dir_lights: Query<
-        (&mut DirectionalLight, Option<&mut CascadeShadowConfig>),
-        Without<NoDynamicShadow>,
-    >,
     mut point_lights: Query<&mut PointLight, Without<NoDynamicShadow>>,
     mut cameras: Query<(
         Entity,
@@ -784,18 +776,11 @@ fn apply_graphics_settings(
 ) {
     let dirty = settings.is_changed()
         || cameras.iter().any(|(_, m, _, _)| m.is_added())
-        || dir_lights.iter_mut().any(|(l, _)| l.is_added())
         || point_lights.iter_mut().any(|l| l.is_added());
     if !dirty {
         return;
     }
 
-    if let Some(ref mut map) = dir_shadow_map {
-        let want = settings.dir_shadow_map_size();
-        if map.size != want {
-            map.size = want;
-        }
-    }
     if let Some(ref mut map) = point_shadow_map {
         let want = settings.point_shadow_map_size();
         if map.size != want {
@@ -804,28 +789,9 @@ fn apply_graphics_settings(
     }
 
     let shadows_on = settings.shadow_quality > 0;
-    let cascades: CascadeShadowConfig = CascadeShadowConfigBuilder {
-        num_cascades: settings.shadow_cascade_count(),
-        maximum_distance: settings.shadow_max_distance(),
-        ..default()
-    }
-    .into();
-    for (mut light, cfg) in &mut dir_lights {
-        light.shadow_maps_enabled = shadows_on;
-        if let Some(mut cfg) = cfg {
-            *cfg = cascades.clone();
-        }
-    }
     for mut light in &mut point_lights {
         light.shadow_maps_enabled = shadows_on;
     }
-
-    // Hardware 2x2 PCF matches Unity DX11's soft shadow filter without Bevy's expensive
-    // 9-tap software Gaussian filter; reserve Gaussian for Very High shadow resolution.
-    let filter = match (settings.shadow_quality, settings.shadow_resolution) {
-        (2, 3) => ShadowFilteringMethod::Gaussian,
-        _ => ShadowFilteringMethod::Hardware2x2,
-    };
 
     for (entity, managed, mut proj, fps_cam) in &mut cameras {
         if managed.apply_fov || fps_cam.is_some() {
@@ -834,7 +800,8 @@ fn apply_graphics_settings(
             }
         }
         let mut e = commands.entity(entity);
-        e.insert(filter);
+        // Only Bevy's own materials ask for it. The others have the filter of the original.
+        e.insert(ShadowFilteringMethod::Hardware2x2);
 
         // Anti-aliasing: Off removes Fxaa; x2/x4/x8 scales Fxaa sensitivity.
         match settings.anti_aliasing {
@@ -978,6 +945,32 @@ mod tests {
         assert_eq!(s.music, 5);
         assert!((s.master_volume() - 0.7).abs() < 1e-6);
         assert!((s.music_volume() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pictures_of_shadows_are_as_large_as_in_the_original() {
+        let with = |shadow_resolution, shadow_cascades| GameSettings {
+            shadow_resolution,
+            shadow_cascades,
+            ..default()
+        };
+        let sizes = |side| [0, 1, 2, 3].map(|step| with(step, 0).sun_shadow_size(side));
+        assert_eq!(sizes(1920), [1024, 2048, 4096, 4096]);
+        assert_eq!(sizes(1280), [1024, 2048, 4096, 4096]);
+        assert_eq!(sizes(2560), [2048, 4096, 4096, 4096]);
+        assert_eq!(sizes(0), [32; 4]);
+        // Two cascades share a picture of 4096 texels.
+        assert_eq!(with(2, 1).sun_shadow_size(1920), 2048);
+        assert_eq!(with(2, 2).sun_shadow_size(1920), 2048);
+
+        let distances = [0, 1, 2, 3].map(|shadow_distance| {
+            let settings = GameSettings {
+                shadow_distance,
+                ..default()
+            };
+            settings.shadow_max_distance()
+        });
+        assert_eq!(distances, [0.0, 40.0, 80.0, 120.0]);
     }
 
     #[test]

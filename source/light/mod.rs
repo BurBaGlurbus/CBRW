@@ -11,11 +11,15 @@ pub mod preview;
 
 pub use formula::finish;
 
+use crate::shadow::move_casters;
 use bevy::{
     asset::{AssetEventSystems, RenderAssetUsages, embedded_asset, uuid_handle},
     camera::visibility::VisibilitySystems,
     mesh::MeshVertexBufferLayoutRef,
-    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
+    pbr::{
+        ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+        MeshPipelineKey,
+    },
     prelude::*,
     render::{
         render_resource::{
@@ -38,6 +42,7 @@ const ROWS: usize = 3;
 /// Unity's vertex lights fall to 1 / 26 at the end of their range.
 const FADING: f32 = 25.0;
 const LAMPS: Handle<ShaderBuffer> = uuid_handle!("0b6f6a5e-52c1-4a0f-8d1b-5f1c3f1f7a40");
+const THIN: Handle<Shader> = uuid_handle!("7a1c55c2-3f0e-4d3b-9b39-64f1a0c8d2e7");
 
 /// A surface of the original. What Bevy's material has no name for is in [`Shine`]; of the other
 /// one the shader reads
@@ -101,7 +106,7 @@ impl<const IN_HAND: bool> Default for Shine<IN_HAND> {
     }
 }
 
-/// `Shine` of `standard.wesl`.
+/// `Shine` of `shine.wesl`.
 #[derive(ShaderType, Clone)]
 struct Numbers {
     specular: Vec4,
@@ -148,13 +153,29 @@ impl<const IN_HAND: bool> MaterialExtension for Shine<IN_HAND> {
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
+        layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
         if IN_HAND {
             descriptor.vertex.shader_defs.push("IN_HAND".into());
         }
+        move_casters(descriptor, layout, key.mesh_key)?;
+        make_holes(descriptor, key.mesh_key);
         Ok(())
+    }
+}
+
+/// The shadow of a sun has holes behind whatever lets light through.
+fn make_holes(descriptor: &mut RenderPipelineDescriptor, key: MeshPipelineKey) {
+    let thin = MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO | MeshPipelineKey::MAY_DISCARD;
+    if let Some(fragment) = &mut descriptor.fragment
+        && key.contains(thin)
+        // Some cards need Bevy's own shader for the depth. Glass is as good as solid there.
+        && !fragment
+            .shader_defs
+            .contains(&"UNCLIPPED_DEPTH_ORTHO_EMULATION".into())
+    {
+        fragment.shader = THIN;
     }
 }
 
@@ -191,7 +212,8 @@ pub fn sun(color: Vec3, intensity: f32, shadow: f32) -> DirectionalLight {
         // Nobody else asks for the opacity of a light.
         color: Color::srgba(red, green, blue, shadow),
         illuminance: SUN,
-        shadow_maps_enabled: shadow > 0.0,
+        // `shadow` switches them on, if the player wants them.
+        shadow_maps_enabled: false,
         ..default()
     }
 }
@@ -299,15 +321,23 @@ fn gather_lamps(
 
 /// Modules that other shaders import have to be there before them, and to stay.
 #[derive(Resource)]
-struct Library(#[expect(dead_code, reason = "keeps it loaded")] Handle<Shader>);
+struct Library(#[expect(dead_code, reason = "keeps them loaded")] [Handle<Shader>; 2]);
 
 pub fn install(app: &mut App) {
     embedded_asset!(app, "source", "finish.wesl");
+    embedded_asset!(app, "source", "shine.wesl");
     embedded_asset!(app, "source", "standard.wesl");
-    let library = app
-        .world()
-        .resource::<AssetServer>()
-        .load("embedded://CBRW/light/finish.wesl");
+    let server = app.world().resource::<AssetServer>();
+    let library = [
+        server.load("embedded://CBRW/light/finish.wesl"),
+        server.load("embedded://CBRW/light/shine.wesl"),
+    ];
+    let thin = Shader::from_wesl(include_str!("thin.wesl"), "embedded://CBRW/light/thin.wesl");
+    // It can only fail for a handle whose asset is gone.
+    let _ = app
+        .world_mut()
+        .resource_mut::<Assets<Shader>>()
+        .insert(&THIN, thin);
     app.insert_resource(Library(library))
         .add_plugins((
             MaterialPlugin::<LitMaterial>::default(),
@@ -337,6 +367,7 @@ mod tests {
             let line = format!("const {name}: f32 = {value:?};");
             assert!(shader.contains(&line), "{line}");
         }
+        let shader = include_str!("shine.wesl");
         for (name, mix) in [
             ("GLASS", Mix::Glass),
             ("VEIL", Mix::Veil),

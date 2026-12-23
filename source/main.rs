@@ -3,6 +3,7 @@
 //! Architecture overview (`source/`):
 //! - `player/`   — First-person physics controller, noclip, camera shake, capsule mesh
 //! - `settings/` — 5-tab Crab Game settings (data/sync + interactive UI)
+//! - `shadow/`   — Shadows of the sun as Unity draws them
 //! - `sound/`    — Loudspeaker, shared PCM clip decoding, UI click SFX, menu soundtrack handles
 //! - `light/`    — Unity's "Standard" shader in gamma space: surfaces, suns, lamps, and fog
 //! - `effect/`   — Movement smoke particles & footstep/slide/fall audio cues
@@ -16,6 +17,7 @@ mod light;
 mod lobby;
 mod map;
 mod settings;
+mod shadow;
 mod sound;
 mod ui;
 mod world;
@@ -76,6 +78,7 @@ fn main() -> std::io::Result<()> {
         world::test_level::test_push.run_if(not(resource_exists::<Online>)),
     );
 
+    shadow::install(&mut app);
     sound::install(&mut app);
     sound::loudspeaker::open(&mut app, lobby::is_hidden());
     light::install(&mut app);
