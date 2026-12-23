@@ -2,6 +2,8 @@
 //!
 //! An effect is an entity with one child for each of its systems. Every system lives in the
 //! axes of its emitter, and its particles share one mesh that is made anew in every frame.
+//! Where particles stay in the world when their emitter moves on, the effect stands at the
+//! middle of the world and [`Cloud::move_to`] moves the emitter.
 
 mod cloud;
 pub mod data;
@@ -39,6 +41,10 @@ const REHEARSAL: f32 = 2.0;
 pub struct Show {
     left: Option<f32>,
 }
+
+/// Runs all systems and makes their pictures. Whoever moves an emitter does it before.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Flow;
 
 /// What a mesh below a system shows of it.
 #[derive(Component, Debug, Clone, Copy)]
@@ -351,6 +357,7 @@ pub fn install(app: &mut App) {
                     .before(TransformSystems::Propagate),
                 (run, draw, shine)
                     .chain()
+                    .in_set(Flow)
                     .after(TransformSystems::Propagate)
                     .before(VisibilitySystems::VisibilityPropagate)
                     .before(AssetEventSystems),

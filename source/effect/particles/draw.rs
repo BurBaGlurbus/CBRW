@@ -23,6 +23,15 @@ pub struct Eye {
     pub reach: f32,
 }
 
+impl Eye {
+    /// The turn of a picture at a place that shows its front to the eye.
+    fn facing(&self, place: Vec3) -> Quat {
+        let away = place - self.place;
+        let up = self.turn * Vec3::Y;
+        Transform::IDENTITY.looking_to(away, up).rotation
+    }
+}
+
 /// A picture of one metre. Textures begin with their lowest line, as Unity's do.
 static PICTURE: LazyLock<Body> = LazyLock::new(|| Body {
     vertices: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
@@ -113,31 +122,36 @@ pub fn particles(
     let system = &*cloud.system;
     let look = system.look.as_ref()?;
     let (scale, turn, _) = emitter.to_scale_rotation_translation();
-    let axes = match look.alignment {
-        Alignment::View => eye.turn,
-        Alignment::World => Quat::IDENTITY,
-        Alignment::Carrier => turn,
-    };
+    let stretch = cloud.stretch();
     // A particle grows with its emitter, but along its own axes. The renderer will turn and
-    // stretch everything as the emitter is, so that is taken back here.
-    let turned = Mat3::from_quat(turn.inverse() * axes);
-    let size = Mat3::from_diagonal(scale);
-    let shape = Mat3::from_diagonal(scale.recip()) * turned * size;
-    let normals = size * turned;
+    // stretch everything as the emitter is, so that is taken back here. If the particles stay
+    // in the world, `emitter` stands for that and does nothing.
+    let along_own = Mat3::from_diagonal(scale);
+    let back = Mat3::from_quat(turn.inverse());
+    let into_mesh = Mat3::from_diagonal(scale.recip()) * back * Mat3::from_diagonal(stretch);
     let ahead = eye.turn * Vec3::NEG_Z;
 
     let mut sheet = Sheet::default();
     for particle in &cloud.particles {
         let mut size = particle.size_now(system);
         let body = look.body.as_ref().unwrap_or(&PICTURE);
+        let place = emitter.transform_point(particle.place);
         if look.body.is_none() {
-            let distance = (emitter.transform_point(particle.place) - eye.place).dot(ahead);
-            let largest = (size * scale).max_element();
+            let distance = (place - eye.place).dot(ahead);
+            let largest = (size * scale * stretch).max_element();
             size *= (eye.reach * distance / largest.max(1e-6)).clamp(0.0, 1.0);
         }
         if size.max_element() <= 0.0 {
             continue;
         }
+        let axes = Mat3::from_quat(match look.alignment {
+            Alignment::View => eye.turn,
+            Alignment::World => Quat::IDENTITY,
+            Alignment::Carrier => turn,
+            Alignment::Facing => eye.facing(place),
+        });
+        let shape = into_mesh * axes * along_own;
+        let normals = along_own * back * axes;
         let turn = particle.turn_now(system);
         let tint = cover.tint(particle.color_now(system));
         let first = sheet.places.len() as u32;
@@ -152,14 +166,17 @@ pub fn particles(
     sheet.mesh(cover)
 }
 
-/// The lines behind all particles of a cloud, seen from its emitter.
+/// The lines behind all particles of a cloud, seen from its emitter. They have only one width, so
+/// a stretched emitter makes them wider by the cube root of what it does to the space
+/// (`RenderJobCommon` of Unity's trails).
 pub fn tails(cloud: &Cloud, emitter: &GlobalTransform, eye: &Eye, cover: Cover) -> Option<Mesh> {
     let system = &*cloud.system;
     let tail = system.trail.as_ref()?;
     let eye = emitter.affine().inverse().transform_point3(eye.place);
+    let wider = cloud.stretch().element_product().abs().cbrt();
     let mut sheet = Sheet::default();
     for particle in &cloud.particles {
-        let size = particle.size_now(system).x;
+        let size = particle.size_now(system).x * wider;
         let tint = cover.tint(particle.color_now(system));
         let width = |share| tail.width.at(share, 0.0) * size;
         sheet.band(&particle.line(system), eye, width, |_| tint);
@@ -205,11 +222,14 @@ pub fn square() -> Mesh {
 #[cfg(test)]
 mod tests {
     use super::{
-        super::data::{Look, Value, tests::plain},
+        super::data::{
+            Look, System, Tail, Value,
+            tests::{plain, staying},
+        },
         *,
     };
     use bevy::mesh::VertexAttributeValues;
-    use std::sync::Arc;
+    use std::{f32::consts::FRAC_PI_2, sync::Arc};
 
     fn places(mesh: &Mesh) -> Vec<Vec3> {
         let Some(VertexAttributeValues::Float32x3(places)) =
@@ -218,6 +238,20 @@ mod tests {
             panic!("no places");
         };
         places.iter().copied().map(Vec3::from_array).collect()
+    }
+
+    fn look(alignment: &str) -> Look {
+        let text = format!(
+            r#"{{"mesh":null,"material":0,"alignment":"{alignment}","casts_shadows":false,
+            "takes_shadows":false}}"#
+        );
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn start(system: System) -> Cloud {
+        let mut cloud = Cloud::new(Arc::new(system));
+        cloud.run(0.01, Vec3::ZERO, &|_, _, _| None);
+        cloud
     }
 
     /// Twice the area of the first triangle, along its front.
@@ -230,14 +264,11 @@ mod tests {
 
     #[test]
     fn a_picture_faces_the_eye_however_its_emitter_stands() {
-        let mut system = plain();
-        system.size = vec![Value::always(0.5)];
-        let look = r#"{"mesh":null,"material":0,"alignment":"view","casts_shadows":false,
-            "takes_shadows":false}"#;
-        system.look = Some(serde_json::from_str::<Look>(look).unwrap());
-        let mut cloud = Cloud::new(Arc::new(system));
-        cloud.run(0.01, Vec3::ZERO, &|_, _, _| None);
-
+        let cloud = start(System {
+            size: vec![Value::always(0.5)],
+            look: Some(look("view")),
+            ..plain()
+        });
         let emitter = Transform::from_xyz(3.0, 0.0, 0.0)
             .with_rotation(Quat::from_euler(EulerRot::YXZ, 1.0, 2.0, 3.0))
             .with_scale(Vec3::splat(2.0));
@@ -262,6 +293,75 @@ mod tests {
         let mesh = particles(&cloud, &emitter, &near, Cover::Blend).unwrap();
         let edge = places(&mesh)[0].distance(places(&mesh)[1]) * 2.0;
         assert!((edge - 0.01 * toward.length()).abs() < 1e-4, "{edge}");
+    }
+
+    /// The dust of the train looks at the place of the eye, wherever that looks to.
+    #[test]
+    fn a_picture_can_look_at_the_place_of_the_eye() {
+        let place = Vec3::new(10.0, 2.0, -20.0);
+        let source = Transform::from_translation(place);
+        let system = System {
+            look: Some(look("facing")),
+            ..plain()
+        };
+        let cloud = start(staying(system, source));
+        let eye = Eye {
+            place: Vec3::new(1.0, 5.0, 0.0),
+            turn: Quat::IDENTITY,
+            reach: 1.0,
+        };
+        let world = GlobalTransform::IDENTITY;
+        let mesh = particles(&cloud, &world, &eye, Cover::Blend).unwrap();
+        let toward = eye.place - place;
+        assert!(front(&mesh).angle_between(toward) < 1e-3);
+    }
+
+    /// The wind of the maps stands on its back and is as large as (0.83, 0.83, 0.53).
+    #[test]
+    fn a_stretched_emitter_stretches_along_the_axes_of_the_world() {
+        let source = Transform {
+            translation: Vec3::NEG_Z * 10.0,
+            rotation: Quat::from_rotation_x(1.0),
+            scale: Vec3::new(1.0, 0.5, 0.25),
+        };
+        let system = System {
+            push: Value::always(100.0),
+            look: Some(look("view")),
+            trail: Some(Tail {
+                share: Value::always(1.0),
+                step: 0.1,
+                width: Value::always(2.0),
+                material: 0,
+            }),
+            ..plain()
+        };
+        let cloud = start(staying(system, source));
+        let world = GlobalTransform::IDENTITY;
+        let sides = |turn: Quat| {
+            let eye = Eye {
+                place: source.translation - turn * Vec3::NEG_Z * 50.0,
+                turn,
+                reach: 1.0,
+            };
+            let mesh = particles(&cloud, &world, &eye, Cover::Blend).unwrap();
+            let places = places(&mesh);
+            let tails = tails(&cloud, &world, &eye, Cover::Blend).unwrap();
+            let tails = self::places(&tails);
+            [
+                places[0].distance(places[1]),
+                places[1].distance(places[2]),
+                tails[0].distance(tails[1]),
+            ]
+        };
+        // From the front it is as wide as x and as high as y, from the right as wide as z.
+        for (turn, expected) in [
+            (Quat::IDENTITY, [1.0, 0.5, 1.0]),
+            (Quat::from_rotation_y(FRAC_PI_2), [0.25, 0.5, 1.0]),
+        ] {
+            for (found, expected) in sides(turn).into_iter().zip(expected) {
+                assert!((found - expected).abs() < 1e-4, "{found} not {expected}");
+            }
+        }
     }
 
     #[test]

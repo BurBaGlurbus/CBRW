@@ -1,8 +1,8 @@
 //! The particles of one system and how they move. Everything is seen from the emitter, which
-//! has gravity turned into its axes.
+//! has gravity turned into its axes, or from the world if the particles stay there.
 
 use super::{
-    data::{Outline, Shape, System, Value},
+    data::{Outline, Shape, System, Tail, Value},
     noise::wind,
 };
 use bevy::prelude::*;
@@ -13,6 +13,8 @@ use std::{array, collections::VecDeque, f32::consts::TAU, mem, sync::Arc};
 const LONGEST_STEP: f32 = 0.03;
 /// Unity dampens per frame of this rate.
 const DAMPEN_RATE: f32 = 60.0;
+/// Each system has its own part of the wind field, up to so many metres away.
+const FIELD: f32 = 100.0;
 
 /// What is up to chance for a particle. Its lot stays the same for all of its life.
 #[derive(Clone, Copy)]
@@ -73,12 +75,17 @@ pub struct Cloud {
     pub particles: Vec<Particle>,
     /// Whether new particles come.
     pub emits: bool,
+    /// The emitter, if the particles do not move with it ([`System::source`]).
+    source: Option<Transform>,
     /// Seconds of its own time since the first particle could come.
     time: f32,
     /// Seconds of its own time that it has to catch up with.
     past: f32,
     /// The part of the next particle that is ready.
     ready: f32,
+    /// Where its wind field begins, and how far that has moved on.
+    field: Vec3,
+    scrolled: f32,
     dice: fastrand::Rng,
 }
 
@@ -87,16 +94,43 @@ impl Cloud {
         Self::with_dice(system, fastrand::Rng::new())
     }
 
-    fn with_dice(system: Arc<System>, dice: fastrand::Rng) -> Self {
+    fn with_dice(system: Arc<System>, mut dice: fastrand::Rng) -> Self {
+        // Unity goes through as much of the past as the oldest particle has seen, so that a new
+        // cycle begins with the present (`ParticleSystem::ComputePrewarmStartParameters`).
+        let (time, past) = if system.has_past {
+            let past = system.life.most();
+            let cycles = (past / system.seconds).ceil();
+            (cycles * system.seconds - past, past)
+        } else {
+            (-system.delay, 0.0)
+        };
         Self {
-            time: -system.delay,
-            past: if system.has_past { system.seconds } else { 0.0 },
+            time,
+            past,
+            source: system.source(),
             system,
             particles: Vec::new(),
             emits: true,
             ready: 0.0,
+            field: Vec3::from_array(array::from_fn(|_| dice.f32() * FIELD)),
+            scrolled: 0.0,
             dice,
         }
+    }
+
+    /// Moves the emitter if its particles stay where they are. What has come before the first
+    /// frame has come from its first place.
+    pub fn move_to(&mut self, place: Vec3) {
+        if self.past <= 0.0
+            && let Some(source) = &mut self.source
+        {
+            source.translation = place;
+        }
+    }
+
+    /// How much the pictures are stretched along the axes of the world.
+    pub fn stretch(&self) -> Vec3 {
+        self.source.map_or(Vec3::ONE, |source| source.scale)
     }
 
     /// Whether nothing is there any more and nothing will come.
@@ -104,7 +138,7 @@ impl Cloud {
         !self.system.loops && self.time > self.system.seconds && self.particles.is_empty()
     }
 
-    /// Runs on. Gravity is an acceleration in the axes of the emitter.
+    /// Runs on. Gravity is an acceleration in the axes of the particles.
     pub fn run(&mut self, seconds: f32, gravity: Vec3, obstacles: &Obstacles) {
         let mut left = seconds * self.system.speed + mem::take(&mut self.past);
         while left > 0.0 {
@@ -112,10 +146,15 @@ impl Cloud {
             left -= step;
             self.time += step;
             let system = &*self.system;
+            if let Some(noise) = &system.noise {
+                self.scrolled += noise.scroll.at(self.share(self.time), 0.0) * step;
+            }
             let world = World {
                 gravity,
                 obstacles,
-                time: self.time,
+                axes: self.source.map_or(Quat::IDENTITY, |source| source.rotation),
+                field: self.field,
+                scrolled: self.scrolled,
             };
             self.particles
                 .retain_mut(|particle| particle.run(system, step, &world));
@@ -201,6 +240,18 @@ impl Cloud {
             (angle, None) => Vec3::Z * angle,
             (x, Some((y, z))) => Vec3::new(x, y, z),
         };
+        let color_time = if system.color_by_time {
+            share
+        } else {
+            chance(seed, Lot::Color, 0)
+        };
+        let axis = tumbling_axis(direction, place);
+        // The original also spreads new particles along the way of the emitter since the last
+        // frame. Here that would be a few centimetres in a box of 75 metres and more.
+        let (place, direction) = match &self.source {
+            Some(source) => (source.transform_point(place), source.rotation * direction),
+            None => (place, direction),
+        };
         let mut trail = VecDeque::new();
         if system.trail.is_some() {
             trail.push_back((0.0, place));
@@ -212,9 +263,9 @@ impl Cloud {
             place,
             speed: direction * system.push.at(share, chance(seed, Lot::Push, 0)),
             size,
-            color: system.color.at(chance(seed, Lot::Color, 0)),
+            color: system.color.at(color_time),
             aim,
-            axis: tumbling_axis(direction, place),
+            axis,
             angles,
             trail,
         }
@@ -286,8 +337,10 @@ fn anywhere(dice: &mut fastrand::Rng) -> Vec3 {
 struct World<'a> {
     gravity: Vec3,
     obstacles: &'a Obstacles<'a>,
-    /// Of the system.
-    time: f32,
+    /// Those in which the system gives its forces and winds.
+    axes: Quat,
+    field: Vec3,
+    scrolled: f32,
 }
 
 impl Particle {
@@ -314,17 +367,24 @@ impl Particle {
         }
         self.fly(system, seconds, world);
         if let Some(tail) = &system.trail {
-            let far = |(_, last): &(f32, Vec3)| last.distance(self.place) >= tail.step;
-            if self.trail.back().is_none_or(far) {
-                self.trail.push_back((self.age, self.place));
-            }
-            let oldest = self.age - self.tail_seconds(system);
-            // One point too old is still needed for the end of the line.
-            while self.trail.get(1).is_some_and(|(age, _)| *age <= oldest) {
-                self.trail.pop_front();
-            }
+            self.draw_on(tail, self.age - self.tail_seconds(system));
         }
         true
+    }
+
+    /// Adds a point to the line behind it and forgets those that are too old
+    /// (`TrailModule::Update`).
+    fn draw_on(&mut self, tail: &Tail, oldest: f32) {
+        // One point too old is still needed for the end of the line, unless there is no other.
+        // So a line that lasts for less than a step is never seen.
+        let next = |trail: &VecDeque<(f32, Vec3)>| trail.get(1).or(trail.front()).copied();
+        while next(&self.trail).is_some_and(|(age, _)| age <= oldest) {
+            self.trail.pop_front();
+        }
+        let far = |(_, last): &(f32, Vec3)| last.distance(self.place) >= tail.step;
+        if self.trail.back().is_none_or(far) {
+            self.trail.push_back((self.age, self.place));
+        }
     }
 
     fn fly(&mut self, system: &System, seconds: f32, world: &World) {
@@ -335,7 +395,7 @@ impl Particle {
         };
         self.speed += world.gravity * system.gravity.at(0.0, 0.0) * seconds;
         if let Some(force) = &system.force {
-            self.speed += vector(force, Lot::Force) * seconds;
+            self.speed += world.axes * vector(force, Lot::Force) * seconds;
         }
         let mut way = self.speed * seconds;
         if let Some(limit) = &system.limit {
@@ -350,7 +410,7 @@ impl Particle {
             }
         }
         if let Some(wind) = &system.wind {
-            way += vector(wind, Lot::Wind) * seconds;
+            way += world.axes * vector(wind, Lot::Wind) * seconds;
         }
         if let Some(outwards) = &system.outwards {
             let speed = outwards.at(share, chance(seed, Lot::Outwards, 0));
@@ -358,9 +418,8 @@ impl Particle {
         }
         if let Some(noise) = &system.noise {
             let strength = noise.strength.at(share, chance(seed, Lot::Noise, 0));
-            let scrolled = Vec3::splat(noise.scroll.at(0.0, 0.0) * world.time);
-            let swirl = wind(self.place * noise.frequency + scrolled);
-            way += swirl * strength / noise.frequency * seconds;
+            let place = self.place + world.field;
+            way += wind(place, noise.frequency, world.scrolled) * strength * seconds;
         }
         if let Some(collision) = system.collision {
             let radius = 0.5 * self.size_now(system).max_element() * collision.radius;
@@ -455,8 +514,8 @@ pub fn end_at(
 mod tests {
     use super::{
         super::data::{
-            Collision, Limit, Tail,
-            tests::{plain, shape},
+            Collision, Gradient, Limit, Noise,
+            tests::{plain, shape, staying},
         },
         *,
     };
@@ -523,6 +582,23 @@ mod tests {
         assert!((59..=61).contains(&cloud.particles.len()));
         run(&mut cloud, 1.0, NOTHING);
         assert!((59..=61).contains(&cloud.particles.len()));
+    }
+
+    /// The oldest particles of the snow on the win screen are older than one of its cycles.
+    #[test]
+    fn the_past_is_as_long_as_a_life_and_ends_with_a_cycle() {
+        let mut cloud = cloud(System {
+            rate: Value::always(20.0),
+            bursts: Vec::new(),
+            life: Value::always(7.0),
+            seconds: 5.0,
+            loops: true,
+            has_past: true,
+            ..plain()
+        });
+        cloud.run(0.0, Vec3::ZERO, NOTHING);
+        assert!((139..=141).contains(&cloud.particles.len()));
+        assert!((cloud.time - 10.0).abs() < 1e-3, "{}", cloud.time);
     }
 
     #[test]
@@ -657,17 +733,106 @@ mod tests {
     }
 
     #[test]
-    fn a_trail_is_as_long_as_its_time_allows() {
-        let mut tracer = cloud(System {
+    fn particles_that_stay_know_the_emitter_only_at_their_start() {
+        let source = Transform {
+            translation: Vec3::new(0.0, 50.0, 0.0),
+            rotation: Quat::from_rotation_y(TAU / 4.0),
+            scale: Vec3::new(1.0, 0.5, 2.0),
+        };
+        let mut block = shape(Outline::Box);
+        block.scale = Vec3::new(2.0, 8.0, 20.0);
+        let force = [Value::always(1.0), Value::always(0.0), Value::always(0.0)];
+        let system = System {
+            rate: Value::always(100.0),
+            bursts: Vec::new(),
+            shape: Some(block),
+            force: Some(force),
+            loops: true,
+            ..plain()
+        };
+        let mut cloud = cloud(staying(system, source));
+        assert_eq!(cloud.system.standing(), Transform::IDENTITY);
+        cloud.run(0.02, Vec3::ZERO, NOTHING);
+        cloud.move_to(Vec3::X * 1000.0);
+        cloud.run(0.98, Vec3::ZERO, NOTHING);
+        let (old, new): (Vec<_>, Vec<_>) = cloud
+            .particles
+            .iter()
+            .partition(|particle| particle.place.x < 500.0);
+        assert!((1..=2).contains(&old.len()) && new.len() > 90);
+        let half = |of: &dyn Fn(&Particle) -> f32| new.iter().map(|p| of(p)).fold(0.0, f32::max);
+        // The long side of the block lies along the x axis of the world and is stretched twice.
+        let long = half(&|particle| (particle.place.x - 1000.0).abs());
+        assert!((18.0..=20.0).contains(&long), "{long}");
+        let high = half(&|particle| particle.place.y.abs());
+        assert!((1.8..=2.0).contains(&high), "{high}");
+        // The push is turned with the emitter, but not stretched.
+        for particle in &new {
+            let expected = Vec3::NEG_Z * particle.age;
+            assert!(particle.speed.distance(expected) < 1e-3, "{particle:?}");
+        }
+    }
+
+    #[test]
+    fn a_colour_can_belong_to_the_time_of_the_system() {
+        let gradient = r#"{"colors":[[0,1,1,1],[1,1,1,1]],"alphas":[[0,1],[1,0]]}"#;
+        let mut cloud = cloud(System {
+            rate: Value::always(50.0),
+            bursts: Vec::new(),
+            seconds: 4.0,
+            loops: true,
+            color: serde_json::from_str::<Gradient>(gradient).unwrap(),
+            color_by_time: true,
+            ..plain()
+        });
+        run(&mut cloud, 3.0, NOTHING);
+        for particle in &cloud.particles {
+            let expected = 1.0 - (cloud.time - particle.age) / 4.0;
+            assert!((particle.color.w - expected).abs() < 0.01, "{particle:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_blows_as_strong_as_it_says_however_wide_its_swirls_are() {
+        for frequency in [0.1, 0.5, 2.0] {
+            let mut block = shape(Outline::Box);
+            block.scale = Vec3::splat(100.0);
+            let mut cloud = cloud(System {
+                bursts: vec![(0.0, Value::always(400.0))],
+                shape: Some(block),
+                noise: Some(Noise {
+                    strength: Value::always(0.5),
+                    frequency,
+                    scroll: Value::always(0.0),
+                }),
+                ..plain()
+            });
+            cloud.run(0.01, Vec3::ZERO, NOTHING);
+            let before: Vec<Vec3> = cloud.particles.iter().map(|p| p.place).collect();
+            cloud.run(0.02, Vec3::ZERO, NOTHING);
+            let ways = cloud.particles.iter().zip(&before);
+            let speeds = ways.map(|(p, before)| p.place.distance(*before) / 0.02);
+            let speed = speeds.sum::<f32>() / before.len() as f32;
+            assert!((0.25..1.0).contains(&speed), "{speed} at {frequency}");
+        }
+    }
+
+    fn tracer(share: f32) -> Cloud {
+        cloud(System {
             push: Value::always(500.0),
             trail: Some(Tail {
-                share: Value::always(0.0025),
+                share: Value::always(share),
                 step: 0.2,
                 width: Value::always(1.0),
                 material: 0,
             }),
             ..plain()
-        });
+        })
+    }
+
+    #[test]
+    fn a_trail_is_as_long_as_its_time_allows() {
+        let mut tracer = tracer(0.0025);
         run(&mut tracer, 0.5, NOTHING);
         let particle = &tracer.particles[0];
         let line = particle.line(&tracer.system);
@@ -675,5 +840,13 @@ mod tests {
         // 0.025 seconds of 10 are one and a half frames.
         let length: f32 = line.windows(2).map(|pair| pair[0].distance(pair[1])).sum();
         assert!((length - 12.5).abs() < 0.01, "{length}");
+    }
+
+    /// Like that of the dust beside the train, which would last for a hundredth of a frame.
+    #[test]
+    fn a_trail_that_is_shorter_than_a_frame_is_never_seen() {
+        let mut dust = tracer(0.00001);
+        run(&mut dust, 0.5, NOTHING);
+        assert_eq!(dust.particles[0].line(&dust.system).len(), 1);
     }
 }
