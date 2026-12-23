@@ -200,21 +200,26 @@ found with features (SIFT) that a frame and our picture share, whose places in t
 room follow from its geometry: between 788 and 1593 of them agree within 3 pixels of
 1920, half of these within 0.31 to 0.39. The field of view comes out as 85.0 degrees,
 and nothing is rolled. Mean difference of all pixels at 1280x720 / of squares of 16
-pixels, in 255ths, against the frame with the right matrix (see "The recording's
-colours and camera"), drawn in a window of 1920x1080:
+pixels, in 255ths, against the frame read with the right matrix (see "The recording's
+colours and camera"), both drawn at 2560x1440:
 
 | Picture | Second | With the light and the places of before | Now |
 |---|---|---|---|
-| `dorm.png` | 0 | 14.12 / 10.50 | 3.56 / 2.89 |
-| `bunks.png` | 7.5 | 29.85 / 24.48 | 3.27 / 2.57 |
-| `door.png` | 12.5 | 16.37 / 14.53 | 3.49 / 2.77 |
-| `snowball.png` | 15 | 20.81 / 16.47 | 4.37 / 3.53 |
-| `ceiling.png` | 18.5 | 13.84 / 9.29 | 3.47 / 2.56 |
-| `screen.png` | 19.5 | 16.48 / 12.33 | 3.57 / 2.48 |
+| `dorm.png` | 0 | 14.12 / 10.50 | 1.38 / 0.50 |
+| `bunks.png` | 7.5 | 29.85 / 24.48 | 1.45 / 0.54 |
+| `door.png` | 12.5 | 16.37 / 14.53 | 1.60 / 0.65 |
+| `snowball.png` | 15 | 20.81 / 16.47 | 2.71 / 1.60 |
+| `ceiling.png` | 18.5 | 13.84 / 9.29 | 1.88 / 0.66 |
+| `screen.png` | 19.5 | 16.48 / 12.33 | 1.99 / 0.76 |
 
-The ball in the hand is elsewhere at 15 s, because the player of the recording was
-running. Drawn at 2560x1440, as the recording was, the first picture is only 2.1 away:
-the darkness in corners reaches a number of pixels, not of metres.
+The mean colour of each picture is within 0.4 of the recording's (0.9 at 15 s), and 95 to
+99 % of the pixels are within 8 (93 % at 15 s). At 15 s the ball in the hand is elsewhere, because the
+player of the recording was running. The rest is the noise of the video, texts, and
+the word on the screen. The previews of the dorm are drawn in the recording's size,
+because the darkness in corners reaches a number of pixels, not of metres: in a window of
+1920x1080 the same pictures are 3.3 to 4.4 away. The frames have to be read with BT.601
+from the start (`ffmpeg ... -vf scale=2560:1440:in_color_matrix=bt601:in_range=tv:out_range=pc`).
+Corrected afterwards, the red lamps come out 17 too dark, because they were cut off at 255 before.
 
 The HUD uses a 1440-unit reference height, the supplied Jeff_good portrait,
 Snowball_icon and the Atkinson Hyperlegible and Share Tech Mono distance fields.

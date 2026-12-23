@@ -137,7 +137,7 @@ fn default_plugins(is_hidden: bool) -> bevy::app::PluginGroupBuilder {
         .set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Crab Game (CBRW)".into(),
-                resolution: (1920, 1080).into(),
+                resolution: window_size().into(),
                 visible: !is_hidden,
                 ..default()
             }),
@@ -155,6 +155,16 @@ fn default_plugins(is_hidden: bool) -> bevy::app::PluginGroupBuilder {
         })
         .set(threads())
         .disable::<bevy::audio::AudioPlugin>()
+}
+
+/// The dorm is compared with a recording of the original. Its corners are only as dark as there
+/// in a picture of the same size, because the original's shade reaches a number of pixels.
+fn window_size() -> (u32, u32) {
+    if std::env::args_os().any(|s| s == "--dorm-preview") {
+        (2560, 1440)
+    } else {
+        (1920, 1080)
+    }
 }
 
 /// A new scene waits behind the black curtain for its shaders. Bevy prepares them on a quarter
