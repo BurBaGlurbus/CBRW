@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     AppMode,
+    effect::picture::{self, Lens},
     map::scene::{self, LoadedMap, MapAssets},
     sound::placed::Spot,
     ui::{
@@ -21,7 +22,6 @@ use crate::{
     },
 };
 use bevy::{
-    core_pipeline::tonemapping::Tonemapping,
     picking::Pickable,
     post_process::dof::{DepthOfField, DepthOfFieldMode},
     prelude::*,
@@ -290,7 +290,7 @@ fn spawn_eye(mut commands: Commands) {
     commands.spawn((
         DespawnOnExit(AppMode::WinScreen),
         Eye::far(),
-        Camera3d::default(),
+        picture::camera(Lens::Stage),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
@@ -301,14 +301,10 @@ fn spawn_eye(mut commands: Commands) {
             ..default()
         }),
         focus(FAR_FOV),
-        // The profile "LobbyPP" has nothing but a depth of field.
         ManagedGraphicsCamera {
-            bloom_intensity: 0.0,
             apply_fov: false,
             allow_ao: false,
         },
-        Tonemapping::Linear,
-        Msaa::Off,
     ));
 }
 

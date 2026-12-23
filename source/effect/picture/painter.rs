@@ -1,0 +1,273 @@
+//! Steps that make one picture out of others, and what draws them.
+
+use super::numbers::Numbers;
+use bevy::{
+    core_pipeline::FullscreenShader,
+    ecs::system::SystemParam,
+    image::ToExtents,
+    prelude::*,
+    render::{
+        diagnostic::RecordDiagnostics,
+        extract_component::ComponentUniforms,
+        render_asset::RenderAssets,
+        render_resource::{
+            binding_types::{sampler, texture_2d, texture_2d_array, uniform_buffer},
+            *,
+        },
+        renderer::{RenderContext, RenderDevice},
+        texture::{GpuImage, TextureCache},
+        view::ViewTarget,
+    },
+    shader::ShaderDefVal,
+};
+
+/// The camera's picture is always of this kind, and so is everything that is made out of it.
+pub const PICTURE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// What a step reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Picture,
+    /// Several pictures of the same size behind each other.
+    Stack,
+}
+
+impl Input {
+    fn layout(self) -> BindGroupLayoutEntryBuilder {
+        let smooth = TextureSampleType::Float { filterable: true };
+        match self {
+            Self::Picture => texture_2d(smooth),
+            Self::Stack => texture_2d_array(smooth),
+        }
+    }
+}
+
+/// What a camera has drawn so far.
+pub struct Shot<'a> {
+    pub target: &'a ViewTarget,
+    /// Where its numbers are.
+    pub camera: u32,
+    pub size: UVec2,
+}
+
+/// A step that has not been prepared yet.
+pub struct Plan {
+    /// Tools that look into the graphics card show this.
+    pub name: &'static str,
+    /// The file in this folder, and the function in it.
+    pub shader: &'static str,
+    pub entry: &'static str,
+    pub switches: Vec<ShaderDefVal>,
+    pub reads: &'static [Input],
+}
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            name: "",
+            shader: "",
+            entry: "",
+            switches: Vec::new(),
+            reads: &[Input::Picture],
+        }
+    }
+}
+
+/// Makes one picture out of others. Its shader covers the whole picture.
+pub struct Step {
+    name: &'static str,
+    layout: BindGroupLayoutDescriptor,
+    pipeline: CachedRenderPipelineId,
+}
+
+/// Prepares steps when the program starts, so that the graphics card knows them behind the first
+/// curtain. None of them depends on what the player sets.
+#[derive(SystemParam)]
+pub struct Bench<'w> {
+    pipelines: Res<'w, PipelineCache>,
+    triangle: Res<'w, FullscreenShader>,
+    files: Res<'w, AssetServer>,
+}
+
+/// The camera's numbers and a sampler come first in every shader.
+fn layout(plan: &Plan) -> BindGroupLayoutDescriptor {
+    let mixing = sampler(SamplerBindingType::Filtering);
+    let own = [uniform_buffer::<Numbers>(true), mixing];
+    let entries: Vec<BindGroupLayoutEntry> = own
+        .into_iter()
+        .chain(plan.reads.iter().map(|input| input.layout()))
+        .zip(0..)
+        .map(|(entry, place)| entry.build(place, ShaderStages::FRAGMENT))
+        .collect();
+    BindGroupLayoutDescriptor::new(plan.name, &entries)
+}
+
+impl Bench<'_> {
+    pub fn prepare(&self, plan: Plan) -> Step {
+        let layout = layout(&plan);
+        let pipeline = RenderPipelineDescriptor {
+            label: Some(plan.name.into()),
+            layout: vec![layout.clone()],
+            vertex: self.triangle.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: self.files.load(file(plan.shader)),
+                shader_defs: plan.switches,
+                entry_point: Some(plan.entry.into()),
+                targets: vec![Some(PICTURE_FORMAT.into())],
+                ..default()
+            }),
+            ..default()
+        };
+        Step {
+            name: plan.name,
+            layout,
+            pipeline: self.pipelines.queue_render_pipeline(pipeline),
+        }
+    }
+}
+
+pub fn file(shader: &str) -> String {
+    format!("embedded://CBRW/effect/picture/{shader}.wesl")
+}
+
+/// Mixes neighbouring pixels, and repeats those at the edge.
+#[derive(Resource)]
+pub struct Samplers {
+    bilinear: Sampler,
+}
+
+impl FromWorld for Samplers {
+    fn from_world(world: &mut World) -> Self {
+        let device = world.resource::<RenderDevice>();
+        let bilinear = device.create_sampler(&SamplerDescriptor {
+            label: Some("bilinear"),
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..default()
+        });
+        Self { bilinear }
+    }
+}
+
+#[derive(SystemParam)]
+pub struct Painter<'w, 's> {
+    context: RenderContext<'w, 's>,
+    pipelines: Res<'w, PipelineCache>,
+    numbers: Res<'w, ComponentUniforms<Numbers>>,
+    samplers: Res<'w, Samplers>,
+    images: Res<'w, RenderAssets<GpuImage>>,
+    textures: ResMut<'w, TextureCache>,
+}
+
+impl Painter<'_, '_> {
+    pub fn is_ready(&self, step: &Step) -> bool {
+        self.pipelines.get_render_pipeline(step.pipeline).is_some()
+    }
+
+    pub fn image(&self, image: &Handle<Image>) -> Option<TextureView> {
+        Some(self.images.get(image)?.texture_view.clone())
+    }
+
+    /// Several canvases for this frame, each half as wide and high as the one before.
+    pub fn canvases(&mut self, name: &'static str, size: UVec2, count: u32) -> Vec<TextureView> {
+        let descriptor = TextureDescriptor {
+            label: Some(name),
+            size: size.to_extents(),
+            mip_level_count: count,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: PICTURE_FORMAT,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        let canvas = self.textures.get(self.context.render_device(), descriptor);
+        let view = |size| {
+            canvas.texture.create_view(&TextureViewDescriptor {
+                base_mip_level: size,
+                mip_level_count: Some(1),
+                ..default()
+            })
+        };
+        (0..count).map(view).collect()
+    }
+
+    /// What a shader sees: the camera's numbers, a sampler and `inputs`.
+    fn bind(
+        &self,
+        name: &'static str,
+        layout: &BindGroupLayoutDescriptor,
+        inputs: &[&TextureView],
+    ) -> Option<BindGroup> {
+        let sampler = self.samplers.bilinear.into_binding();
+        let own = [self.numbers.uniforms().binding()?, sampler];
+        let entries: Vec<BindGroupEntry> = own
+            .into_iter()
+            .chain(inputs.iter().map(|input| input.into_binding()))
+            .zip(0..)
+            .map(|(resource, binding)| BindGroupEntry { binding, resource })
+            .collect();
+        let layout = self.pipelines.get_bind_group_layout(layout);
+        let device = self.context.render_device();
+        Some(device.create_bind_group(name, &layout, &entries))
+    }
+
+    /// Fills all of `onto`. `camera` is where its numbers are.
+    pub fn draw(&mut self, step: &Step, camera: u32, inputs: &[&TextureView], onto: &TextureView) {
+        let onto = RenderPassColorAttachment {
+            view: onto,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations::default(),
+        };
+        let group = self.bind(step.name, &step.layout, inputs);
+        let pipeline = self.pipelines.get_render_pipeline(step.pipeline);
+        let (Some(pipeline), Some(group)) = (pipeline, group) else {
+            return;
+        };
+        let encoder = self.context.command_encoder();
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some(step.name),
+            color_attachments: &[Some(onto)],
+            ..default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[camera]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// Makes the camera's next picture out of its last one and `others`.
+    pub fn replace(&mut self, step: &Step, shot: &Shot, others: &[&TextureView]) {
+        let picture = shot.target.post_process_write();
+        let mut inputs = vec![picture.source];
+        inputs.extend(others);
+        self.draw(step, shot.camera, &inputs, picture.destination);
+    }
+
+    pub fn blacken(&mut self, picture: &TextureView) {
+        let black = RenderPassColorAttachment {
+            view: picture,
+            depth_slice: None,
+            resolve_target: None,
+            ops: Operations {
+                load: LoadOp::Clear(LinearRgba::BLACK.into()),
+                store: StoreOp::Store,
+            },
+        };
+        let encoder = self.context.command_encoder();
+        encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("blacken"),
+            color_attachments: &[Some(black)],
+            ..default()
+        });
+    }
+
+    /// The log of `--demo-crowd` says how long the graphics card needs for `work`.
+    pub fn time<R>(&mut self, name: &'static str, work: impl FnOnce(&mut Self) -> R) -> R {
+        let recorder = self.context.diagnostic_recorder();
+        let recorder = recorder.as_deref();
+        let span = recorder.time_span(self.context.command_encoder(), name);
+        let result = work(self);
+        span.end(self.context.command_encoder());
+        result
+    }
+}

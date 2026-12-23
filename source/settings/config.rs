@@ -15,10 +15,7 @@ use bevy::{
         PointLightShadowMap, ShadowFilteringMethod,
     },
     pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
-    post_process::{
-        bloom::{Bloom, BloomPrefilter},
-        motion_blur::MotionBlur,
-    },
+    post_process::motion_blur::MotionBlur,
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
@@ -655,8 +652,9 @@ impl GameSettings {
 #[derive(Component)]
 pub struct NoDynamicShadow;
 
-/// Marker on any 3D camera whose `Bloom`, `MotionBlur`, `SSAO`, `Fxaa`, and shadow filter
-/// should track `GameSettings` live.
+/// Marker on any 3D camera whose field of view, `MotionBlur`, `SSAO`, `Fxaa` and shadow filter
+/// should track `GameSettings` live. What else they do with its finished picture is in
+/// `source/effect/picture`.
 ///
 /// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
 /// everything with other shaders as soon as there is fog, and leaves it out until they are
@@ -664,8 +662,6 @@ pub struct NoDynamicShadow;
 #[derive(Component)]
 #[require(DistanceFog { color: Color::NONE, ..default() })]
 pub struct ManagedGraphicsCamera {
-    /// Base bloom intensity for `Fancy` mode (`Fast` uses half).
-    pub bloom_intensity: f32,
     /// Whether `GameSettings.fov` overrides this camera's perspective projection FOV.
     pub apply_fov: bool,
     /// Whether this scene uses Ambient Occlusion (`LobbyPP` `sa0#902` omits AO; `GamePP` enables it).
@@ -675,7 +671,6 @@ pub struct ManagedGraphicsCamera {
 impl Default for ManagedGraphicsCamera {
     fn default() -> Self {
         Self {
-            bloom_intensity: 0.15,
             apply_fov: true,
             allow_ao: true,
         }
@@ -860,37 +855,6 @@ fn apply_graphics_settings(
                     enabled: true,
                     edge_threshold: Sensitivity::Ultra,
                     edge_threshold_min: Sensitivity::Ultra,
-                });
-            }
-        }
-
-        // Bloom: PPController.SetBloom (0x12D0FF0) -> Off / Fast / Fancy
-        match settings.bloom {
-            0 => {
-                e.remove::<Bloom>();
-            }
-            1 => {
-                e.insert(Bloom {
-                    intensity: managed.bloom_intensity * 0.55,
-                    low_frequency_boost: 0.35,
-                    max_mip_dimension: 128,
-                    prefilter: BloomPrefilter {
-                        threshold: 1.0,
-                        threshold_softness: 0.5,
-                    },
-                    ..Bloom::OLD_SCHOOL
-                });
-            }
-            _ => {
-                e.insert(Bloom {
-                    intensity: managed.bloom_intensity,
-                    low_frequency_boost: 0.5,
-                    max_mip_dimension: 256,
-                    prefilter: BloomPrefilter {
-                        threshold: 1.0,
-                        threshold_softness: 0.5,
-                    },
-                    ..Bloom::OLD_SCHOOL
                 });
             }
         }

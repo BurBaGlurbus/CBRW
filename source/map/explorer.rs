@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     AppMode,
+    effect::picture::{self, Lens},
     lobby::{is_online, kit::NeedsKeys},
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
@@ -460,8 +461,7 @@ fn load_map_into_world(
         .id();
     commands.spawn((
         MapEntity,
-        Camera3d::default(),
-        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
+        picture::camera(Lens::Eyes),
         Camera {
             clear_color: ClearColorConfig::Custom(sky),
             ..default()
@@ -474,12 +474,7 @@ fn load_map_into_world(
         }),
         Transform::from_translation(active_map.spawn),
         FpsCamera::new(player),
-        ManagedGraphicsCamera {
-            bloom_intensity: 0.14,
-            apply_fov: true,
-            allow_ao: true,
-        },
-        Msaa::Off,
+        ManagedGraphicsCamera::default(),
     ));
 }
 

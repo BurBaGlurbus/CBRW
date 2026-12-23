@@ -20,6 +20,7 @@ mod world;
 
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use effect::picture::{self, Lens};
 use fps_controller::{
     online::{Online, OnlinePlugin},
     player::controller::{
@@ -196,12 +197,8 @@ fn spawn_player(mut commands: Commands, settings: Res<FpsSettings>) {
     if !test_level() {
         camera.insert((
             world::dorm::DormEntity,
-            ManagedGraphicsCamera {
-                bloom_intensity: 0.20,
-                apply_fov: true,
-                allow_ao: true,
-            },
-            Msaa::Off,
+            picture::camera(Lens::Eyes),
+            ManagedGraphicsCamera::default(),
         ));
         commands.entity(player).insert((
             world::dorm::DormEntity,

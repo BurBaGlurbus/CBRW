@@ -5,6 +5,7 @@
 
 use crate::{
     AppMode,
+    effect::picture::{self, Lens},
     lobby::{Panel, kit::NeedsPointer},
     map::MapPickerState,
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
@@ -863,7 +864,7 @@ fn spawn_menu(
     let cam_ctrl = MenuCameraCtrl::new();
     commands.spawn((
         MenuEntity,
-        Camera3d::default(),
+        picture::camera(Lens::Stage),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb(0.184, 0.661, 1.0)),
             ..default()
@@ -887,12 +888,9 @@ fn spawn_menu(
             max_depth: 50.0,
         },
         ManagedGraphicsCamera {
-            bloom_intensity: 0.15,
             apply_fov: false,
             allow_ao: false, // LobbyPP (sa0#902) does not run SSAO
         },
-        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
-        Msaa::Off,
     ));
 
     // 5. Snow ParticleSystem (#1684): static GPU-animated billboard Mesh (1 draw call, zero CPU uploads).

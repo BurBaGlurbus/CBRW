@@ -1,0 +1,13 @@
+// What all steps know about the camera and its picture (`numbers.rs`).
+
+struct Numbers {
+    // Where this frame's noise begins, and which of the pictures of noise it is.
+    noise_start: vec2<u32>,
+    noise_layer: u32,
+    // `Sizes::reach` in `bloom.rs`.
+    bloom_reach: f32,
+}
+
+@group(0) @binding(0) var<uniform> numbers: Numbers;
+// Mixes the four pixels around a place, and repeats those at the edge.
+@group(0) @binding(1) var bilinear: sampler;
