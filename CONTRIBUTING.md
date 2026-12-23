@@ -48,7 +48,7 @@ For rendering changes, also run `cargo run --release -- --dorm-preview`. Include
 
 For movement changes, run `cargo test --release --test sim -- --nocapture` and describe which original behavior or measurement the change targets. Keep raw measurements and source observations in `NOTES.md`.
 
-For online play, run the tests `net`, `net_session`, `net_host`, `online` and `online_modes`, and look at the change with `cargo run --release -- --lobby-preview --demo-mode <number>`, which needs neither Steam nor other people. After larger changes let `cargo run -- --demo-monkey 15` run beside your work: it plays at random and stops at the first panic. Try it on Steam only in a private lobby with people who agreed to it. Hosts of the original ban automatically for some packets (see "What a guest has to know" in `NOTES.md`); never remove the checks that keep this client from sending them, and never make it pass for an unchanged original.
+For online play, run the tests `net`, `net_session`, `net_host`, `online`, `online_modes` and `online_doors`, and look at the change with `cargo run --release -- --lobby-preview --demo-mode <number>`, which needs neither Steam nor other people. After larger changes let `cargo run -- --demo-monkey 15` run beside your work: it plays at random and stops at the first panic. Try it on Steam only in a private lobby with people who agreed to it. Hosts of the original ban automatically for some packets (see "What a guest has to know" in `NOTES.md`); never remove the checks that keep this client from sending them, and never make it pass for an unchanged original.
 
 ## Where changes belong
 
@@ -57,7 +57,7 @@ For online play, run the tests `net`, `net_session`, `net_host`, `online` and `o
 - `source/player/capsule_mesh.rs` contains the Unity capsule collider mesh.
 - `source/settings/config.rs` and `source/settings/ui.rs` contain settings state, engine sync, persistence, and the 5-tab Settings UI.
 - `source/sound/mod.rs` contains shared PCM decoding, UI click SFX, and menu audio handles.
-- `source/sound/loudspeaker.rs` mixes all sounds and follows the sound device that the system uses. `source/sound/placed.rs` contains sounds that have a place in the world.
+- `source/sound/loudspeaker.rs` mixes all sounds and follows the sound device that the system uses. `source/sound/placed.rs` contains sounds that have a place in the world, `filters.rs` and `reverb.rs` what rooms and walls do to them, and `listener.rs` what water does.
 - `source/effect/movement.rs` contains imported movement audio and smoke particle effects.
 - `source/effect/particles/` runs Unity's particle systems and trails, `source/effect/curve.rs` its curves.
 - `source/ui/menu.rs` contains the Main Menu (`level0`) scene, character preview, snow, and TMP SDF text renderer.
@@ -66,12 +66,13 @@ For online play, run the tests `net`, `net_session`, `net_host`, `online` and `o
 - `source/world/dorm/` (`mod.rs`, `hud.rs`, `surface.wesl`) contains the winter Dorm scene, HUD, and relief shader.
 - `source/world/test_level.rs` contains the diagnostic movement test level.
 - `source/map/explorer.rs` contains the picker UI for all 67 maps, Pause Menu, and live HUD.
-- `source/map/scene.rs` puts an imported map into the world, `source/map/paint.rs`, `glass.rs` and `shield.rs` contain its materials.
+- `source/map/scene.rs` puts an imported map into the world. `paint.rs`, `shield.rs`, `sky.rs`, `water.rs` and `grass.rs` contain its materials, `air.rs` its snow and dust, `screen.rs` its films, and `sounds/` what is heard there.
+- `source/light/` contains Unity's light and fog, which every material ends with (`finish.wesl`), and `source/shadow/` the shadows of the sun. `source/effect/picture/` contains what is done to the whole picture afterwards.
 - `source/net/` contains the network protocol without any of the game around it: packets (`packet.rs`), Steam (`steam.rs`), a player's side (`client.rs`, `session.rs`, `round.rs`) and the host's side with the rules of all modes (`host/`). Positions keep Unity's axes here.
 - `source/voice/` contains the voice chat without any of the game around it: its messages (`wire.rs`), who takes part (`session.rs`), the own microphone (`microphone.rs`, `clean.rs`), Opus (`speech.rs`) and the voices of the others (`playback.rs`). No test and no automatic run may open a real microphone; `Microphone::pretend` stands in for it.
 - `source/online/` connects that protocol to the running game: bodies, items, attacks, the camera, and the moving parts of every mode (`modes/`). It needs no window, so the tests can run it.
 - `source/lobby/` contains what is seen and heard of online play: windows, HUD (`hud/`), figures (`figures/`), effects and music (`effects/`), the stand-in for Steam (`demo.rs`), the tour (`preview.rs`), the random player (`monkey.rs`) and what automatic runs log about their frames (`pace.rs`).
-- `importers/` (`import_menu.py`, `import_dorm.py`, `import_map.py`, `import_fx.py`, `import_models.py`, `import_online.py`) converts data from the local Unity installation into `target/`. The `map_*.py` files read the rules and signs of a map, the `unity_*.py` files Unity's formats.
+- `importers/` (`import_menu.py`, `import_dorm.py`, `import_map.py`, `import_fx.py`, `import_models.py`, `import_online.py`) converts data from the local Unity installation into `target/`. The `map_*.py` files read the rules, signs, sky, grass, air, screens, doors and sounds of a map, the `unity_*.py` files Unity's formats. `check_sky.py` compares pictures of the sky with the game's files.
 - `tests/sim.rs` contains deterministic movement checks. `tests/net*.rs` play whole games between a host and up to seven players in one process, `tests/online*.rs` run the game's schedules without a window.
 
 Prefer small, focused pull requests. Explain the evidence for a fidelity change, keep unrelated formatting changes out of the diff, and update tests or notes when behavior changes. Do not commit proprietary Crab Game binaries, decoded asset dumps, recordings or copied source code. Contributors should work from a legally obtained local installation and submit original code or permitted assets.

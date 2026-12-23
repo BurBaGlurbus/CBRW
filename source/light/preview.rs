@@ -8,7 +8,10 @@ use super::{
     in_hand, lit, sun,
 };
 use crate::{
-    map::water::{self, Liquid, WaterMaterial},
+    map::{
+        shield::{self, ShieldMaterial},
+        water::{self, Liquid, WaterMaterial},
+    },
     shadow,
 };
 use bevy::{
@@ -78,6 +81,9 @@ const SHADE_LAYER: usize = 1;
 /// The filter of soft shadows looks so many texels to each side.
 const SOFTNESS: f32 = 3.5;
 
+/// What the player sees of the wall of light that throws a shadow. It is in the middle of a step.
+const LIGHT_OPACITY: f32 = 0.3;
+
 /// What stands between a plate and the sun.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Shade {
@@ -87,6 +93,8 @@ enum Shade {
     HalfWall,
     /// A pane that lets half of what it does not reflect through.
     Pane,
+    /// A wall of light.
+    Light,
 }
 
 impl Shade {
@@ -98,6 +106,8 @@ impl Shade {
             Self::HalfWall => 0.5,
             // The opacity of the pane is 0.61, so it has the tenth of 16 steps.
             Self::Pane => 10.0 / 16.0,
+            // That of a wall of light is `LIGHT_OPACITY`.
+            Self::Light => 4.0 / 16.0,
         };
         share * (1.0 - fading(place))
     }
@@ -133,8 +143,35 @@ struct Plate {
     is_in_hand: bool,
     /// The colour of its corners.
     corners: Option<Vec4>,
-    /// It is a plate of water instead, with foam of this colour everywhere.
-    water: Option<(WaterMaterial, Vec3)>,
+    other: Option<Other>,
+}
+
+/// What a plate can be made of instead.
+#[derive(Clone)]
+enum Other {
+    /// Water with foam of this colour everywhere.
+    Water(WaterMaterial, Vec3),
+    Light(ShieldMaterial),
+}
+
+impl Other {
+    /// Its colour as it is written, and its opacity.
+    fn shown(&self, plate: &Plate, place: Vec3) -> Vec4 {
+        match self {
+            Self::Water(WaterMaterial { liquid, .. }, foam) => {
+                let depth = plate.behind.map_or(1e5, |_| -place.z * (BEHIND - 1.0));
+                let below = Vec3::splat(plate.behind.unwrap_or(0.0));
+                let water = liquid.shown(below, depth, place.length(), *foam);
+                FOG.color.lerp(water, FOG.leaves(-place.z)).extend(1.0)
+            }
+            Self::Light(ShieldMaterial { color, rim, .. }) => {
+                let aside = 1.0 - (plate.turn * Vec3::Z).dot(-place.normalize());
+                let opacity = aside * aside;
+                let color = color.truncate() + rim.truncate() * opacity;
+                (color * opacity).extend(opacity)
+            }
+        }
+    }
 }
 
 impl Plate {
@@ -151,18 +188,15 @@ impl Plate {
             behind: None,
             is_in_hand: false,
             corners: None,
-            water: None,
+            other: None,
         }
     }
 
     /// The colour in its middle. What is behind it shines through as [`finish`] lets it. `shade`
     /// is how much of the sun does not arrive.
     fn expected(&self, place: Vec3, shade: f32) -> Vec3 {
-        if let Some((WaterMaterial { liquid, .. }, foam)) = &self.water {
-            let depth = self.behind.map_or(1e5, |_| -place.z * (BEHIND - 1.0));
-            let below = Vec3::splat(self.behind.unwrap_or(0.0));
-            let water = liquid.shown(below, depth, place.length(), *foam);
-            return FOG.color.lerp(water, FOG.leaves(-place.z)).min(Vec3::ONE);
+        if let Some(other) = &self.other {
+            return self.over_what_is_behind(other.shown(self, place));
         }
         let normal = self.turn * Vec3::Z;
         let leaning = self.turn * self.lean.extend((1.0 - self.lean.length_squared()).sqrt());
@@ -188,7 +222,11 @@ impl Plate {
             let [red, green, blue, alpha] = (own * corners).to_array();
             plain.base.base_color = Color::srgba(red, green, blue, alpha);
         }
-        let light = finish(shown(&plain, &arriving, &ways, Some((FOG, -place.z))));
+        self.over_what_is_behind(shown(&plain, &arriving, &ways, Some((FOG, -place.z))))
+    }
+
+    fn over_what_is_behind(&self, written: Vec4) -> Vec3 {
+        let light = finish(written);
         let behind = to_light(Vec3::splat(self.behind.unwrap_or(0.0)));
         to_written(light.truncate() + behind * (1.0 - light.w)).min(Vec3::ONE)
     }
@@ -371,6 +409,7 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
         ..Plate::new(name, white.clone())
     };
     plates.push(shaded("below a pane", Shade::Pane, 1.0));
+    plates.push(shaded("below a wall of light", Shade::Light, 1.0));
     plates.push(shaded("below an edge", Shade::HalfWall, 1.0));
     // Most of the way to where the shadows end.
     plates.push(shaded("far away", Shade::Wall, 7.0));
@@ -390,11 +429,22 @@ fn plates(images: &mut Assets<Image>) -> Vec<Plate> {
         let material = WaterMaterial::new(liquid(edge_depth), foam.clone());
         plates.push(Plate {
             behind,
-            water: Some((material, Vec3::new(0.4, 0.2, 0.0))),
+            other: Some(Other::Water(material, Vec3::new(0.4, 0.2, 0.0))),
             ..Plate::new(name, white.clone())
         });
     }
+    plates.push(Plate {
+        turn: aside,
+        behind: Some(1.0),
+        other: Some(Other::Light(wall_of_light())),
+        ..Plate::new("wall of light", white)
+    });
     plates
+}
+
+fn wall_of_light() -> ShieldMaterial {
+    let [color, rim] = [Vec4::new(0.2, 0.5, 0.1, 1.0), Vec4::new(1.2, 0.4, 0.6, 1.0)];
+    ShieldMaterial::new(color, rim, None)
 }
 
 /// Water without waves, which would move the plate.
@@ -422,6 +472,7 @@ fn build(
     mut materials: ResMut<Assets<LitMaterial>>,
     mut in_hands: ResMut<Assets<HandMaterial>>,
     mut waters: ResMut<Assets<WaterMaterial>>,
+    mut lights: ResMut<Assets<ShieldMaterial>>,
 ) {
     commands.spawn((
         Camera3d::default(),
@@ -463,6 +514,7 @@ fn build(
     let wall = meshes.add(Plane3d::new(Vec3::Z, Vec2::splat(WALL)));
     let solid = materials.add(surface(Vec3::ONE, 0.0, 0.0));
     let pane = materials.add(translucent(1.0, 0.5, 0.0, Mix::Glass));
+    let light = lights.add(wall_of_light());
 
     let mut placed = Vec::new();
     for (number, mut plate_of) in plates(&mut images).into_iter().enumerate() {
@@ -482,12 +534,19 @@ fn build(
             mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, corners);
         }
         let mut entity = commands.spawn((Mesh3d(meshes.add(mesh)), transform, NoFrustumCulling));
-        if let Some((water, _)) = &plate_of.water {
-            entity.insert(MeshMaterial3d(waters.add(water.clone())));
-        } else if plate_of.is_in_hand {
-            entity.insert(MeshMaterial3d(in_hands.add(in_hand(&plate_of.material))));
-        } else {
-            entity.insert(MeshMaterial3d(materials.add(plate_of.material.clone())));
+        match &plate_of.other {
+            Some(Other::Water(water, _)) => {
+                entity.insert(MeshMaterial3d(waters.add(water.clone())));
+            }
+            Some(Other::Light(light)) => {
+                entity.insert(MeshMaterial3d(lights.add(light.clone())));
+            }
+            None if plate_of.is_in_hand => {
+                entity.insert(MeshMaterial3d(in_hands.add(in_hand(&plate_of.material))));
+            }
+            None => {
+                entity.insert(MeshMaterial3d(materials.add(plate_of.material.clone())));
+            }
         }
         if let Some(grey) = plate_of.behind {
             let mut material = surface(Vec3::splat(grey), 0.0, 0.0);
@@ -503,21 +562,35 @@ fn build(
                 Shade::HalfWall => Vec3::X * WALL,
                 _ => Vec3::ZERO,
             };
-            let above = (TO_SUN.normalize() + aside) * plate_of.away;
-            let material = match plate_of.shade {
-                Shade::Pane => pane.clone(),
-                _ => solid.clone(),
+            let above = place + (TO_SUN.normalize() + aside) * plate_of.away;
+            let turn = match plate_of.shade {
+                Shade::Light => Quat::from_rotation_arc(Vec3::Z, seen_from_aside(above)),
+                _ => Quat::IDENTITY,
             };
-            commands.spawn((
+            let mut shade = commands.spawn((
                 Mesh3d(wall.clone()),
-                MeshMaterial3d(material),
-                Transform::from_translation(place + above).with_scale(Vec3::splat(plate_of.away)),
+                Transform::from_translation(above)
+                    .with_rotation(turn)
+                    .with_scale(Vec3::splat(plate_of.away)),
                 RenderLayers::layer(SHADE_LAYER),
             ));
+            match plate_of.shade {
+                Shade::Light => shade.insert(MeshMaterial3d(light.clone())),
+                Shade::Pane => shade.insert(MeshMaterial3d(pane.clone())),
+                _ => shade.insert(MeshMaterial3d(solid.clone())),
+            };
         }
         placed.push((plate_of, place));
     }
     commands.insert_resource(Plates(placed));
+}
+
+/// Where a wall of light at this place looks when the player sees [`LIGHT_OPACITY`] of it, and the
+/// sun its front.
+fn seen_from_aside(place: Vec3) -> Vec3 {
+    let to_eye = -place.normalize();
+    let facing = 1.0 - LIGHT_OPACITY.sqrt();
+    to_eye * facing + TO_SUN.reject_from(to_eye).normalize() * (1.0 - facing * facing).sqrt()
 }
 
 /// What one sees of a grey ramp that runs over a plate and lies deep in it. `ParallaxOffset1Step`
@@ -568,7 +641,10 @@ fn compare(
         let seen = |half| middle.and_then(|at| pixels_around(&picture.image, at, half));
         let mean = |pixels: Vec<Vec3>| pixels.iter().sum::<Vec3>() / pixels.len() as f32;
         // The holes in a shadow leave a pattern behind.
-        let half = if plate.shade == Shade::Pane { 24 } else { 2 };
+        let half = match plate.shade {
+            Shade::Pane | Shade::Light => 24,
+            _ => 2,
+        };
         let found = seen(half).map(mean);
         let mut error = found.map_or(1.0, |found| (found - expected).abs().max_element());
         if plate.is_even {
@@ -667,6 +743,7 @@ pub fn run(plugins: PluginGroupBuilder) -> AppExit {
         .insert_resource(bevy::winit::WinitSettings::continuous());
     super::install(&mut app);
     shadow::install(&mut app);
+    shield::install(&mut app);
     water::install(&mut app);
     app.insert_resource(GameSettings::default())
         .add_systems(Startup, build)

@@ -14,10 +14,11 @@ from map_grass import grass_of
 from map_rules import MapRules
 from map_screens import read_screens
 from map_sky import sky_of
+from map_sounds import map_sounds
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, tiled, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 13
+FORMAT = 14
 
 
 def build_catalog(source: Path):
@@ -445,6 +446,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "network": rules.facts(),
         "air": read_air(assets, scene, rules.scripts),
         "screens": read_screens(source, scene, rules, lambda name, data: write_file(dest / name, data)),
+        "sounds": map_sounds(source, rules, maps_root / "sounds"),
     }
     write_file(dest / "scene.json", json.dumps(scene_data, allow_nan=False).encode())
     print(

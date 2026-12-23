@@ -9,6 +9,10 @@
 //! uses by default reads it. While none does, the program reads the mixer itself. So the sounds
 //! go on in time, and the next device does not begin with everything that nobody has heard.
 
+use super::{
+    filters::Edge,
+    listener::{self, Ears, Hearing},
+};
 use bevy::{
     audio::{GlobalVolume, PlaybackMode},
     prelude::*,
@@ -23,6 +27,7 @@ use rodio::{
     mixer::{Mixer, MixerSource, mixer},
 };
 use std::{
+    f32::consts::FRAC_1_SQRT_2,
     fs::File,
     io::{self, BufWriter, Write},
     num::{NonZeroU16, NonZeroU32},
@@ -37,7 +42,7 @@ use std::{
 const MONO: NonZeroU16 = NonZeroU16::new(1).unwrap();
 const STEREO: NonZeroU16 = NonZeroU16::new(2).unwrap();
 /// Samples per second of the mixer.
-const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
+pub(super) const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
 /// The other rate that sound devices usually have.
 const OTHER_RATE: NonZeroU32 = NonZeroU32::new(44_100).unwrap();
 /// So many samples are mixed at once (2.7 ms).
@@ -48,6 +53,8 @@ const LOOK_AROUND: Duration = Duration::from_secs(1);
 const STILL: Duration = Duration::from_secs(3);
 /// How often the program reads the mixer while no device does.
 const TURN: Duration = Duration::from_millis(5);
+/// How often a hidden run says how much work the sounds are.
+const REPORT: Duration = Duration::from_secs(5);
 /// The most that is made up for at once. A computer that has slept leaves hours behind.
 const LONGEST_GAP: Duration = Duration::from_secs(10);
 
@@ -60,10 +67,13 @@ struct Desk {
     is_open: AtomicBool,
     /// A device has asked for them since the last look.
     is_read: AtomicBool,
+    /// Higher tones than this, in Hz, are hardly heard.
+    edge: Edge,
 }
 
 struct Sounds {
     mixed: MixerSource,
+    ears: Ears,
     /// They have been read up to this moment.
     moment: Instant,
 }
@@ -72,14 +82,17 @@ impl Sounds {
     fn mix(&mut self, block: &mut [f32; BLOCK]) {
         // The mixer has nothing to give while nobody plays.
         block.fill_with(|| self.mixed.next().unwrap_or_default());
+        self.ears.hear(block);
     }
 }
 
 impl Desk {
     fn new(rate: NonZeroU32) -> Self {
         let (mixer, mixed) = mixer(STEREO, rate);
+        let edge = listener::clear();
         let sounds = Sounds {
             mixed,
+            ears: Ears::new(edge.clone(), rate),
             moment: Instant::now(),
         };
         Self {
@@ -88,6 +101,7 @@ impl Desk {
             rate,
             is_open: AtomicBool::new(false),
             is_read: AtomicBool::new(false),
+            edge,
         }
     }
 
@@ -280,14 +294,16 @@ fn begin_recording(path: &str, rate: u32) -> io::Result<BufWriter<File>> {
 }
 
 /// Takes the sounds as fast as a device would, and nobody hears them. `--record-sound` keeps
-/// them in `target/sound.wav`.
+/// them in `target/sound.wav`. The log says how much work the sounds are (`RUST_LOG=CBRW=debug`).
 fn pretend(desk: &Weak<Desk>) {
     let mut recording = std::env::args_os()
         .any(|arg| arg == "--record-sound")
         .then(|| begin_recording("target/sound.wav", RATE.get()));
+    let (mut begin, mut work) = (Instant::now(), Duration::ZERO);
     while let Some(desk) = desk.upgrade() {
         desk.is_open.store(true, Ordering::Relaxed);
-        desk.catch_up(Instant::now(), |block| {
+        let now = Instant::now();
+        desk.catch_up(now, |block| {
             if let Some(Ok(file)) = &mut recording {
                 let bytes = block.map(f32::to_le_bytes);
                 if let Err(error) = file.write_all(bytes.as_flattened()) {
@@ -297,6 +313,12 @@ fn pretend(desk: &Weak<Desk>) {
         });
         if let Some(Err(error)) = recording.take_if(|recording| recording.is_err()) {
             warn!("Sound: the recording has failed: {error}");
+        }
+        work += now.elapsed();
+        if begin.elapsed() > REPORT {
+            let share = 1000.0 * work.as_secs_f32() / begin.elapsed().as_secs_f32();
+            debug!("Sound: {share:.1} ms of work for each second");
+            (begin, work) = (Instant::now(), Duration::ZERO);
         }
         drop(desk);
         thread::sleep(TURN);
@@ -336,6 +358,12 @@ fn usual_rate() -> NonZeroU32 {
     rate_for(format.map(|format| format.sample_rate()))
 }
 
+/// The original divides a sound with one channel between both sides, so that they are together
+/// as strong as the clip (`UnityPlayer.dll` `0x111DB20`). `rodio` gives all of it to both.
+fn share_of(channels: NonZeroU16) -> f32 {
+    if channels == MONO { FRAC_1_SQRT_2 } else { 1.0 }
+}
+
 /// Bevy's `play_queued_audio_system`, for all that the sounds of this program ask for.
 fn begin<T: Asset + Decodable>(
     mut commands: Commands,
@@ -357,7 +385,9 @@ fn begin<T: Asset + Decodable>(
         // played at half the speed, as with `Player::connect_new`. A speed that is given to the
         // player comes too late for them as well.
         let (player, sound) = Player::new();
-        let clip = clip.decoder().speed(settings.speed);
+        let clip = clip.decoder();
+        let share = share_of(clip.channels());
+        let clip = clip.speed(settings.speed).amplify(share);
         if matches!(settings.mode, PlaybackMode::Loop) {
             player.append(clip.repeat_infinite());
         } else {
@@ -398,7 +428,8 @@ pub fn open(app: &mut App, is_silent: bool) {
     } else {
         Loudspeaker::new(usual_rate(), keep_open)
     };
-    app.insert_resource(loudspeaker);
+    app.insert_resource(Hearing(loudspeaker.0.edge.clone()))
+        .insert_resource(loudspeaker);
 }
 
 #[cfg(test)]

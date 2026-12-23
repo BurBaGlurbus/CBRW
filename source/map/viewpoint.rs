@@ -1,6 +1,7 @@
-//! `--from x,y,z,yaw,pitch,fov` lets `--map-preview` take its picture from another place than the
-//! start, to compare it with a picture of the original. The angles are in degrees. Yaw turns to the
-//! left and starts at -z, a positive pitch looks up, and the field of view is from top to bottom.
+//! `--from x,y,z,yaw,pitch,fov` lets `--map-preview` and `--dorm-preview` take their picture from
+//! another place than the start, to compare it with a picture of the original. The angles are in
+//! degrees. Yaw turns to the left and starts at -z, a positive pitch looks up, and the field of view
+//! is from top to bottom.
 
 use bevy::prelude::*;
 use fps_controller::controller::{FpsCamera, MovementEvents};
@@ -37,14 +38,15 @@ fn stand_there(
     }
 }
 
-pub fn install(app: &mut App) {
+/// Tells whether there is such a place.
+pub fn install(app: &mut App) -> bool {
     let mut options = std::env::args().skip_while(|option| option != OPTION);
     let Some(text) = options.nth(1) else {
-        return;
+        return false;
     };
     let Some(viewpoint) = Viewpoint::read(&text) else {
         warn!("{OPTION} needs x,y,z,yaw,pitch,fov");
-        return;
+        return false;
     };
     app.insert_resource(viewpoint).add_systems(
         PostUpdate,
@@ -52,6 +54,7 @@ pub fn install(app: &mut App) {
             .after(MovementEvents)
             .before(TransformSystems::Propagate),
     );
+    true
 }
 
 #[cfg(test)]

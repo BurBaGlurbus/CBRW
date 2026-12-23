@@ -2,11 +2,16 @@
 //! how loud, how high, and how far away they are heard.
 
 use crate::{
-    effect::curve::Key,
+    effect::{
+        curve::Key,
+        movement::{STEP as OWN_STEP, STEP_CURVE as ITEM_CURVE, STEP_PITCHES},
+    },
     lobby::art::Art,
     sound::{
         PcmClip,
-        placed::{Reach, Spot, Tone, Track, Voice},
+        filters::Filter,
+        placed::{Reach, Spot, Tone, Track, Voice, hush},
+        reverb::Acoustics,
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -25,6 +30,7 @@ pub struct Sound {
     loops: bool,
     /// It ends together with the thing that it comes from.
     is_bound: bool,
+    hall: Option<Hall>,
 }
 
 impl Sound {
@@ -39,6 +45,7 @@ impl Sound {
             doppler: 1.0,
             loops: false,
             is_bound: false,
+            hall: None,
         }
     }
 
@@ -74,6 +81,13 @@ impl Sound {
         }
     }
 
+    pub const fn in_hall(self, hall: Hall) -> Self {
+        Self {
+            hall: Some(hall),
+            ..self
+        }
+    }
+
     /// The same source with other clips.
     pub const fn with(self, clips: &'static [&'static str]) -> Self {
         Self { clips, ..self }
@@ -93,9 +107,66 @@ impl Sound {
     }
 }
 
+/// The sources with an `AudioReverbFilter`. All that one of them plays goes through the same
+/// reverberation, and each sound cuts off the one before.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hall {
+    /// Start and end of a round.
+    Round,
+    Clock,
+    Riser,
+    Siren,
+    Lights,
+    /// A lamp of the win screen.
+    Lamp(usize),
+    SlabLowers,
+    SlabFalls,
+    SlabLands,
+    StageGood,
+    StageBad,
+    StageNext,
+    StageClock,
+    StatueSpeaks,
+    StatueTurns,
+    StatueScans,
+}
+
+impl Hall {
+    /// All but the statue's hum, which comes with its map, are presets of Unity.
+    const fn acoustics(self) -> Acoustics {
+        match self {
+            Self::Round | Self::Siren => Acoustics::CAVE,
+            Self::Clock | Self::Riser => Acoustics::ARENA,
+            Self::SlabLowers | Self::SlabFalls | Self::SlabLands => Acoustics::ARENA,
+            Self::Lights | Self::Lamp(_) => Acoustics::HANGAR,
+            Self::StageGood | Self::StageBad | Self::StageNext | Self::StageClock => {
+                Acoustics::ROOM
+            }
+            Self::StatueSpeaks | Self::StatueTurns | Self::StatueScans => Acoustics::MOUNTAINS,
+        }
+    }
+}
+
+/// The filters of these sources, from the first sound on. They keep what was heard in them until
+/// the scene ends.
+#[derive(Resource, Default)]
+pub struct Halls(Vec<(Hall, Filter)>);
+
+impl Halls {
+    fn filter(&mut self, hall: Hall) -> Filter {
+        let known = self.0.iter().find(|(known, _)| *known == hall);
+        if let Some((_, filter)) = known {
+            return filter.clone();
+        }
+        let filter = Filter::reverb(hall.acoustics());
+        self.0.push((hall, filter.clone()));
+        filter
+    }
+}
+
 /// As loud as `near / distance`, as Unity's logarithmic sources are.
-const fn falling(near: f32, far: f32) -> Reach {
-    Reach::Falling { near, far }
+const fn falling(near: f32) -> Reach {
+    Reach::Falling { near }
 }
 
 const fn curve(far: f32, keys: &'static [Key]) -> Reach {
@@ -103,13 +174,6 @@ const fn curve(far: f32, keys: &'static [Key]) -> Reach {
 }
 
 /// The curves of the sources that have one of their own (`rolloffCustomCurve`).
-const ITEM_CURVE: [Key; 5] = [
-    (0.1, 1.0, -10.004),
-    (0.2, 0.5, -2.501),
-    (0.4, 0.25, -0.625),
-    (0.8, 0.125, -0.156),
-    (1.0, 0.0, -0.1),
-];
 const PICKUP_CURVE: [Key; 4] = [
     (0.1333, 1.0, -7.503),
     (0.2667, 0.5, -1.876),
@@ -144,26 +208,26 @@ const SPLASH_CURVE: [Key; 6] = [
     (0.7978, 0.0363, -0.078),
     (1.0, 0.0, -0.05),
 ];
-const STATUE_CURVE: [Key; 3] = [
-    (0.0, 0.9901, 0.0),
-    (0.0116, 0.5943, -0.208),
-    (0.9763, 0.3509, 0.0),
-];
 
 // Rounds (`GameAudio`, `RewardUI`, `ScoreVisuals`)
-pub const TICK: Sound = Sound::flat(&["Clock"], 0.25).pitched(0.98, 1.02);
-pub const RISER: Sound = Sound::flat(&["Riser0", "Riser1"], 0.12).pitched(0.98, 1.02);
-pub const ROUND_START: Sound = Sound::flat(&["RoundStart"], 0.75);
+pub const TICK: Sound = Sound::flat(&["Clock"], 0.25)
+    .pitched(0.98, 1.02)
+    .in_hall(Hall::Clock);
+pub const RISER: Sound = Sound::flat(&["Riser0", "Riser1"], 0.12)
+    .pitched(0.98, 1.02)
+    .in_hall(Hall::Riser);
+pub const ROUND_START: Sound = Sound::flat(&["RoundStart"], 0.75).in_hall(Hall::Round);
 pub const ROUND_END: Sound = ROUND_START.with(&["RoundEnd"]);
 pub const REWARD: Sound = Sound::flat(&["Reward"], 1.0);
 pub const HAT: Sound = Sound::flat(&["Score"], 0.55).looping();
 pub const HILL: Sound = Sound::flat(&["Score"], 0.65).looping();
-pub const LIGHTS: Sound = Sound::flat(&["Lights"], 0.75);
-pub const TAG: Sound = Sound::placed(&["Tag"], 0.6, falling(5.0, 500.0)).pitched(0.8, 1.2);
+pub const LIGHTS: Sound = Sound::flat(&["Lights"], 0.75).in_hall(Hall::Lights);
+pub const TAG: Sound = Sound::placed(&["Tag"], 0.6, falling(5.0)).pitched(0.8, 1.2);
 
 // Players
-/// Its clips are those of the own steps.
-pub const STEP: Sound = Sound::placed(&[], 0.5, curve(50.0, &ITEM_CURVE)).pitched(0.8, 1.1);
+/// The same source as that of the own steps, whose clips it has.
+pub const STEP: Sound =
+    Sound::placed(&[], OWN_STEP.volume, OWN_STEP.reach).pitched(STEP_PITCHES[0], STEP_PITCHES[1]);
 /// Its clip is that of a hard landing offline.
 pub const HURT: Sound = Sound::flat(&[], 0.65).pitched(0.9, 1.1);
 const PUNCH: Sound = Sound::flat(&["Punch1", "Punch2"], 0.5).pitched(0.9, 1.15);
@@ -182,7 +246,7 @@ const HIT_THING: Sound = Sound::placed(&[], 0.7, curve(60.0, &HIT_CURVE)).pitche
 pub const EMPTY: Sound = EQUIP.with(&["Empty_Shot"]);
 pub const PICKUP: Sound =
     Sound::placed(&["Armor2"], 0.6, curve(30.0, &PICKUP_CURVE)).pitched(1.0, 1.2);
-pub const FUSE: Sound = Sound::placed(&["BombFuse"], 0.35, falling(4.0, 500.0))
+pub const FUSE: Sound = Sound::placed(&["BombFuse"], 0.35, falling(4.0))
     .doppler(1.5)
     .looping();
 pub const HIT_PLAYER: Sound =
@@ -191,8 +255,8 @@ pub const SNOWBALL_FLIES: Sound = SWING.with(&["Swing"]).bound();
 pub const SNOWBALL_BURSTS: Sound = Sound::placed(&["SnowballHit"], 1.0, curve(70.0, &SNOW_CURVE));
 
 // Things of the maps
-pub const READY: Sound = Sound::placed(&["Ready"], 0.4, falling(5.0, 500.0));
-const BREAKS: Sound = Sound::placed(&["IceBreak"], 0.75, falling(5.0, 500.0));
+pub const READY: Sound = Sound::placed(&["Ready"], 0.4, falling(5.0));
+const BREAKS: Sound = Sound::placed(&["IceBreak"], 0.75, falling(5.0));
 pub const GLASS_BREAKS: Sound = BREAKS.with(&["GlassBreak"]).pitched(0.8, 1.2);
 /// Stones of ice and rock, and platforms.
 pub const STONE_BREAKS: Sound = BREAKS.pitched(0.85, 1.15);
@@ -202,49 +266,56 @@ pub const BURN: Sound = Sound::flat(&["FireDamage"], 0.5);
 pub const WATER_SPLASHES: Sound =
     Sound::placed(&["Water Splash"], 0.4, curve(100.0, &SPLASH_CURVE)).pitched(0.8, 1.2);
 pub const LAVA_SPLASHES: Sound =
-    Sound::placed(&["Water Splash"], 0.6, falling(5.0, 500.0)).pitched(0.8, 1.2);
-pub const SIREN: Sound = Sound::flat(&["siren"], 0.5).looping();
-pub const BOULDER: Sound = Sound::placed(&["RockSlide"], 1.0, falling(4.0, 20.0))
+    Sound::placed(&["Water Splash"], 0.6, falling(5.0)).pitched(0.8, 1.2);
+/// It is over before the lava falls again (`MoveLava.siren` does not loop).
+pub const SIREN: Sound = Sound::flat(&["siren"], 0.5).in_hall(Hall::Siren);
+pub const BOULDER: Sound = Sound::placed(&["RockSlide"], 1.0, falling(4.0))
     .at_pitch(0.5)
     .doppler(2.0)
     .looping();
-pub const SLAB_LOWERS: Sound = Sound::placed(&["Move 1"], 1.0, falling(30.0, 700.0)).doppler(1.5);
-pub const SLAB_FALLS: Sound = SLAB_LOWERS.with(&["Move Fast"]);
+pub const SLAB_LOWERS: Sound = Sound::placed(&["Move 1"], 1.0, falling(30.0))
+    .doppler(1.5)
+    .in_hall(Hall::SlabLowers);
+pub const SLAB_FALLS: Sound = SLAB_LOWERS.with(&["Move Fast"]).in_hall(Hall::SlabFalls);
 pub const SLAB_LANDS: Sound = Sound {
     blend: 0.2,
-    ..Sound::placed(&["HitGroundHard"], 0.7, falling(30.0, 700.0))
+    ..Sound::placed(&["HitGroundHard"], 0.7, falling(30.0)).in_hall(Hall::SlabLands)
 };
-pub const BLOCK_GROWS: Sound = Sound::placed(&["Move 1"], 1.0, falling(15.0, 150.0)).doppler(2.0);
+pub const BLOCK_GROWS: Sound = Sound::placed(&["Move 1"], 1.0, falling(15.0)).doppler(2.0);
 pub const BLOCK_FALLS: Sound = BLOCK_GROWS.with(&["Move Fast"]);
 pub const BLOCK_LANDS: Sound = BLOCK_GROWS.with(&["HitGroundHard"]);
-pub const STAGE_GOOD: Sound = Sound::flat(&["GreenLight"], 0.5);
-pub const STAGE_BAD: Sound = Sound::flat(&["RedLight"], 0.5);
-pub const STAGE_NEXT: Sound = Sound::flat(&["NextPlayer"], 0.5);
-pub const STAGE_CLOCK: Sound = Sound::flat(&["Timer_Fast_clock"], 0.25).looping();
-pub const BUTTON_CLICKS: Sound = Sound::placed(&["ButtonClick"], 0.4, falling(5.0, 500.0));
+pub const STAGE_GOOD: Sound = Sound::flat(&["GreenLight"], 0.5).in_hall(Hall::StageGood);
+pub const STAGE_BAD: Sound = Sound::flat(&["RedLight"], 0.5).in_hall(Hall::StageBad);
+pub const STAGE_NEXT: Sound = Sound::flat(&["NextPlayer"], 0.5).in_hall(Hall::StageNext);
+pub const STAGE_CLOCK: Sound = Sound::flat(&["Timer_Fast_clock"], 0.25)
+    .looping()
+    .in_hall(Hall::StageClock);
+pub const BUTTON_CLICKS: Sound = Sound::placed(&["ButtonClick"], 0.4, falling(5.0));
 pub const BUTTON_MOVES: Sound = BUTTON_CLICKS.with(&["ButtonMove"]);
-pub const STATUE_HUMS: Sound =
-    Sound::placed(&["StatueSounds"], 0.4, curve(500.0, &STATUE_CURVE)).looping();
-pub const STATUE_RED: Sound = Sound::placed(&["RedLight"], 0.5, falling(100.0, 700.0));
+pub const STATUE_RED: Sound =
+    Sound::placed(&["RedLight"], 0.5, falling(100.0)).in_hall(Hall::StatueSpeaks);
 pub const STATUE_GREEN: Sound = STATUE_RED.with(&["GreenLight"]);
-pub const STATUE_TURNS: Sound = Sound::placed(&["StatueTurn"], 0.9, falling(20.0, 500.0));
+pub const STATUE_TURNS: Sound =
+    Sound::placed(&["StatueTurn"], 0.9, falling(20.0)).in_hall(Hall::StatueTurns);
 pub const STATUE_ALARM: Sound = STATUE_TURNS.with(&["StatueAlarm"]);
-pub const STATUE_SCANS: Sound = Sound::placed(&["StatueScan"], 0.5, falling(20.0, 700.0)).looping();
+pub const STATUE_SCANS: Sound = Sound::placed(&["StatueScan"], 0.5, falling(20.0))
+    .looping()
+    .in_hall(Hall::StatueScans);
 
 // The crab
-pub const CRAB_HUMS: Sound = Sound::placed(&["CrabAmbience"], 1.0, falling(16.0, 100.0)).looping();
-pub const CRAB_JUMPS: Sound = Sound::placed(&["CrabJump"], 1.0, falling(30.0, 300.0));
+pub const CRAB_HUMS: Sound = Sound::placed(&["CrabAmbience"], 1.0, falling(16.0)).looping();
+pub const CRAB_JUMPS: Sound = Sound::placed(&["CrabJump"], 1.0, falling(30.0));
 pub const CRAB_SLAMS: Sound = CRAB_JUMPS.with(&["SlamWindup"]);
 pub const CRAB_RAINS: Sound = CRAB_JUMPS.with(&["CrabRain"]);
-pub const CRAB_DIES: Sound = Sound::placed(&["CrabDeath"], 1.0, falling(20.0, 200.0));
+pub const CRAB_DIES: Sound = Sound::placed(&["CrabDeath"], 1.0, falling(20.0));
 pub const CRAB_LANDS: Sound =
-    Sound::placed(&["HitGroundHard"], 1.0, falling(50.0, 200.0)).pitched(0.6, 0.7);
+    Sound::placed(&["HitGroundHard"], 1.0, falling(50.0)).pitched(0.6, 0.7);
 pub const SPIKES_START: Sound = CRAB_LANDS.with(&["CrabBallExplode"]);
 pub const BALL_BURSTS: Sound = SPIKES_START.louder(0.75);
-pub const SPIKES_RISE: Sound = Sound::placed(&["SpikesStart"], 1.0, falling(5.0, 40.0));
-pub const GROUND_RUMBLES: Sound = Sound::placed(&["SpikesRumbling"], 0.8, falling(20.0, 300.0));
-pub const BALL_FALLS: Sound = Sound::placed(&["BallSpawn"], 0.705, falling(30.0, 300.0));
-pub const BALL_BURNS: Sound = Sound::placed(&["Fireball_ambient"], 0.75, falling(12.0, 100.0))
+pub const SPIKES_RISE: Sound = Sound::placed(&["SpikesStart"], 1.0, falling(5.0));
+pub const GROUND_RUMBLES: Sound = Sound::placed(&["SpikesRumbling"], 0.8, falling(20.0));
+pub const BALL_FALLS: Sound = Sound::placed(&["BallSpawn"], 0.705, falling(30.0));
+pub const BALL_BURNS: Sound = Sound::placed(&["Fireball_ambient"], 0.75, falling(12.0))
     .doppler(3.0)
     .looping();
 
@@ -365,6 +436,8 @@ pub struct Speaker<'w, 's> {
     clips: Res<'w, Assets<PcmClip>>,
     tracks: ResMut<'w, Assets<Track>>,
     lasting: Query<'w, 's, (Entity, &'static Lasting)>,
+    halls: ResMut<'w, Halls>,
+    in_halls: Query<'w, 's, (Entity, &'static Hall)>,
 }
 
 impl Speaker<'_, '_> {
@@ -402,7 +475,8 @@ impl Speaker<'_, '_> {
             .iter()
             .filter(|(_, lasting)| **lasting == which)
         {
-            self.commands.entity(voice).try_despawn();
+            self.commands.entity(voice).try_remove::<Lasting>();
+            hush(&mut self.commands, voice);
         }
     }
 
@@ -441,26 +515,47 @@ impl Speaker<'_, '_> {
         };
         let (mut voice, track) = Voice::new(clip, sound.loops, tone, spot);
         voice.is_bound |= sound.is_bound;
-        let track = AudioPlayer(self.tracks.add(track));
+        let filter = sound.hall.map(|hall| self.halls.filter(hall));
+        let track = AudioPlayer(self.tracks.add(track.through(filter)));
         // Nobody but the game itself ends what loops.
         let settings = if sound.loops {
             PlaybackSettings::ONCE
         } else {
             PlaybackSettings::DESPAWN
         };
-        Some(self.commands.spawn((voice, track, settings, OfScene)))
+        let last = self
+            .in_halls
+            .iter()
+            .filter(|(_, hall)| Some(**hall) == sound.hall);
+        for (voice, _) in last {
+            hush(&mut self.commands, voice);
+        }
+        let mut voice = self.commands.spawn((voice, track, settings, OfScene));
+        if let Some(hall) = sound.hall {
+            voice.insert(hall);
+        }
+        Some(voice)
     }
 
     pub fn stop(&mut self, voice: Entity) {
-        self.commands.entity(voice).try_despawn();
+        hush(&mut self.commands, voice);
     }
 }
 
-pub(super) fn fall_silent(mut commands: Commands, voices: Query<Entity, With<OfScene>>) {
-    for voice in &voices {
-        // Some are part of others.
-        commands.entity(voice).try_despawn();
+pub(super) fn fall_silent(
+    mut commands: Commands,
+    mut halls: ResMut<Halls>,
+    things: Query<(Entity, Has<Voice>), With<OfScene>>,
+) {
+    for (thing, is_voice) in &things {
+        if is_voice {
+            hush(&mut commands, thing);
+        } else {
+            // Some are part of others.
+            commands.entity(thing).try_despawn();
+        }
     }
+    *halls = Halls::default();
 }
 
 #[cfg(test)]

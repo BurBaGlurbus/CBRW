@@ -5,7 +5,7 @@
 //! All places, directions and turns in this file are in the original's axes.
 
 use super::{
-    effects::{CHEERS, LIGHTS, Music, Sparks, Speaker, WIN_MUSIC},
+    effects::{CHEERS, Hall, LIGHTS, Music, Sparks, Speaker, WIN_MUSIC},
     figures::{Dancer, Fx, Workshop},
     hud::{approach, from_middle},
     is_online,
@@ -194,7 +194,8 @@ pub struct Ceremony {
     /// Begins when everything stands.
     progress: Option<Progress>,
     /// The lamp that burns, and its sound.
-    lamp: Vec<Entity>,
+    lamp: Option<Entity>,
+    click: Option<Entity>,
 }
 
 impl Ceremony {
@@ -210,7 +211,8 @@ impl Ceremony {
                 seconds: 1.0,
                 given: 0,
             }),
-            lamp: Vec::new(),
+            lamp: None,
+            click: None,
         }
     }
 
@@ -290,7 +292,8 @@ fn hear(
         outfit: online.client().outfit(winner).map(<[Worn]>::to_vec),
         loader: Some(loader),
         progress: None,
-        lamp: Vec::new(),
+        lamp: None,
+        click: None,
     });
 }
 
@@ -366,8 +369,11 @@ fn play(
     };
     for (_, cue) in progress.step(time.delta_secs(), fade.is_closed()) {
         if let Cue::Cut(_) | Cue::Dance = cue {
-            for part in ceremony.lamp.drain(..) {
-                commands.entity(part).try_despawn();
+            if let Some(lamp) = ceremony.lamp.take() {
+                commands.entity(lamp).try_despawn();
+            }
+            if let Some(click) = ceremony.click.take() {
+                speaker.stop(click);
             }
         }
         match *cue {
@@ -377,9 +383,9 @@ fn play(
             Cue::Cut(shot) => **eye = Eye::of(&SHOTS[shot]),
             Cue::Lamp(shot) => {
                 let Shot { lamp, pitch, .. } = &SHOTS[shot];
-                ceremony.lamp.push(commands.spawn(lamp.light()).id());
-                let sound = speaker.play(LIGHTS.at_pitch(*pitch));
-                ceremony.lamp.extend(sound.map(|sound| sound.id()));
+                ceremony.lamp = Some(commands.spawn(lamp.light()).id());
+                let click = LIGHTS.at_pitch(*pitch).in_hall(Hall::Lamp(shot));
+                ceremony.click = speaker.play(click).map(|click| click.id());
             }
             Cue::Dance => {
                 **eye = Eye::last();

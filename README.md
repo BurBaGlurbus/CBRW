@@ -36,17 +36,23 @@ CBRW/
 │   ├── import_map.py            # Universal importer for all 67 playable maps and the win screen
 │   ├── map_rules.py             #   what rules need of a map: zones, moving parts, shared objects
 │   ├── map_signs.py             #   clocks and score boards on the walls
+│   ├── map_sky.py, map_grass.py, map_air.py       #   sky, grass, and what floats in the air
+│   ├── map_sounds.py            #   ambience, radios and other sounds that a map has of its own
+│   ├── map_screens.py, map_loose.py               #   films on screens, and the swinging doors of the saloons
 │   ├── import_online.py         # Pictures, fonts, texts, and sounds of online play
 │   ├── import_models.py         # Players, crab, items, particle effects, and animations
 │   ├── import_fx.py             # Movement SFX clips and smoke particle mesh
-│   └── unity_*.py               # Shared readers: scenes, animations, fonts, particle systems
+│   ├── import_picture.py        # Dirt on the lens, noise, and the tables for smooth edges
+│   ├── check_sky.py             # Compares pictures of our sky with the game's files
+│   └── unity_*.py               # Shared readers: scenes, animations, fonts, particle systems, films
 ├── tests/
 │   ├── sim.rs                   # Deterministic headless physics regression suite
 │   ├── net.rs                   # Bytes of the packets
 │   ├── net_session.rs           # One player's way through a lobby
 │   ├── net_host.rs              # Whole games of every mode, host and seven players in one process
 │   ├── online.rs                # The running game in a lobby in memory
-│   └── online_modes.rs          # The map parts and rules of every mode in the running game
+│   ├── online_modes.rs          # The map parts and rules of every mode in the running game
+│   └── online_doors.rs          # The swinging doors of the saloons
 └── source/
     ├── main.rs                  # CBRW.exe entrypoint, AppMode state machine, CLI routing
     ├── lib.rs                   # Reusable fps_controller library root
@@ -56,12 +62,14 @@ CBRW/
     │   └── capsule_mesh.rs      # Unity capsule primitive geometry for exact collider shape
     ├── settings/                # All 5 Crab Game settings tabs + live engine sync
     │   ├── config.rs            # GameSettings, KeyBindings, SettingsPlugin, JSON persistence
+    │   ├── delay.rs, textures.rs  # "Input Delay" and "Texture Resolution"
     │   └── ui.rs                # Gameplay, Controls, Graphics, Video, and Audio UI tabs
     ├── net/                     # Crab Game's network protocol, without Bevy's schedules (library)
     │   ├── wire.rs, packet.rs   # Byte layout and every packet
     │   ├── transport.rs         # What the protocol needs of a network; a lobby in memory
     │   ├── steam.rs, lobby.rs   # The real thing: Steam lobbies and messages, server list
     │   ├── outfit.rs            # What everybody wears, as lists that Steam has signed
+    │   ├── wardrobe.rs, loot.rs # What this player owns; what others got out of crates
     │   ├── journal.rs           # Writes down every message, for tests with the original
     │   ├── session.rs           # Join, load, spawn, follow the host from map to map
     │   ├── client.rs, round.rs  # One player: what they may do, and what they know of the round
@@ -78,22 +86,30 @@ CBRW/
     │   ├── combat.rs, things.rs # Punches, weapons, snowballs, and what can be picked up
     │   ├── level.rs, motion.rs  # Solid ground, moving parts, and the shared clock
     │   ├── hazards.rs           # Jump pads, hammers, lava, deadly zones
+    │   ├── doors.rs             # The swinging doors of the saloons
     │   ├── voice.rs             # Who hears whom, and from where
     │   └── modes/               # Stones, tiles, platforms, blocks, stage, statue, boulders, crab
     ├── lobby/                   # Online play as the player sees it
     │   ├── browser.rs, hosting.rs, pause.rs, chat.rs, ...  # The windows
     │   ├── journey.rs, loading.rs, winner.rs               # From map to map to the win screen
     │   ├── hud/                 # Health, clock, items, panels of the modes, player list
+    │   ├── inventory/           # The page to choose what to wear
+    │   ├── portraits.rs, goods.rs, drops.rs                # Steam's pictures of players, and news about items
     │   ├── figures/             # Players and their clothes, items, name tags, crab, bodies
     │   ├── effects/             # Music, sounds, shots, damage numbers, steps of others
     │   ├── demo.rs, preview.rs  # The made-up lobby and the automatic tour
     │   └── monkey.rs, pace.rs   # A player who acts at random; what automatic runs log about frames
     ├── sound/                   # Shared PCM audio decoding, UI SFX, and menu music handles
     │   ├── loudspeaker.rs       # The sound device, also when it changes or goes away
-    │   └── placed.rs            # Sounds in the world: distance, direction, Doppler effect
+    │   ├── placed.rs            # Sounds in the world: distance, direction, Doppler effect
+    │   ├── filters.rs, reverb.rs  # High and low passes, and the echo of rooms
+    │   └── listener.rs          # The ears of the player, dull under water
+    ├── light/                   # Unity's light, shine and distance fog for all surfaces
+    ├── shadow/                  # Unity's shadows of the sun
     ├── effect/                  # Visual effects
     │   ├── movement.rs          # Smoke bursts, wood/grass footsteps, slide loop, fall cues
-    │   └── particles/           # Unity's particle systems and trails
+    │   ├── particles/           # Unity's particle systems and trails
+    │   └── picture/             # What is done to a whole picture: dark corners, bloom, smooth edges, focus, motion blur
     ├── ui/                      # Main Menu (level0) scene, character preview, and SDF text
     │   ├── menu.rs, hover.rs, ...
     │   ├── fade.rs, shaders.rs  # The black curtain, which waits for the graphics card
@@ -105,7 +121,10 @@ CBRW/
     └── map/                     # Universal 67-map loader, picker UI, Pause Menu, and HUD
         ├── explorer.rs          # Map Explorer
         ├── import.rs, scene.rs  # Runs the importer; reads a map and puts it into the world
-        └── paint.rs, glass.rs, shield.rs  # Materials, meshes, panes, and walls of light
+        ├── paint.rs, shield.rs  # Materials, meshes, panes, and walls of light
+        ├── sky.rs, water.rs, grass.rs, air.rs  # Sky; water, lava and milk; grass; snow, dust and wind
+        ├── screen.rs            # Films on screens
+        └── sounds/              # Ambience, radios, the hum of walls of light, the music of a film
 ```
 
 ## Features & controls
@@ -117,7 +136,7 @@ CBRW/
 - **Settings**: open the 5-tab Settings window (**Gameplay**, **Controls**, **Graphics**, **Video**, **Audio**), saved to `target/settings.json`:
   - **Gameplay**: Camera Shake, FOV (`50..120`), Sensitivity (`0..500`), Input Delay, Invert Horizontal/Vertical, Chat, Streamer Mode, Reset Save File.
   - **Controls**: Click-to-rebind keyboard and mouse inputs for 12 bindings plus Hold to crouch.
-  - **Graphics**: Live Shadow Quality, Shadow Resolution, Shadow Distance, Shadow Cascades, Texture Resolution, Anti Aliasing (FXAA), Soft Particles, Bloom, Motion Blur, and Ambient Occlusion.
+  - **Graphics**: Live Shadow Quality, Shadow Resolution, Shadow Distance, Shadow Cascades, Texture Resolution, Anti Aliasing (MSAA), Soft Particles, Bloom, Motion Blur, and Ambient Occlusion.
   - **Video**: Resolution + Apply, Fullscreen, Fullscreen Mode, VSync, and Max FPS (`30..500`).
   - **Audio**: Master volume, Music volume, Microphone usage and key, the microphone in use, and Deafen Voice Chat.
 - **Inventory**: smooth transition to the cosmetics camera; drag the character to spin it.
@@ -131,6 +150,7 @@ The program reads what online play needs from your copy of the game, in the back
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
 - **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone. Its host chooses another map with **Map Selection** in the pause menu.
 - All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Money does not exist here.
+- The player list shows the Steam pictures of the players. The chat says what somebody got out of a crate, and the win screen lists what Steam gave to players. This program only shows what others report and never asks Steam for items.
 - **Voice chat**: hold `V` to speak, and those near you hear you, as you hear them. The program asks at its first start how it may use your microphone. The microphone is only open in a lobby with voice chat while somebody else takes part, and nothing leaves this computer before you press the key. **Settings > Audio** changes the key, opens the line by voice instead, switches the microphone off, or makes you deaf to everybody (then you do not speak either). To mute one player, open the player list with `Tab` and click the three dots in their row.
 - Everybody wears their Steam items. You wear what you have put on in the original; this program has no page to change it.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
@@ -184,6 +204,8 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--settings-preview` | Capture all 5 Settings tab previews (`target/settings-*.png`) |
 | `--dorm-preview` | Capture the 7 winter Dorm comparison views under `target/` |
 | `--map-preview <id\|name>` | Capture `target/map-<id>.png` for any imported map |
+| `--from x,y,z,yaw,pitch,fov` | With `--map-preview`: the camera stands there (degrees, vertical field of view), for comparisons with a picture of the original |
+| `--sky-preview` | With `--map-preview <id>`: ten pictures of nothing but the sky (`target/sky-<id>-<n>.png`) for `importers/check_sky.py` |
 | `--fx-preview` | Run a 180-frame step and slide particle preview |
 | `+connect_lobby <number>` | Join this Steam lobby right after the start |
 | `--record-packets` | Write every message between the players of a lobby, and the lines of the console between them, into `target/packets-<time>.txt`, to compare this program with the original. The chat is in it, voices are not |
@@ -196,6 +218,7 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4). In automatic runs neither the frame limit nor the display holds the frames back then. They log how many frames per second each screen had, what the game, the drawing and the graphics card spent their time on, and when something was missing in the picture because its shaders were not ready |
 | `--hidden` | The window stays invisible and the program silent, for the previews and tours that write pictures |
 | `--record-sound` | A run with `--hidden` writes everything that would have been heard to `target/sound.wav` |
+| `--sound-preview` | With `--map <id>` the camera goes to the sounds of the map, with `--dorm` the player walks; for `--hidden --record-sound` |
 | `--demo-monkey <minutes>` | An automatic player who presses random keys and buttons in made-up lobbies, while guests come and go, lines break and hosts vanish. Its window is invisible, and it changes no settings. The exit code is 0 if nothing went wrong |
 
 Pre-export all 67 maps at once with:

@@ -8,7 +8,7 @@
 //! its turn is too late. The original loses the whole rest of a speech when its way becomes
 //! longer than the first pause has allowed for. Here the speech pauses once more and goes on.
 
-use super::filter::Filter;
+use super::filter::SteepLowPass;
 use super::session::Heard;
 use super::speech::{RATE, Unpacker};
 use super::wire::Packing;
@@ -42,7 +42,7 @@ const MOST_SPEECHES: usize = 8;
 const GRACE: f64 = 1.0;
 /// Samples of silence between two looks for a new speech.
 const SILENCE: usize = RATE / 200;
-/// The filter behind every voice (asset `CustomAudioPrefab`): Hz, and the strength there.
+/// The low pass behind every voice (asset `CustomAudioPrefab`): Hz and quality.
 const DULL: (f64, f64) = (6493.0, 2.0);
 
 /// How irregularly the pieces of a speaker arrive (`0xDBD9E0`).
@@ -405,7 +405,7 @@ impl Speaker {
             loudness: 1.0,
             gain: 0.0,
             bend: [0.0],
-            filter: Filter::low_pass(DULL.0, DULL.1),
+            filter: SteepLowPass::new(DULL.0, DULL.1),
             sound: Vec::new(),
             place: 0,
         }
@@ -428,7 +428,7 @@ pub struct Stream {
     gain: f32,
     /// What the soft limit has to remember between two pieces.
     bend: [f32; 1],
-    filter: Filter,
+    filter: SteepLowPass,
     sound: Vec<f32>,
     /// The next sample in `sound`.
     place: usize,

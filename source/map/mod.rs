@@ -10,6 +10,7 @@ mod screen;
 pub mod shield;
 pub mod sky;
 mod sky_preview;
+pub mod sounds;
 pub mod viewpoint;
 pub mod water;
 

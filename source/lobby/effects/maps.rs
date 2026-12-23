@@ -4,14 +4,14 @@ use super::{
     sounds::{
         BLOCK_FALLS, BLOCK_GROWS, BLOCK_LANDS, BOULDER, BURN, BUTTON_CLICKS, BUTTON_MOVES,
         GLASS_BREAKS, LAVA_SPLASHES, Lasting, PLATFORM_CRACKS, SLAB_FALLS, SLAB_LANDS, SLAB_LOWERS,
-        STAGE_BAD, STAGE_GOOD, STAGE_NEXT, STATUE_ALARM, STATUE_GREEN, STATUE_HUMS, STATUE_RED,
-        STATUE_TURNS, STONE_BREAKS, Sound, Speaker, TILE, WATER_SPLASHES,
+        STAGE_BAD, STAGE_GOOD, STAGE_NEXT, STATUE_ALARM, STATUE_GREEN, STATUE_RED, STATUE_TURNS,
+        STONE_BREAKS, Sound, Speaker, TILE, WATER_SPLASHES,
     },
     sparks::Sparks,
 };
 use crate::{
     lobby::{figures::Fx, is_online},
-    map::explorer::ActiveMap,
+    map::{explorer::ActiveMap, sounds::HeardFrom},
     sound::placed::{Spot, Voice},
 };
 use bevy::prelude::*;
@@ -32,7 +32,7 @@ use fps_controller::{
 
 /// The source of a falling block is high above it.
 const ABOVE_A_BLOCK: Vec3 = Vec3::new(0.0, 75.0, 0.0);
-/// Where the statue hums, seen from its feet.
+/// Where the statue speaks, seen from its feet.
 const HEAD: Vec3 = Vec3::new(0.19, 3.27, 0.6);
 
 /// How a stone of Stepping Stones breaks (`GlassBreak` `0x1087450`). It depends on the map.
@@ -60,10 +60,6 @@ struct SaidBy(Entity);
 
 type Voices<'w, 's> = Query<'w, 's, (Entity, &'static SaidBy)>;
 
-/// The endless hum of the statue.
-#[derive(Component)]
-struct Hum;
-
 /// `point` is where the source is, seen from the thing.
 fn say_as(thing: Entity, point: Vec3, sound: Sound, voices: &Voices, speaker: &mut Speaker) {
     for (voice, _) in voices.iter().filter(|(_, by)| by.0 == thing) {
@@ -74,16 +70,19 @@ fn say_as(thing: Entity, point: Vec3, sound: Sound, voices: &Voices, speaker: &m
     }
 }
 
-/// `RedLightStatue`: `RedLight` `0x1450BD0` and `GreenLight` `0x1450AE0`.
+/// `RedLightStatue`: `RedLight` `0x1450BD0` and `GreenLight` `0x1450AE0`. The endless hum of the
+/// statue is one of the map's own sounds.
 fn turn_statue(
     red: bool,
     parts: &Parts,
-    hums: &mut Query<&mut Voice, With<Hum>>,
+    hums: &mut Query<(&HeardFrom, &mut Voice)>,
     voices: &Voices,
     speaker: &mut Speaker,
 ) {
-    for mut hum in hums {
-        hum.pauses = red;
+    let is_hers =
+        |hum: &HeardFrom| hum.part.and_then(|part| parts.kind(part)) == Some(PartKind::Statue);
+    for (_, mut voice) in hums.iter_mut().filter(|(hum, _)| is_hers(hum)) {
+        voice.pauses = red;
     }
     let Some(statue) = statue(parts) else { return };
     let head = Spot::With(statue, HEAD);
@@ -106,7 +105,7 @@ fn hear(
     (map, parts): (Res<ActiveMap>, Res<Parts>),
     buttons: Query<&GlobalTransform, With<StageButton>>,
     voices: Voices,
-    mut hums: Query<&mut Voice, With<Hum>>,
+    mut hums: Query<(&HeardFrom, &mut Voice)>,
     (mut speaker, mut sparks): (Speaker, Sparks),
 ) {
     for cue in cues.read() {
@@ -226,20 +225,11 @@ fn hear_news(
     }
 }
 
-/// Some things are never silent.
+/// A boulder is never silent.
 fn wake_up(parts: Res<Parts>, pieces: Query<(Entity, &Piece), Added<Piece>>, mut speaker: Speaker) {
     for (entity, piece) in &pieces {
-        match parts.kind(piece.0) {
-            Some(PartKind::Statue) => {
-                let voice = speaker.play_from(STATUE_HUMS, Spot::With(entity, HEAD));
-                if let Some(mut voice) = voice {
-                    voice.insert(Hum);
-                }
-            }
-            Some(PartKind::Boulder) => {
-                speaker.play_with(BOULDER, entity);
-            }
-            _ => {}
+        if parts.kind(piece.0) == Some(PartKind::Boulder) {
+            speaker.play_with(BOULDER, entity);
         }
     }
 }

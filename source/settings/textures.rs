@@ -150,11 +150,7 @@ mod tests {
             );
         let material = app.world().resource::<Assets<ShieldMaterial>>();
         let material = material.reserve_handle();
-        let wall = ShieldMaterial {
-            color: Vec4::ONE,
-            rim: Vec4::ONE,
-            pattern: None,
-        };
+        let wall = ShieldMaterial::new(Vec4::ONE, Vec4::ONE, None);
         let mut materials = app.world_mut().resource_mut::<Assets<ShieldMaterial>>();
         materials.insert(&material, wall).unwrap();
         let mut prepared_after = |change: fn(&mut GameSettings)| {
