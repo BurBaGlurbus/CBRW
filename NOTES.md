@@ -501,7 +501,7 @@ What to look at with the voice chat: whether the original hears this player at 5
 - `BulletPrefab` lets the tracer and the smoke line run from the tip to the hit; `ItemMelee` (141eb50), not its copies 1420ac0 and 141c890, puts the marks. `Decals` (117ce40, 1174440) keeps 50 marks for each map; a cut and a bullet hole are 0.2 m wide, paint 0.6 m.
 - `GlassBreak.BreakGlass` (1087450), `LavaPiece.Break` and `FinalBreak` (17b7b80, 17ba580) choose the pieces by the map: glass in 5 and 45, ice in 6, 35 and 52, rock in 15, 16, 17, 49, 51 and 54, sand in 10.
 - Never shown in the original, so left out: `ObjectHitFx` (go225), the swing trails of Katana and Bomb, and the projected circle below the crab's marks, whose projector ignores the ground.
-- A material that is drawn for the first time is missing for some frames, because its pipeline is still being built. In a lobby, a figure, the outlines, a text, the own hand and, in its maps, the crab therefore hang 1000 m behind every new camera for two seconds, and the materials of particles are on pictures without an area. The smoke of steps is shown to every camera of a player, also without a lobby.
+- A material that is drawn for the first time is missing for some frames, because its pipeline is still being built. In a lobby, a figure, the outlines, a text, the own hand and, in its maps, the crab therefore hang 1000 m behind every new camera for two seconds, except that of the win screen, which looks at the whole playground until the curtain opens. The materials of particles are on pictures without an area. The smoke of steps is shown to every camera of a player, also without a lobby.
 
 ### Texts
 
