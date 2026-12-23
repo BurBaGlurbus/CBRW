@@ -9,11 +9,14 @@ use bevy::{
     picking::Pickable,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    text::{FontSource, FontWeight, LineBreak},
+    text::{FontAtlasSet, FontSource, FontWeight, LineBreak, TextLayoutInfo},
     ui::UiSystems,
     window::PrimaryWindow,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 /// Pixels around the letters of a picture, for the shadow and soft edges.
 const BORDER: f32 = 8.0;
@@ -278,15 +281,18 @@ impl Caption {
         }
     }
 
-    /// The size of its letters in a font of the system, whose widths are only known later.
+    /// The size of its letters in a font of the system, whose widths are only known later. Texts
+    /// that are made smaller get whole sizes, because all of one size share a picture of their
+    /// letters.
     fn system_size(&self) -> f32 {
         let size = self.size * SYSTEM_FONT_SHARE;
         let Room::Fit { width, smallest } = self.room else {
             return size;
         };
         let texts = self.spans.iter().map(|(text, _)| rough_width(text));
-        let share = width / (size * texts.sum::<f32>()).max(f32::EPSILON);
-        size * share.max(smallest / self.size).min(1.0)
+        let fitting = width / texts.sum::<f32>().max(f32::EPSILON);
+        let smallest = smallest * SYSTEM_FONT_SHARE;
+        fitting.floor().max(smallest).min(size)
     }
 
     /// The distance in the picture of a font at which a letter ends.
@@ -894,6 +900,20 @@ fn fade_captions(
     }
 }
 
+/// Bevy keeps the letters of every font and size for ever, in pictures of at least 1 MiB. It
+/// also takes a font of the system for another one when no new text has needed it for two
+/// frames, so each such text would leave new pictures behind. Only what a text still shows may
+/// stay.
+fn forget_unused_letters(mut fonts: ResMut<FontAtlasSet>, texts: Query<&TextLayoutInfo>) {
+    let letters = texts.iter().flat_map(|text| &text.glyphs);
+    let used: HashSet<_> = letters.map(|letter| letter.atlas_info.texture).collect();
+    let fonts = fonts.bypass_change_detection();
+    fonts.retain(|_, pictures| {
+        let mut pictures = pictures.iter();
+        pictures.any(|picture| used.contains(&picture.texture.id()))
+    });
+}
+
 /// Draws the texts, late in a frame, so that they show as soon as somebody has written them.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CaptionSystems;
@@ -909,11 +929,18 @@ pub fn install(app: &mut App) {
             .before(UiSystems::Prepare)
             .before(AssetEventSystems),
     );
+    app.add_systems(
+        Last,
+        forget_unused_letters.run_if(resource_exists_and_changed::<FontAtlasSet>),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::text::{
+        FontAtlas, FontAtlasKey, FontHinting, FontSmoothing, GlyphAtlasInfo, PositionedGlyph,
+    };
 
     /// Letters that are all 10 pixels wide.
     fn letters(text: &str) -> Vec<Letter<'static>> {
@@ -961,12 +988,66 @@ mod tests {
         let full = 20.0 * SYSTEM_FONT_SHARE;
         assert_eq!(size("", 5.0), full);
         assert_eq!(size("\u{87f9}\u{87f9}", 5.0), full);
+        assert_eq!(size(&"\u{87f9}".repeat(7), 5.0), 14.0);
         let ten = "\u{87f9}".repeat(10);
-        assert!((size(&ten, 5.0) - 10.0).abs() < 1e-4);
-        assert!((size(&ten, 16.0) - 16.0 * SYSTEM_FONT_SHARE).abs() < 1e-4);
+        assert_eq!(size(&ten, 5.0), 10.0);
+        assert_eq!(size(&ten, 16.0), 16.0 * SYSTEM_FONT_SHARE);
         // Nothing else is made smaller, but a line that is cut ends at its width.
         let cut = Caption::new(ten, 20.0, Color::WHITE).cut(100.0);
         assert_eq!((cut.system_size(), cut.longest_line()), (full, Some(100.0)));
+    }
+
+    #[test]
+    fn only_letters_that_show_are_kept() {
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .init_resource::<FontAtlasSet>();
+        install(&mut app);
+        let world = app.world_mut();
+        let pictures = [0, 1].map(|id| {
+            let mut images = world.resource_mut::<Assets<Image>>();
+            let font = FontAtlas::new(&mut images, UVec2::splat(8), FontSmoothing::AntiAliased);
+            let picture = font.texture.id();
+            let key = FontAtlasKey {
+                id,
+                index: 0,
+                font_size_bits: 20.0_f32.to_bits(),
+                variations_hash: 0,
+                hinting: FontHinting::Disabled,
+                font_smoothing: FontSmoothing::AntiAliased,
+            };
+            let mut fonts = world.resource_mut::<FontAtlasSet>();
+            fonts.insert(key, vec![font]);
+            picture
+        });
+        let letter = PositionedGlyph {
+            position: Vec2::ZERO,
+            atlas_info: GlyphAtlasInfo {
+                texture: pictures[1],
+                rect: Rect::default(),
+                offset: Vec2::ZERO,
+                is_alpha_mask: true,
+            },
+            section_index: 0,
+            line_index: 0,
+        };
+        let glyphs = vec![letter];
+        let text = TextLayoutInfo {
+            glyphs,
+            ..default()
+        };
+        let text = world.spawn(text).id();
+        let kept = |world: &mut World| -> Vec<u32> {
+            world.run_schedule(Last);
+            let fonts = world.resource::<FontAtlasSet>();
+            fonts.keys().map(|key| key.id).collect()
+        };
+        assert_eq!(kept(world), [1]);
+        // The next text that is written lets the others go.
+        world.despawn(text);
+        assert_eq!(kept(world), [1]);
+        world.resource_mut::<FontAtlasSet>().set_changed();
+        assert_eq!(kept(world), Vec::<u32>::new());
     }
 
     /// A font whose letters are all half as wide as they are high. All of them share one piece

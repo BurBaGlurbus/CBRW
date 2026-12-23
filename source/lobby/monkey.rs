@@ -26,6 +26,7 @@ use bevy::{
     },
     picking::{PickingSystems, hover::Hovered},
     prelude::*,
+    text::FontAtlasSet,
     window::{CursorMoved, PrimaryWindow, WindowEvent},
 };
 use fps_controller::{
@@ -306,6 +307,12 @@ fn count<A: Asset>(world: &World) -> usize {
     world.resource::<Assets<A>>().len()
 }
 
+/// Bevy's pictures of letters, which it never gives up.
+fn letters(world: &World) -> usize {
+    let fonts = world.resource::<FontAtlasSet>();
+    fonts.values().map(Vec::len).sum()
+}
+
 impl Monkey {
     fn move_pointer(&mut self, world: &mut World, position: Vec2) {
         self.pointer = position;
@@ -463,13 +470,14 @@ impl Monkey {
             }
             info!(
                 "The monkey is in {screen:?} (menu {}, map {}): {} things, {} meshes, \
-                 {} materials, {} pictures, {} sounds",
+                 {} materials, {} pictures, {} of them with letters, {} sounds",
                 self.visits[0],
                 self.visits[1],
                 world.entities().count_spawned(),
                 count::<Mesh>(world),
                 count::<StandardMaterial>(world),
                 count::<Image>(world),
+                letters(world),
                 world.query::<&bevy::audio::AudioSink>().iter(world).count(),
             );
         }
