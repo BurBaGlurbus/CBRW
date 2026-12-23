@@ -119,11 +119,14 @@ type Fitting = (&'static str, i32, i32, &'static [&'static str], bool);
 /// Everything up to the first look at the guests in the dorm.
 const ARRIVAL: &[Step] = &[
     Wait(1.0),
-    Do(|world| open(world, Panel::Browser)),
+    Do(|world| open(world, Panel::Microphone)),
     Until("the pictures", |world| {
         world.resource::<Art>().picture("tick").is_some()
     }),
     Wait(1.0),
+    Picture("microphone"),
+    Do(|world| open(world, Panel::Browser)),
+    Wait(0.5),
     Picture("browser"),
     Do(|world| {
         let mut notices = world.resource_mut::<Notices>();

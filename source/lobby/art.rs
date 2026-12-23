@@ -99,6 +99,7 @@ pub struct Art {
     modes: Vec<ModeText>,
     items: Vec<String>,
     chat_words: Vec<String>,
+    asked_for_maps: bool,
     maps: Arc<MapCount>,
 }
 
@@ -111,14 +112,21 @@ struct MapCount {
 }
 
 impl Art {
-    /// Starts to read everything, unless that has happened before.
-    pub fn ask(&mut self) {
-        if !matches!(self.reading, Reading::NotAsked) {
-            return;
+    /// Starts to read the pictures, letters, texts and sounds, unless that has happened before.
+    pub fn ask_for_pictures(&mut self) {
+        if matches!(self.reading, Reading::NotAsked) {
+            self.reading = Reading::Running(thread::spawn(read));
         }
-        self.reading = Reading::Running(thread::spawn(read));
-        let maps = self.maps.clone();
-        thread::spawn(move || prepare_maps(&maps));
+    }
+
+    /// The same for all that is needed in a lobby.
+    pub fn ask(&mut self) {
+        self.ask_for_pictures();
+        if !self.asked_for_maps {
+            self.asked_for_maps = true;
+            let maps = self.maps.clone();
+            thread::spawn(move || prepare_maps(&maps));
+        }
     }
 
     pub fn picture(&self, name: &str) -> Option<&Handle<Image>> {

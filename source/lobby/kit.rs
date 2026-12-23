@@ -278,7 +278,7 @@ pub fn close_button(action: impl Component) -> impl Bundle {
 }
 
 /// The arrows of a setting with a few values.
-pub fn arrow_button(action: impl Component, to_the_left: bool) -> impl Bundle {
+fn arrow_button(action: impl Component, to_the_left: bool) -> impl Bundle {
     let over = SCROLL_ARROW_HIGHLIGHT;
     picture_button(action, "arrow", 40.0, Color::WHITE, over, to_the_left)
 }
@@ -314,6 +314,86 @@ fn picture_button(
             },
         )],
     )
+}
+
+/// A setting with a few values, one of which stands between two arrows (`ScrollSettings`).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chooser {
+    pub names: &'static [&'static str],
+    pub chosen: usize,
+}
+
+impl Chooser {
+    /// Goes on by `step` values, but not over the ends.
+    pub fn go(&mut self, step: isize) {
+        let last = self.names.len() - 1;
+        self.chosen = self.chosen.saturating_add_signed(step).min(last);
+    }
+
+    /// Whether there is another value before the chosen one, or behind it.
+    fn goes_on(self, to_the_left: bool) -> bool {
+        if to_the_left {
+            self.chosen > 0
+        } else {
+            self.chosen + 1 < self.names.len()
+        }
+    }
+}
+
+/// The name of the chosen value.
+#[derive(Component)]
+struct ChosenName;
+
+#[derive(Component)]
+struct Arrow {
+    to_the_left: bool,
+}
+
+/// The arrows send `before` and `after`.
+pub fn chooser<A: Component>(
+    parent: &mut ChildSpawnerCommands,
+    chooser: Chooser,
+    [before, after]: [A; 2],
+    width: f32,
+) {
+    let arrow = |place: &mut ChildSpawnerCommands, action, to_the_left| {
+        let is_shown = shown(chooser.goes_on(to_the_left));
+        place.spawn((
+            Arrow { to_the_left },
+            is_shown,
+            arrow_button(action, to_the_left),
+        ));
+    };
+    let name = Caption::new(chooser.names[chooser.chosen], 40.0, Color::WHITE);
+    parent
+        .spawn((chooser, sized(width, 40.0)))
+        .with_children(|place| {
+            arrow(place, before, true);
+            place.spawn((
+                centered(width - 80.0, 40.0),
+                children![(ChosenName, name.fitting(width - 80.0, 18.0))],
+            ));
+            arrow(place, after, false);
+        });
+}
+
+/// `ScrollSettings` `0x103A940`: there is no arrow where the values end.
+fn show_choosers(
+    choosers: Query<(Entity, &Chooser), Changed<Chooser>>,
+    children: Query<&Children>,
+    mut arrows: Query<(&Arrow, &mut Visibility)>,
+    mut names: Query<&mut Caption, With<ChosenName>>,
+) {
+    for (entity, chooser) in &choosers {
+        for child in children.iter_descendants(entity) {
+            if let Ok((arrow, mut visibility)) = arrows.get_mut(child) {
+                visibility.set_if_neq(shown(chooser.goes_on(arrow.to_the_left)));
+            }
+            if let Ok(mut name) = names.get_mut(child) {
+                Caption::set(&mut name, chooser.names[chooser.chosen], Color::WHITE);
+            }
+        }
+    }
 }
 
 /// A white box with a black tick in it. `mark` finds the tick again.
@@ -738,6 +818,7 @@ pub fn install(app: &mut App) {
         Update,
         (
             turn_spinners,
+            show_choosers,
             (scroll_with_wheel, scroll_with_handle, place_handles).chain(),
             (move_sliders, show_sliders).chain(),
         ),

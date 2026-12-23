@@ -48,7 +48,8 @@ const BACKSTAGE: f32 = 1000.0;
 
 /// Reads the figures as soon as somebody thinks about playing with others.
 fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Option<Res<Online>>) {
-    if online.is_some() || *panel.get() != Panel::Closed {
+    let opens_a_lobby = matches!(panel.get(), Panel::Browser | Panel::Hosting);
+    if online.is_some() || opens_a_lobby {
         workshop.ask();
     }
 }

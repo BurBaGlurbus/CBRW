@@ -22,6 +22,7 @@ mod preview;
 mod service;
 mod signs;
 mod voice;
+mod welcome;
 mod winner;
 
 use crate::{
@@ -52,6 +53,8 @@ pub enum Panel {
     Browser,
     /// The settings of a lobby of one's own.
     Hosting,
+    /// The question at the first start how the microphone is to be used.
+    Microphone,
 }
 
 /// Somebody plays with others now, or tries out a map alone in a lobby.
@@ -148,6 +151,7 @@ pub fn install(app: &mut App) {
     figures::install(app);
     effects::install(app);
     voice::install(app);
+    welcome::install(app);
     winner::install(app);
     if preview::is_wanted() {
         preview::install(app);

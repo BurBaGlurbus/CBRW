@@ -7,7 +7,7 @@ use super::{
     field::{Field, spawn_field},
     journey::Travel,
     kit::{
-        BLUE, GAP, PINK, Presses, Slider, WINDOW, arrow_button, black, button, centered,
+        BLUE, Chooser, GAP, PINK, Presses, Slider, WINDOW, black, button, centered, chooser,
         close_button, column, covering, placed, screen, scroll_view, shown, sized, slider, tab,
         tick_box, white,
     },
@@ -36,6 +36,9 @@ const LAYER: i32 = 30;
 /// `LobbyName` in Steam's lobby data has no limit of its own.
 const LONGEST_NAME: usize = 60;
 const FEWEST_PLAYERS: u32 = 2;
+/// The kinds of lobbies, and how the original calls them.
+const TYPES: [LobbyType; 3] = [LobbyType::Private, LobbyType::Friends, LobbyType::Public];
+const TYPE_NAMES: [&str; 3] = ["LobbyCodeOnly", "Friends", "Public"];
 /// `GridLayoutGroup.m_CellSize` of the map pictures.
 const TILE: [f32; 2] = [118.8, 66.825];
 
@@ -43,7 +46,8 @@ const TILE: [f32; 2] = [118.8, 66.825];
 #[derive(Resource)]
 pub struct Hosting {
     pub settings: HostSettings,
-    visibility: LobbyType,
+    /// Its values stand for [`TYPES`].
+    kind: Chooser,
     practice_map: i32,
     page: Page,
 }
@@ -64,7 +68,10 @@ impl Default for Hosting {
             settings: HostSettings::default(),
             // The original starts with `Public`. Strangers should not end up in the first
             // lobby that somebody opens to try this out.
-            visibility: LobbyType::default(),
+            kind: Chooser {
+                names: &TYPE_NAMES,
+                chosen: 0,
+            },
             practice_map: 0,
             page: Page::Settings,
         }
@@ -98,9 +105,6 @@ enum Action {
 struct NameField;
 
 #[derive(Component)]
-struct TypeText;
-
-#[derive(Component)]
 struct PlayersSlider;
 
 #[derive(Component)]
@@ -126,21 +130,6 @@ impl Mark {
             Self::NotPracticed(map) => hosting.practice_map != map as i32,
         }
     }
-}
-
-fn type_name(visibility: LobbyType) -> &'static str {
-    match visibility {
-        LobbyType::Private => "LobbyCodeOnly",
-        LobbyType::Friends => "Friends",
-        LobbyType::Public => "Public",
-    }
-}
-
-fn next_type(visibility: LobbyType, step: isize) -> LobbyType {
-    const TYPES: [LobbyType; 3] = [LobbyType::Private, LobbyType::Friends, LobbyType::Public];
-    let place = TYPES.iter().position(|other| *other == visibility);
-    let next = place.unwrap_or_default().saturating_add_signed(step);
-    TYPES[next.min(TYPES.len() - 1)]
 }
 
 fn open(mut commands: Commands, mut art: ResMut<Art>, mut hosting: ResMut<Hosting>) {
@@ -265,10 +254,7 @@ fn fill_settings(page: &mut ChildSpawnerCommands, hosting: &Hosting) {
         rows.spawn(row(50.0)).with_children(|row| {
             row.spawn(label("Lobby Type"));
             row.spawn(sized(404.4, 40.0)).with_children(|place| {
-                place.spawn(arrow_button(Action::OtherType(-1), true));
-                let text = Caption::new(type_name(hosting.visibility), 40.0, Color::WHITE);
-                place.spawn((centered(306.3, 40.0), children![(TypeText, text)]));
-                place.spawn(arrow_button(Action::OtherType(1), false));
+                chooser(place, hosting.kind, [-1, 1].map(Action::OtherType), 386.3);
             });
         });
         rows.spawn(row(118.1)).with_children(|row| {
@@ -429,8 +415,8 @@ fn show_choice(
     hosting: Res<Hosting>,
     mut marks: Query<(&Mark, &mut Visibility)>,
     mut pages: Query<(&Page, &mut Node, Has<Footer>)>,
-    mut texts: Query<&mut Caption, With<TypeText>>,
-    mut numbers: Query<&mut Caption, (With<PlayersText>, Without<TypeText>)>,
+    mut kinds: Query<&mut Chooser>,
+    mut numbers: Query<&mut Caption, With<PlayersText>>,
 ) {
     for (mark, mut visibility) in &mut marks {
         visibility.set_if_neq(shown(mark.is_shown(&hosting)));
@@ -451,8 +437,8 @@ fn show_choice(
             node.display = display;
         }
     }
-    for mut text in &mut texts {
-        Caption::set(&mut text, type_name(hosting.visibility), Color::WHITE);
+    for mut kind in &mut kinds {
+        kind.set_if_neq(hosting.kind);
     }
     for mut number in &mut numbers {
         let players = hosting.settings.max_players.to_string();
@@ -501,9 +487,7 @@ fn act(
         match action {
             Action::Close => panel.set(Panel::Closed),
             Action::Turn(page) => hosting.page = page,
-            Action::OtherType(step) => {
-                hosting.visibility = next_type(hosting.visibility, step);
-            }
+            Action::OtherType(step) => hosting.kind.go(step),
             Action::VoiceChat => hosting.settings.proximity_chat ^= true,
             Action::Map(map) => switch(&mut hosting.settings.maps, map, only_this),
             Action::Mode(mode) => {
@@ -517,7 +501,7 @@ fn act(
             Action::Create => {
                 panel.set(Panel::Closed);
                 wishes.write(Travel::Host {
-                    visibility: hosting.visibility,
+                    visibility: TYPES[hosting.kind.chosen],
                     settings: Box::new(hosting.settings.clone()),
                 });
             }
@@ -568,8 +552,14 @@ mod tests {
 
     #[test]
     fn the_kinds_of_lobbies_have_ends() {
-        assert_eq!(next_type(LobbyType::Private, -1), LobbyType::Private);
-        assert_eq!(next_type(LobbyType::Private, 1), LobbyType::Friends);
-        assert_eq!(next_type(LobbyType::Public, 1), LobbyType::Public);
+        let mut kind = Hosting::default().kind;
+        let mut after = |step| {
+            kind.go(step);
+            TYPES[kind.chosen]
+        };
+        assert_eq!(after(-1), LobbyType::Private);
+        assert_eq!(after(1), LobbyType::Friends);
+        assert_eq!(after(1), LobbyType::Public);
+        assert_eq!(after(1), LobbyType::Public);
     }
 }
