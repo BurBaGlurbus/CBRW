@@ -80,6 +80,7 @@ fn main() -> std::io::Result<()> {
     );
 
     settings::delay::install(&mut app);
+    settings::textures::install(&mut app);
     shadow::install(&mut app);
     sound::install(&mut app);
     sound::loudspeaker::open(&mut app, lobby::is_hidden());

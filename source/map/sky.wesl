@@ -1,5 +1,5 @@
 import bevy_pbr::render::mesh_view_bindings::{globals, view};
-import bevy_render::color_operations::srgb_to_linear_rgb;
+import CBRW::light::finish::finish;
 
 // The shader "Skybox/Cubemap Extended" with fog and rotation, worked out from the compiled one
 // (sharedassets0 #519). Colours are as the original writes them.
@@ -49,5 +49,5 @@ fn fragment(in: Corner) -> @location(0) vec4<f32> {
     let above = min(pow(abs(way.y) / sky.fog_height, sky.fog_power), 1.0);
     let clear = mix(1.0, above * (1.0 - sky.fog_fill), sky.fog_intensity);
     let written = mix(sky.fog_color, color, clear);
-    return vec4(srgb_to_linear_rgb(written), 1.0);
+    return finish(vec4(written, 1.0));
 }

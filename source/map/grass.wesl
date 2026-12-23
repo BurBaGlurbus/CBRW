@@ -6,6 +6,7 @@ import bevy_pbr::render::{
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
     view_transformations::position_world_to_clip,
 };
+import CBRW::light::finish::finish;
 import CBRW::map::grass_wind::{Blade, grass, place_of};
 import CBRW::shadow::sun::unfaded_shadow;
 
@@ -38,15 +39,10 @@ fn sun_at(place: vec3<f32>) -> f32 {
     return mix(1.0 - strength, 1.0, unfaded_shadow(0u, place));
 }
 
-fn to_light(written: vec3<f32>) -> vec3<f32> {
-    let curve = pow((written + 0.055) / 1.055, vec3<f32>(2.4));
-    return select(curve, written / 12.92, written <= vec3<f32>(0.04045));
-}
-
 @fragment
 fn fragment(corner: Corner) -> @location(0) vec4<f32> {
     let color = mix(grass.bottom, grass.top, corner.up);
     let sun = sun_at(corner.place);
     let written = color * (grass.sun * sun + grass.sky) + saturate(color * DUSK * (1.0 - sun));
-    return vec4<f32>(to_light(written), 1.0);
+    return finish(vec4<f32>(written, 1.0));
 }

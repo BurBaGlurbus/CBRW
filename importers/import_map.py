@@ -15,7 +15,7 @@ from map_sky import sky_of
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, tiled, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 11
+FORMAT = 12
 
 
 def build_catalog(source: Path):
