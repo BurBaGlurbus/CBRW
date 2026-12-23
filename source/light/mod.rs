@@ -76,9 +76,11 @@ pub enum Mix {
     Add,
 }
 
-/// What Unity's "Standard" knows of a surface beyond Bevy's [`StandardMaterial`].
+/// What Unity's "Standard" knows of a surface beyond Bevy's [`StandardMaterial`]. Like that one it
+/// goes into one table with all the others, so that things with the same mesh are drawn at once.
 #[derive(Asset, AsBindGroup, TypePath, Debug, Clone)]
-#[uniform(100, Numbers)]
+#[data(50, Numbers, binding_array(101))]
+#[bindless(index_table(range(50..52), binding(100)))]
 pub struct Shine<const IN_HAND: bool = false> {
     /// `_SpecColor` of the shader's "Specular setup", which has no metal.
     pub specular: Option<Vec3>,
@@ -91,7 +93,7 @@ pub struct Shine<const IN_HAND: bool = false> {
     pub occlusion: f32,
     /// `_Parallax`: how far the texture seems to go into the surface, in widths of itself.
     pub height: f32,
-    #[storage(101, read_only, visibility(vertex))]
+    #[storage(51, read_only, visibility(vertex), binding_array(102))]
     pub lamps: Handle<ShaderBuffer>,
 }
 

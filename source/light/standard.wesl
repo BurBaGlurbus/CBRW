@@ -9,21 +9,20 @@ import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     mesh_view_bindings::{lights, view},
     mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
-    pbr_bindings,
     pbr_types,
+    pbr_types::StandardMaterial,
     view_transformations::position_world_to_clip,
 };
 import CBRW::light::finish::{finish, to_written};
 import CBRW::light::fog::in_fog;
-import CBRW::light::shine::{ADDED, GLASS, PLAIN_REFLECTION, VEIL, shine};
+import CBRW::light::shine::{
+    ADDED, GLASS, PLAIN_REFLECTION, Shine, VEIL, base_of, color_at, height_at, lamp_row, lamps_of,
+    lean_at, open_at, sheen_at, shine_of,
+};
 import CBRW::shadow::sun::sun_shadow;
 
 @if(SKINNED)
 import bevy_pbr::render::skinning;
-
-// How many lamps there are and how dense the fog is, and then two rows for each lamp (`table` in
-// `mod.rs`).
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> lamps: array<vec4<f32>>;
 
 // The units of `mod.rs`: a sun of this many lux and an ambient light of this many nits are as bright
 // as white is.
@@ -31,6 +30,10 @@ const SUN: f32 = 3135.6;
 const AMBIENT: f32 = 998.0;
 
 const PI: f32 = 3.1415927;
+
+// The material of the pixel that is drawn.
+var<private> material: StandardMaterial;
+var<private> shine: Shine;
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
@@ -48,14 +51,17 @@ struct Corner {
 
 // No lamp is important enough for a light of its own at every pixel: the original computes them
 // at the corners of a mesh, without shadows. Large walls hardly notice them.
-fn light_of_lamps(place: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+fn light_of_lamps(instance: u32, place: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let lamps = lamps_of(instance);
     var sum = vec3<f32>(0.0);
-    let end = 1u + 2u * u32(lamps[0].x);
+    // Their number is in the first row, and each has two rows of its own.
+    let end = 1u + 2u * u32(lamp_row(lamps, 0u).x);
     for (var row = 1u; row < end; row += 2u) {
-        let way = lamps[row].xyz - place;
+        let lamp = lamp_row(lamps, row);
+        let way = lamp.xyz - place;
         let square = max(dot(way, way), 1e-6);
         let facing = max(dot(normal, way) * inverseSqrt(square), 0.0);
-        sum += lamps[row + 1u].rgb * facing / (1.0 + square * lamps[row].w);
+        sum += lamp_row(lamps, row + 1u).rgb * facing / (1.0 + square * lamp.w);
     }
     // Unity's short way from written colours to light.
     return sum * (sum * (sum * 0.305306011 + 0.682171111) + 0.012522878);
@@ -95,7 +101,7 @@ fn vertex(packed: Vertex) -> Corner {
 @if(VERTEX_COLORS)
     out.color = vertex.color;
     out.instance = instance;
-    out.lamps = light_of_lamps(out.place.xyz, out.normal);
+    out.lamps = light_of_lamps(instance, out.place.xyz, out.normal);
 
     let clip = position_world_to_clip(out.place.xyz);
 @if(IN_HAND) {
@@ -109,7 +115,7 @@ fn vertex(packed: Vertex) -> Corner {
 }
 
 fn has(flag: u32) -> bool {
-    return (pbr_bindings::material.flags & flag) != 0u;
+    return (material.flags & flag) != 0u;
 }
 
 // What the original does with the light at the end instead of a power of 1 / 2.4.
@@ -132,7 +138,7 @@ struct Surface {
 
 // The light of a sun that reaches the eye: Disney's diffuse and GGX with Smith's approximation.
 // Both are larger by pi than they are in physics.
-fn shine_of(surface: Surface, sun: vec3<f32>, to_sun: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
+fn from_sun(surface: Surface, sun: vec3<f32>, to_sun: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
     let between = to_sun + to_eye;
     let half_way = between * inverseSqrt(max(dot(between, between), 0.001));
     let to_eye_up = abs(dot(surface.normal, to_eye));
@@ -193,8 +199,10 @@ fn sun_arriving(number: u32, corner: Corner) -> f32 {
 
 @fragment
 fn fragment(corner: Corner) -> @location(0) vec4<f32> {
+    material = base_of(corner.instance);
+    shine = shine_of(corner.instance);
     let to_eye = normalize(view.world_position - corner.place.xyz);
-    var uv = (pbr_bindings::material.uv_transform * vec3<f32>(corner.uv, 1.0)).xy;
+    var uv = (material.uv_transform * vec3<f32>(corner.uv, 1.0)).xy;
     var normal = corner.normal;
 
 @if(VERTEX_TANGENTS) {
@@ -205,48 +213,41 @@ fn fragment(corner: Corner) -> @location(0) vec4<f32> {
         // The texture slides along with the look as if it lay deeper or higher.
         let look = normalize(
             vec3<f32>(dot(right, to_eye), dot(up, to_eye), dot(corner.normal, to_eye)));
-        let height = textureSample(
-            pbr_bindings::depth_map_texture, pbr_bindings::depth_map_sampler, uv).r;
+        let height = height_at(corner.instance, uv);
         uv += (height - 0.5) * shine.height * look.xy / (look.z + 0.42);
     }
 @if(STANDARD_MATERIAL_NORMAL_MAP) {
-    let lean = shine.relief * (2.0 * textureSample(
-        pbr_bindings::normal_map_texture, pbr_bindings::normal_map_sampler, uv).rg - 1.0);
+    let lean = shine.relief * lean_at(corner.instance, uv);
     let ahead = sqrt(1.0 - min(dot(lean, lean), 1.0));
     normal = right * lean.x + up * lean.y + corner.normal * ahead;
 }
 }
     normal = normalize(normal);
 
-    var color = vec4<f32>(
-        to_written(pbr_bindings::material.base_color.rgb), pbr_bindings::material.base_color.a);
+    var color = vec4<f32>(to_written(material.base_color.rgb), material.base_color.a);
     if (has(pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT)) {
         // Colour textures are not turned into light, so they are filtered like in the original.
-        color *= textureSample(
-            pbr_bindings::base_color_texture, pbr_bindings::base_color_sampler, uv);
+        color *= color_at(corner.instance, uv);
     }
     if (has(pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT)) {
 @if(VERTEX_COLORS)
         color *= corner.color;
         return finish(mixed(color));
     }
-    if (is_mask() && color.a < pbr_bindings::material.alpha_cutoff) {
+    if (is_mask() && color.a < material.alpha_cutoff) {
         discard;
     }
 
-    var gloss = 1.0 - pbr_bindings::material.perceptual_roughness;
-    var metal = pbr_bindings::material.metallic;
+    var gloss = 1.0 - material.perceptual_roughness;
+    var metal = material.metallic;
     if (has(pbr_types::STANDARD_MATERIAL_FLAGS_METALLIC_ROUGHNESS_TEXTURE_BIT)) {
-        let sheen = textureSample(pbr_bindings::metallic_roughness_texture,
-            pbr_bindings::metallic_roughness_sampler, uv);
-        metal = sheen.r;
-        gloss *= sheen.a;
+        let sheen = sheen_at(corner.instance, uv);
+        metal = sheen.x;
+        gloss *= sheen.y;
     }
     var open = 1.0;
     if (has(pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT)) {
-        open = mix(1.0, textureSample(
-            pbr_bindings::occlusion_texture, pbr_bindings::occlusion_sampler, uv).r,
-            shine.occlusion);
+        open = mix(1.0, open_at(corner.instance, uv), shine.occlusion);
     }
 
     var surface: Surface;
@@ -274,13 +275,13 @@ fn fragment(corner: Corner) -> @location(0) vec4<f32> {
     for (var number = 0u; number < lights.n_directional_lights; number++) {
         let sun = &lights.directional_lights[number];
         let arriving = to_written((*sun).color.rgb / SUN) * sun_arriving(number, corner);
-        result += shine_of(surface, arriving, (*sun).direction_to_light, to_eye);
+        result += from_sun(surface, arriving, (*sun).direction_to_light, to_eye);
     }
     // Whether there are surroundings travels where other colours keep their opacity.
     if (lights.ambient_color.a > 0.0) {
         result += mirrored(surface, left, to_eye) * open;
     }
-    result += pbr_bindings::material.emissive.rgb;
+    result += material.emissive.rgb;
 
     let solid = is_solid();
     if (solid || shine.mix == GLASS) {
@@ -292,7 +293,7 @@ fn fragment(corner: Corner) -> @location(0) vec4<f32> {
 }
 
 fn alpha_mode() -> u32 {
-    return pbr_bindings::material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+    return material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
 }
 
 fn is_mask() -> bool {
