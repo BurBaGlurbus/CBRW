@@ -9,11 +9,12 @@ from pathlib import Path
 import numpy as np
 import UnityPy
 
+from map_air import read_air
 from map_rules import MapRules
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 9
+FORMAT = 10
 
 
 def build_catalog(source: Path):
@@ -429,6 +430,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "colliders": colliders,
         "parts": rules.parts,
         "network": rules.facts(),
+        "air": read_air(assets, scene, rules.scripts),
     }
     write_file(dest / "scene.json", json.dumps(scene_data, allow_nan=False).encode())
     print(

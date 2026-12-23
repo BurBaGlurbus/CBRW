@@ -4,6 +4,7 @@
 //! it in another thread while the loading screen shows.
 
 use super::{
+    air::{self, Air, AirData},
     glass::{self, GlassMaterial},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
@@ -70,6 +71,8 @@ struct SceneData {
     batches: Vec<BatchData>,
     #[serde(default)]
     parts: Vec<PartData>,
+    #[serde(default)]
+    air: AirData,
 }
 
 struct Batch {
@@ -94,6 +97,7 @@ pub struct LoadedMap {
     batches: Vec<Batch>,
     /// The other look of a part.
     open_looks: Vec<(usize, Look)>,
+    air: Air,
     level: BuiltLevel,
 }
 
@@ -197,6 +201,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         sky: srgb(scene.sky),
         ambient: srgb(scene.ambient),
         lights: scene.lights,
+        air: scene.air.prepare(&mut textures),
         textures: textures.images,
         batches,
         open_looks,
@@ -275,6 +280,8 @@ impl LoadedMap {
                 .open
                 .insert(part, look.add(&images, &mut assets.paints));
         }
+        self.air
+            .spawn(commands, &assets.meshes, &images, &mut assets.paints);
         commands.insert_resource(looks);
         commands.insert_resource(walls);
         commands.insert_resource(GlobalAmbientLight {
@@ -488,6 +495,7 @@ fn fade_shadows(
 }
 
 pub fn install(app: &mut App) {
+    air::install(app);
     glass::install(app);
     shield::install(app);
     app.init_resource::<PartLooks>();

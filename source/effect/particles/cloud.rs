@@ -817,6 +817,100 @@ mod tests {
         }
     }
 
+    /// What the numbers in the original's files say about a system of a map.
+    struct Expected {
+        particles: f32,
+        /// The limits of their life and size.
+        life: [f32; 2],
+        size: [f32; 2],
+        /// An axis of the world and the limits of their speed along it at the end of their life.
+        way: Vec3,
+        speed: [f32; 2],
+    }
+
+    fn read_air(map: u32, number: usize) -> Cloud {
+        #[derive(serde::Deserialize)]
+        struct Source {
+            system: System,
+        }
+        let folder = crate::map::import::ensure_map_imported(map).unwrap();
+        let text = std::fs::read_to_string(folder.join("scene.json")).unwrap();
+        let mut scene: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let source = scene["air"]["systems"][number].take();
+        cloud(serde_json::from_value::<Source>(source).unwrap().system)
+    }
+
+    fn check_air(map: u32, number: usize, expected: Expected) {
+        let mut cloud = read_air(map, number);
+        // It is as full in its first frame as it is after some time.
+        for seconds in [0.0, 13.0] {
+            run(&mut cloud, seconds, NOTHING);
+            cloud.run(0.0, Vec3::ZERO, NOTHING);
+            let share = cloud.particles.len() as f32 / expected.particles;
+            assert!((0.88..1.12).contains(&share), "{share} in level{map}");
+        }
+        let is_within =
+            |found: f32, [least, most]: [f32; 2]| found > least - 1e-3 && found < most + 1e-3;
+        let system = cloud.system.clone();
+        let mut size = 0.0;
+        for particle in &cloud.particles {
+            assert!(is_within(particle.life, expected.life), "{particle:?}");
+            assert!(is_within(particle.size.x, expected.size), "{particle:?}");
+            assert!(particle.size_now(&system).x <= 1.01 * particle.size.x);
+            // It has this speed from its start on, or gets it little by little.
+            let share = match system.force {
+                Some(_) => particle.share(),
+                None => 1.0,
+            };
+            let speed = expected.speed.map(|speed| speed * share);
+            let found = particle.speed.dot(expected.way);
+            assert!(is_within(found, speed), "{found} in level{map}");
+            size += particle.size.x / cloud.particles.len() as f32;
+        }
+        let middle = 0.5 * (expected.size[0] + expected.size[1]);
+        assert!(
+            (0.8..1.2).contains(&(size / middle)),
+            "{size} in level{map}"
+        );
+    }
+
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn the_air_of_the_maps_is_as_full_and_as_fast_as_in_the_original() {
+        // Snow falls from standing, 2 metres per second faster in every second.
+        let snow = |particles| Expected {
+            particles,
+            life: [5.0, 5.0],
+            size: [0.15, 0.5],
+            way: Vec3::NEG_Y,
+            speed: [10.0, 10.0],
+        };
+        // Wind gets faster along x, by as much as chance says. Sparks over lava only swirl.
+        let wind = |size, speed| Expected {
+            particles: 90.0,
+            life: [5.0, 7.0],
+            size,
+            way: Vec3::X,
+            speed,
+        };
+        // What the train seems to pass.
+        let passing = |particles, life, size, speed| Expected {
+            particles,
+            life: [life, life],
+            size: [0.02, size],
+            way: Vec3::NEG_X,
+            speed: [speed, speed],
+        };
+        check_air(6, 0, snow(250.0));
+        check_air(13, 0, snow(375.0));
+        check_air(3, 0, wind([0.01, 0.1], [10.0, 28.0]));
+        check_air(10, 0, wind([0.02, 0.2], [20.0, 49.0]));
+        check_air(27, 0, wind([0.02, 0.2], [0.0, 0.0]));
+        check_air(47, 0, wind([0.02, 0.2], [0.0, 0.0]));
+        check_air(25, 0, passing(120.0, 4.0, 0.5, 200.0));
+        check_air(25, 1, passing(75.0, 1.5, 1.0, 120.0));
+    }
+
     fn tracer(share: f32) -> Cloud {
         cloud(System {
             push: Value::always(500.0),

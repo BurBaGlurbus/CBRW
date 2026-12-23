@@ -515,6 +515,7 @@ SCRIPTS = {
     391: "GameModeTimer",
     393: "GlassManager",
     424: "ScoreVisuals",
+    427: "FollowPlayerCamera",
     440: "BoulderController",
     457: "Money",
     477: "BouncePlayer",
