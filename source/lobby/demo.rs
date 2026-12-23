@@ -859,9 +859,13 @@ impl Guest {
         }
     }
 
-    /// Hosts put players 3.8 m above the ground; a standing one is at half of that.
+    /// Hosts put players 3.8 m above the ground, or 1.5 m where they choose the place for each
+    /// of them. The middle of a standing one is at 1.9 m.
     fn stand(&mut self, position: Vec3) {
-        self.middle = position - Vec3::Y * 1.9;
+        let kind = self.client.round().map(|round| round.mode.kind);
+        let is_low = matches!(kind, Some(ModeKind::DodgeBall | ModeKind::FallingPlatforms));
+        let above_ground = if is_low { 1.5 } else { 3.8 };
+        self.middle = position + Vec3::Y * (1.9 - above_ground);
         self.body = Some(OwnMovement {
             position: self.middle,
             yaw: 0.0,
