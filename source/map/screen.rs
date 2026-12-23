@@ -5,6 +5,7 @@
 //! `importers/map_screens.py` decodes the film and lays all its pictures on one sheet, which is
 //! compressed for the graphics card. Another picture is only another corner of it.
 
+use crate::light::{LitMaterial, lit};
 use bevy::{
     asset::RenderAssetUsages,
     image::ImageSampler,
@@ -99,7 +100,8 @@ impl ScreenData {
             },
             TextureDimension::D2,
             bytes,
-            TextureFormat::Bc7RgbaUnormSrgb,
+            // Colours stay as they are written.
+            TextureFormat::Bc7RgbaUnorm,
             RenderAssetUsages::RENDER_WORLD,
         );
         sheet.sampler = ImageSampler::linear();
@@ -119,7 +121,7 @@ fn switch_on(
     device: Option<Res<RenderDevice>>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
     mut screens: Query<(Entity, &mut Screen), Added<Screen>>,
 ) {
     let knows_blocks = |device: Res<RenderDevice>| {
@@ -131,14 +133,14 @@ fn switch_on(
         let Some(sheet) = screen.sheet.take().filter(|_| is_able) else {
             continue;
         };
-        let material = StandardMaterial {
+        // Neither light nor fog reaches it.
+        let material = lit(StandardMaterial {
             base_color_texture: Some(images.add(sheet)),
             uv_transform: screen.film.part(0),
             unlit: true,
-            fog_enabled: false,
             cull_mode: None,
             ..default()
-        };
+        });
         commands.entity(entity).insert((
             screen.film,
             Seconds::default(),
@@ -152,8 +154,8 @@ fn switch_on(
 
 fn play(
     time: Res<Time>,
-    mut films: Query<(&Film, &mut Seconds, &MeshMaterial3d<StandardMaterial>)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut films: Query<(&Film, &mut Seconds, &MeshMaterial3d<LitMaterial>)>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
     for (film, mut seconds, material) in &mut films {
         let before = film.number(seconds.0);
@@ -163,7 +165,7 @@ fn play(
             continue;
         }
         if let Some(mut material) = materials.get_mut(&material.0) {
-            material.uv_transform = film.part(now);
+            material.base.uv_transform = film.part(now);
         }
     }
 }
@@ -230,7 +232,7 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<Assets<Image>>()
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>();
+            .init_resource::<Assets<LitMaterial>>();
         install(&mut app);
         let screen = Screen {
             film: FILM,
