@@ -57,9 +57,10 @@ fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Optio
 
 /// A scene begins with a new camera, for which all materials get ready: those of the figures
 /// and effects, and those of the walls for what weapons break out of them. The main menu shows
-/// none of them.
+/// none of them, and the win screen only effects and the winner, who is there at once.
 fn prepare(
     mut commands: Commands,
+    mode: Res<State<AppMode>>,
     workshop: Res<Workshop>,
     walls: Res<Walls>,
     cameras: Query<(Entity, Ref<ManagedGraphicsCamera>)>,
@@ -73,12 +74,14 @@ fn prepare(
     if let Some(models) = workshop.models().filter(|_| *is_due) {
         let surfaces = models.surfaces().iter().chain(walls.surfaces());
         rehearse(&mut commands, &mut meshes, surfaces);
-        commands.spawn((
-            Backstage,
-            Rehearsal::default(),
-            Transform::from_xyz(0.0, 0.0, BACKSTAGE),
-            ChildOf(camera),
-        ));
+        if *mode.get() != AppMode::WinScreen {
+            commands.spawn((
+                Backstage,
+                Rehearsal::default(),
+                Transform::from_xyz(0.0, 0.0, BACKSTAGE),
+                ChildOf(camera),
+            ));
+        }
         *is_due = false;
     }
 }

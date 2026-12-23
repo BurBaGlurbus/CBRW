@@ -15,7 +15,10 @@ use crate::{
     AppMode,
     map::scene::{self, LoadedMap, MapAssets},
     sound::placed::Spot,
-    ui::caption::{Caption, Face},
+    ui::{
+        caption::{Caption, Face},
+        fade::FadeState,
+    },
 };
 use bevy::{
     core_pipeline::tonemapping::Tonemapping,
@@ -362,7 +365,7 @@ fn ambient(brightness: f32) -> GlobalAmbientLight {
 
 fn play(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, fade): (Res<Time>, Res<FadeState>),
     mut ceremony: ResMut<Ceremony>,
     mut eye: Single<&mut Eye>,
     mut dancers: Query<&mut Dancer>,
@@ -372,7 +375,13 @@ fn play(
     let Some(progress) = &mut ceremony.progress else {
         return;
     };
-    for (_, cue) in progress.step(time.delta_secs()) {
+    // Nobody would see most of the first shot if it began behind the curtain.
+    let seconds = if fade.is_closed() {
+        0.0
+    } else {
+        time.delta_secs()
+    };
+    for (_, cue) in progress.step(seconds) {
         if let Cue::Cut(_) | Cue::Dance = cue {
             for part in ceremony.lamp.drain(..) {
                 commands.entity(part).try_despawn();

@@ -13,6 +13,7 @@ use crate::{
     AppMode,
     ui::{
         caption::{Caption, Face},
+        fade::FadeState,
         menu::unit,
     },
 };
@@ -141,6 +142,8 @@ pub fn install(app: &mut App) {
         .add_systems(
             PreUpdate,
             act.in_set(WindowInput::Windows)
-                .run_if(in_state(Panel::Microphone)),
+                .run_if(in_state(Panel::Microphone))
+                // An impatient player would answer before the question can be read.
+                .run_if(|fade: Res<FadeState>| !fade.is_closed()),
         );
 }

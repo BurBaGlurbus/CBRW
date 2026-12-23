@@ -131,6 +131,12 @@ impl FadeState {
         matches!(self.phase, FadePhase::FadeOut | FadePhase::HoldBlack(_))
     }
 
+    /// The curtain falls, or the new scene is still behind it. Nobody can see then what they
+    /// do, and what happens there would be missed.
+    pub fn is_closed(&self) -> bool {
+        self.is_fading_out() || self.wait.is_some()
+    }
+
     /// Current black curtain opacity (`0.0` transparent .. `1.0` opaque black).
     #[cfg(test)]
     pub fn alpha(&self) -> f32 {
@@ -301,7 +307,7 @@ fn step_fade_transition(
         if bg.0 != next {
             bg.0 = next;
         }
-        let want_pick = if state.is_fading_out() {
+        let want_pick = if state.is_closed() {
             Pickable::default()
         } else {
             Pickable::IGNORE
@@ -375,13 +381,20 @@ mod tests {
             if *world.resource::<State<AppMode>>().get() != AppMode::Dorm {
                 continue;
             }
-            let alpha = world.resource::<FadeState>().alpha();
-            if alpha < 1.0 {
+            let state = world.resource::<FadeState>();
+            let (alpha, is_closed) = (state.alpha(), state.is_closed());
+            if !is_closed {
                 opens.get_or_insert(seconds);
             }
             if alpha == 0.0 {
                 return [opens.unwrap(), seconds];
             }
+            assert!(alpha < 1.0 || opens.is_none_or(|opens| opens == seconds));
+            // Clicks do not reach what nobody sees.
+            let mut curtain = app.world_mut().query::<(&Pickable, &FadeCurtain)>();
+            let (pickable, _) = curtain.single(app.world()).unwrap();
+            assert_eq!(pickable.is_hoverable, is_closed);
+            let world = app.world();
             // What the scene lacks is known one frame after it has been built.
             let is_missing = seconds > 0.0 && seconds < slow;
             world.resource::<Missing>().set(3 * usize::from(is_missing));
