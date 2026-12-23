@@ -112,16 +112,22 @@ fn every_camera_of_the_world_has_a_treatment() {
 
 #[test]
 #[ignore = "needs a graphics card"]
-fn dark_colours_leave_as_light() {
+fn colours_leave_as_light() {
+    let mut studio = Studio::new([16, 16], Treatment::default());
     // Below the middle nothing shines.
-    let greys: Vec<f32> = (0..128).map(|value| value as f32 / 255.0).collect();
-    let mut studio = Studio::new([16, 8], Treatment::default());
-    for (before, after) in greys.iter().zip(develop(&mut studio, &greys)) {
-        let after = shade(after);
-        assert!(
-            (255.0 * before - after).abs() < 0.3,
-            "{before} became {after}"
-        );
+    for (shines, count) in [(true, 128), (false, 256)] {
+        studio.treat(Treatment {
+            shines,
+            ..default()
+        });
+        let greys: Vec<f32> = (0..256).map(|at| (at % count) as f32 / 255.0).collect();
+        for (before, after) in greys.iter().zip(develop(&mut studio, &greys)) {
+            let after = shade(after);
+            assert!(
+                (255.0 * before - after).abs() < 0.3,
+                "{before} became {after}"
+            );
+        }
     }
 }
 

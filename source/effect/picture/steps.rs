@@ -258,6 +258,10 @@ impl Steps {
                 self.motion.draw(painter, shot, motion)
             });
         }
+        if !treatment.shines {
+            painter.replace(&self.finish, shot, &[&art.noise]);
+            return;
+        }
         let glow = painter.time("bloom", |painter| quality.bloom.draw(painter, shot));
         let additions = [&art.noise, &glow, &art.dirt];
         if treatment.is_smoothed {

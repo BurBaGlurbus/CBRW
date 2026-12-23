@@ -2,11 +2,12 @@
 //! them shows. `importers/check_sky.py` compares them with the game's own files.
 
 use super::{explorer::ActiveMap, sky::SkyMaterial};
+use crate::effect::picture::Lens;
 use bevy::{
     prelude::*,
     render::view::screenshot::{Screenshot, save_to_disk},
 };
-use fps_controller::{controller::FpsCamera, settings::GameSettings};
+use fps_controller::controller::FpsCamera;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -33,14 +34,14 @@ const REST: f32 = 0.1;
 
 pub fn preview(
     mut commands: Commands,
-    mut settings: ResMut<GameSettings>,
-    mut cameras: Query<(&mut FpsCamera, &GlobalTransform, &Projection)>,
+    mut cameras: Query<(&mut FpsCamera, &GlobalTransform, &Projection, &mut Lens)>,
     skies: Query<&MeshMaterial3d<SkyMaterial>>,
     (materials, map, time): (Res<Assets<SkyMaterial>>, Res<ActiveMap>, Res<Time>),
     (mut shown, mut seconds): (Local<Vec<Value>>, Local<f32>),
     mut exit: MessageWriter<AppExit>,
 ) {
-    let Ok((mut camera, place, Projection::Perspective(lens))) = cameras.single_mut() else {
+    let Ok((mut camera, place, Projection::Perspective(view), mut lens)) = cameras.single_mut()
+    else {
         return;
     };
     let mut skies = skies.iter().filter_map(|sky| materials.get(&sky.0));
@@ -60,11 +61,8 @@ pub fn preview(
         exit.write(is_noted.map_or(AppExit::error(), |()| AppExit::Success));
         return;
     };
-    if camera.placed.is_none() {
-        // What changes the colours of a finished picture would only disturb.
-        (settings.bloom, settings.anti_aliasing) = (0, 0);
-        (settings.motion_blur, settings.ambient_occlusion) = (false, false);
-    }
+    // What changes the colours of a finished picture would only disturb.
+    lens.set_if_neq(Lens::Bare);
     let turn = Quat::from_euler(EulerRot::YXZ, left.to_radians(), up.to_radians(), 0.0);
     let wanted = Transform::from_translation(turn * Vec3::NEG_Z * AWAY).with_rotation(turn);
     if camera.placed != Some(wanted) {
@@ -76,7 +74,7 @@ pub fn preview(
         commands.spawn(picture).observe(save_to_disk(file(number)));
         shown.push(json!({
             "rotation": place.rotation().to_array(),
-            "field_of_view": lens.fov,
+            "field_of_view": view.fov,
             "seconds": sky.age(&time),
         }));
     }
