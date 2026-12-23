@@ -9,7 +9,7 @@ use crate::{
         field::Typing,
         is_in_scene, is_online,
         kit::{
-            GAP, Presses, WINDOW, black, button, centered, column, covering, placed, rgb, screen,
+            GAP, Presses, WINDOW, black, button, centered, column, placed, rgb, screen,
             scroll_view, sized,
         },
         pause::Pause,
@@ -22,7 +22,11 @@ use crate::{
 };
 use bevy::{
     ecs::hierarchy::ChildSpawnerCommands,
-    picking::{Pickable, hover::Hovered},
+    picking::{
+        Pickable,
+        hover::Hovered,
+        pointer::{PointerId, PointerLocation},
+    },
     prelude::*,
     window::PrimaryWindow,
 };
@@ -66,13 +70,23 @@ enum Action {
     Ban(PlayerId),
     /// Only this player does not hear them any more, or hears them again.
     Mute(PlayerId),
-    /// A click beside the small window.
-    Dismiss,
 }
 
 /// The small window for one player, and its upper left corner.
 #[derive(Component)]
 struct Manager(Vec2);
+
+impl Manager {
+    /// Its lower right corner lies on the middle of the button that opens it
+    /// (`ManagePlayerListing.SetPlayer` `0xE048D0`).
+    fn beside(button: Vec2) -> Self {
+        Self((button - Vec2::from(MANAGER)).max(Vec2::ZERO))
+    }
+
+    fn contains(&self, point: Vec2) -> bool {
+        Rect::from_corners(self.0, self.0 + Vec2::from(MANAGER)).contains(point)
+    }
+}
 
 /// One line of the list.
 struct Row {
@@ -273,12 +287,38 @@ fn show(
     }
 }
 
+/// The window goes as soon as the mouse button is down beside it (`ManagePlayerListing.Update`
+/// `0xE0EC70`). On the button of another player its release opens the window for them.
+fn dismiss(
+    mut commands: Commands,
+    mouse: Res<ButtonInput<MouseButton>>,
+    pointers: Query<(&PointerId, &PointerLocation)>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    managers: Query<(Entity, &Manager)>,
+) {
+    let button = MouseButton::Left;
+    if !mouse.pressed(button) && !mouse.just_pressed(button) {
+        return;
+    }
+    let mut pointers = pointers.iter().filter(|(pointer, _)| pointer.is_mouse());
+    let Some(place) = pointers.find_map(|(_, place)| place.location()) else {
+        return;
+    };
+    let pointer = place.position * 1080.0 / window.height();
+    for (entity, manager) in &managers {
+        if !manager.contains(pointer) {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 fn act(
     mut commands: Commands,
     mut presses: Presses<Action>,
     mut online: ResMut<Online>,
     window: Single<&Window, With<PrimaryWindow>>,
-    rosters: Query<Entity, With<Roster>>,
+    buttons: Query<(&Action, &UiGlobalTransform)>,
+    mut rosters: Query<(Entity, &mut Roster)>,
     managers: Query<(Entity, &Manager)>,
 ) {
     for action in presses.read() {
@@ -287,25 +327,32 @@ fn act(
         }
         match action {
             Action::Manage(player) => {
-                let units = 1080.0 / window.height();
-                let pointer = window.cursor_position().unwrap_or_default() * units;
-                let edge = Vec2::new(window.width() * units, 1080.0) - Vec2::from(MANAGER);
-                for roster in &rosters {
-                    let corner = pointer.min(edge);
-                    spawn_manager(&mut commands, roster, &online, player, corner);
+                let units = 1080.0 / window.physical_height() as f32;
+                let of_player =
+                    |action: &Action| matches!(action, Action::Manage(other) if *other == player);
+                let button = buttons.iter().find(|(action, _)| of_player(action));
+                let button = button.map_or(Vec2::ZERO, |(_, place)| place.translation);
+                for (roster, _) in &rosters {
+                    let manager = Manager::beside(button * units);
+                    spawn_manager(&mut commands, roster, &online, player, manager);
                 }
             }
             Action::Mute(player) => {
                 let voice = online.voice_mut();
                 voice.mute(player, !voice.is_muted(player));
                 // The window stays and offers the opposite.
-                for (roster, (_, manager)) in rosters.iter().zip(&managers) {
-                    spawn_manager(&mut commands, roster, &online, player, manager.0);
+                for ((roster, _), (_, manager)) in rosters.iter().zip(&managers) {
+                    let manager = Manager(manager.0);
+                    spawn_manager(&mut commands, roster, &online, player, manager);
                 }
             }
             Action::Kick(player) => {
                 if let Some(host) = online.host() {
                     host.kick(player);
+                }
+                // They leave the list at once, but not after a ban (`0xE045A0`, `0xE044E0`).
+                for (_, mut roster) in &mut rosters {
+                    roster.lists = Every::at_once(LIST);
                 }
             }
             Action::Ban(player) => {
@@ -313,7 +360,6 @@ fn act(
                     host.ban(player);
                 }
             }
-            Action::Dismiss => {}
         }
     }
 }
@@ -324,57 +370,96 @@ fn spawn_manager(
     roster: Entity,
     online: &Online,
     player: PlayerId,
-    corner: Vec2,
+    manager: Manager,
 ) {
     let [width, height] = MANAGER;
-    let around = (
-        Manager(corner),
-        ChildOf(roster),
-        Action::Dismiss,
-        covering(),
-    );
-    commands.spawn(around).with_children(|around| {
-        let place = Node {
-            flex_direction: FlexDirection::Column,
-            row_gap: unit(5.0),
-            ..placed(corner.x, corner.y, width, height)
-        };
-        let title = Caption::new("Manage Player", 24.0, Color::WHITE).face(Face::Italic);
-        let name = Caption::new(online.link().name(player), 22.0, Color::WHITE)
-            .face(Face::Regular)
-            .side(Side::Middle)
-            .fitting(150.0, 14.0);
-        around
-            .spawn((place, BackgroundColor(rgb(0x1E1E26))))
-            .with_children(|window| {
-                window.spawn((
-                    centered(width, 37.0),
-                    BackgroundColor(Color::BLACK),
-                    children![title],
-                ));
-                window.spawn((centered(150.0, 28.0), Pickable::IGNORE, children![name]));
-                let mut offer = |action, text, color| {
-                    window.spawn(button(action, text, [150.0, 32.0], 22.0, color));
-                };
-                if online.is_host() {
-                    offer(Action::Kick(player), "Kick", rgb(0xE28E00));
-                    offer(Action::Ban(player), "Ban", rgb(0xD90B00));
-                }
-                let is_muted = online.voice().is_muted(player);
-                let text = if is_muted { "Unmute" } else { "Mute" };
-                offer(Action::Mute(player), text, rgb(0x1779FF));
-            });
-    });
+    let place = Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: unit(5.0),
+        ..placed(manager.0.x, manager.0.y, width, height)
+    };
+    let title = Caption::new("Manage Player", 24.0, Color::WHITE).face(Face::Italic);
+    let name = Caption::new(online.link().name(player), 22.0, Color::WHITE)
+        .face(Face::Regular)
+        .side(Side::Middle)
+        .fitting(150.0, 14.0);
+    let background = BackgroundColor(rgb(0x1E1E26));
+    commands
+        .spawn((manager, ChildOf(roster), place, background))
+        .with_children(|window| {
+            window.spawn((
+                centered(width, 37.0),
+                BackgroundColor(Color::BLACK),
+                children![title],
+            ));
+            window.spawn((centered(150.0, 28.0), Pickable::IGNORE, children![name]));
+            let mut offer = |action, text, color| {
+                window.spawn(button(action, text, [150.0, 32.0], 22.0, color));
+            };
+            if online.is_host() {
+                offer(Action::Kick(player), "Kick", rgb(0xE28E00));
+                offer(Action::Ban(player), "Ban", rgb(0xD90B00));
+            }
+            let is_muted = online.voice().is_muted(player);
+            let text = if is_muted { "Unmute" } else { "Mute" };
+            offer(Action::Mute(player), text, rgb(0x1779FF));
+        });
 }
 
 pub fn install(app: &mut App) {
     app.add_systems(
         PreUpdate,
-        (open_or_close, act)
+        (open_or_close, dismiss, act)
             .chain()
             .in_set(WindowInput::Windows)
             .run_if(is_online)
             .run_if(is_in_scene),
     )
     .add_systems(Update, show.run_if(is_online));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::{camera::NormalizedRenderTarget, ecs::system::RunSystemOnce, picking::pointer};
+
+    #[test]
+    fn the_small_window_goes_when_the_mouse_is_pressed_beside_it() {
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.init_resource::<pointer::PointerMap>();
+        // Half as large as the interface is laid out.
+        let mut window = Window::default();
+        window.resolution.set(960.0, 540.0);
+        world.spawn((window, PrimaryWindow));
+        let manager = Manager::beside(Vec2::new(1200.0, 400.0));
+        assert_eq!(manager.0, Vec2::new(1010.0, 200.0));
+        let manager = world.spawn(manager).id();
+        let point_at = |world: &mut World, position| {
+            let target = NormalizedRenderTarget::None {
+                width: 960,
+                height: 540,
+            };
+            let location = pointer::Location { target, position };
+            let pointer = (PointerId::Mouse, PointerLocation::new(location));
+            world.spawn(pointer).id()
+        };
+
+        let inside = point_at(&mut world, Vec2::new(550.0, 150.0));
+        let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+        mouse.press(MouseButton::Left);
+        world.run_system_once(dismiss).unwrap();
+        assert!(world.get_entity(manager).is_ok());
+
+        world.despawn(inside);
+        point_at(&mut world, Vec2::new(610.0, 150.0));
+        let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+        mouse.reset_all();
+        world.run_system_once(dismiss).unwrap();
+        assert!(world.get_entity(manager).is_ok(), "only pointed at");
+        let mut mouse = world.resource_mut::<ButtonInput<MouseButton>>();
+        mouse.press(MouseButton::Left);
+        world.run_system_once(dismiss).unwrap();
+        assert!(world.get_entity(manager).is_err());
+    }
 }

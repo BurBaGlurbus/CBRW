@@ -133,7 +133,8 @@ fn spawn_crosshair(hud: &mut ChildSpawnerCommands) {
     ));
 }
 
-/// `BottomRight/Tab0`: health and to the right of it the microphone.
+/// `BottomRight/Tab0`: the microphone, and to the right of it health, which never moves. The
+/// original's row counts its places from the right (`m_ReverseArrangement`).
 fn spawn_corner(hud: &mut ChildSpawnerCommands) {
     let row = Node {
         top: auto(),
@@ -142,7 +143,6 @@ fn spawn_corner(hud: &mut ChildSpawnerCommands) {
         ..from_right(20.0, 0.0, 2.0 * CORNER, CORNER)
     };
     hud.spawn((Pickable::IGNORE, row)).with_children(|row| {
-        spawn_health(row);
         // It is there at first, too, until the script looks for the first time.
         row.spawn((
             MicrophonePlace(Every::after(0.5)),
@@ -155,6 +155,7 @@ fn spawn_corner(hud: &mut ChildSpawnerCommands) {
                 sized(CORNER, CORNER),
             )],
         ));
+        spawn_health(row);
     });
 }
 
