@@ -517,7 +517,8 @@ const ARMOURY: &[Step] = &[
     Picture("arms-guest-katana"),
 ];
 
-/// A guest falls over, another one bursts, and then the player dies.
+/// A guest falls over, another one bursts, and then the player dies. All three stand in the list
+/// of players then.
 const DEATHS: &[Step] = &[
     Do(|_| demo::order([])),
     Do(|world| visit_guest(world, 0)),
@@ -549,10 +550,14 @@ const DEATHS: &[Step] = &[
     Picture("death-own"),
     Wait(2.0),
     Picture("death-own-later"),
+    Do(|world| hold(world, KeyCode::Tab, true)),
+    Wait(0.5),
+    Picture("death-list"),
+    Do(|world| hold(world, KeyCode::Tab, false)),
 ];
 
 /// The end of a game with all of its cameras, and the way back into the dorm. Steam gives
-/// everybody something, and two of the guests open a crate.
+/// everybody something, and three of the guests open a crate.
 const HONOURS: &[Step] = &[
     Do(|_| {
         demo::order([HostPacket::ShowWinner {
