@@ -1,22 +1,23 @@
 //! What a round changes in the dorm. In Lights Out all lamps go out, and a clock takes the
 //! place of the ready button (`Dorm.Start` `0x11BEED0`).
 
-use super::{AMBIENT, SurfaceMaterial};
+use super::{AMBIENT, DormEntity};
+use crate::light::{self, Fog};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use fps_controller::{
-    controller::FpsCamera,
     net::{round::Round, tables::ModeKind},
     online::Online,
 };
 use serde::Deserialize;
 
-/// Ambient light in the dark against the one with the lights on. The original changes the grey
-/// from 0.7735849 to 0.09 in gamma space; this is the same ratio in linear light.
-const DARK_SHARE: f32 = 0.0088;
-/// The fog of the dorm is black, grows with the square of the distance and has a density of
-/// 0.1 in gamma space. For black fog, √2.2 times the density does the same in linear light.
-const FOG_DENSITY: f32 = 0.1483;
+/// The grey of the ambient light while the lights are out (`GameModeLights.ToggleLights`
+/// `0xD69280`), and the fog, which is only there then.
+const DARK: f32 = 0.09;
+const FOG: Fog = Fog {
+    color: Vec3::ZERO,
+    density: 0.1,
+};
 
 /// What switches a thing in the dorm on and off.
 #[derive(Component, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,29 +76,23 @@ pub(super) fn dress(
     }
 }
 
-/// The rest of `GameModeLights.ToggleLights` `0xD69280`: ambient light and fog. The light that
-/// the door and the ceiling lamps throw on the walls next to them goes out as well.
+/// Ambient light and fog. The lamps themselves have their [`Role`].
 pub(super) fn darken(
+    mut commands: Commands,
     online: Option<Res<Online>>,
     mut ambient: ResMut<GlobalAmbientLight>,
-    mut surfaces: ResMut<Assets<SurfaceMaterial>>,
-    mut fogs: Query<&mut DistanceFog, With<FpsCamera>>,
+    fogs: Query<Entity, (With<Fog>, With<DormEntity>)>,
 ) {
     let is_dark = is_dark(online.as_deref().and_then(Online::round));
-    for mut fog in &mut fogs {
-        *fog = DistanceFog {
-            color: if is_dark { Color::BLACK } else { Color::NONE },
-            falloff: FogFalloff::ExponentialSquared {
-                density: FOG_DENSITY,
-            },
-            ..default()
-        };
+    let wanted = light::ambient(Vec3::splat(if is_dark { DARK } else { AMBIENT }));
+    if ambient.color == wanted.color {
+        return;
     }
-    let brightness = AMBIENT * if is_dark { DARK_SHARE } else { 1.0 };
-    if ambient.brightness != brightness {
-        ambient.brightness = brightness;
-        for (_, surface) in surfaces.iter_mut() {
-            surface.extension.spill = if is_dark { 0.0 } else { 1.0 };
-        }
+    *ambient = wanted;
+    for fog in &fogs {
+        commands.entity(fog).despawn();
+    }
+    if is_dark {
+        commands.spawn((DormEntity, FOG));
     }
 }

@@ -3,7 +3,7 @@
 
 use super::art::{Picture, StandIn};
 use crate::{
-    map::paint::Cover,
+    light::finish,
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
     ui::{
         caption::{self, Caption, Opacity},
@@ -55,10 +55,10 @@ pub const fn rgb(hex: u32) -> Color {
 
 /// A translucent colour that covers what is behind it as in the original.
 pub fn glass(color: Color, alpha: f32) -> Color {
-    let color = color.to_srgba();
-    let color = Vec4::new(color.red, color.green, color.blue, alpha);
-    let [red, green, blue, strength] = Cover::Blend.tint(color);
-    Color::linear_rgba(red, green, blue, strength)
+    let added = color.to_srgba().to_vec3() * alpha;
+    let light = finish(added.extend(alpha));
+    let [red, green, blue] = (light.truncate() / light.w.max(1e-6)).to_array();
+    Color::linear_rgba(red, green, blue, light.w)
 }
 
 pub fn black(alpha: f32) -> Color {

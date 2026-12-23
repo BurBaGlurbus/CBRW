@@ -11,7 +11,7 @@ import UnityPy
 
 from map_grass import grass_of
 from map_rules import MapRules
-from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
+from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, tiled, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
 FORMAT = 10
@@ -90,9 +90,11 @@ class Batches:
             nrm = norms[inds] @ inv_mat3
             nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-8)
             material = paint or (bank_key, ptr["m_FileID"], ptr["m_PathID"])
-            info, uv_scale = self.assets.material(*material)
+            info, tiling = self.assets.material(*material)
             scroll = scroll_of(idx) if scroll_of else None
-            key = (part, *material, scroll is not None, usable)
+            # The shaders that light does not matter to have no pass for shadows.
+            has_shadow = bool(renderer["m_CastShadows"]) and not info.get("unlit")
+            key = (part, *material, scroll is not None, usable, has_shadow)
             if key not in self.infos:
                 self.infos[key] = dict(info)
                 if part is not None:
@@ -101,7 +103,9 @@ class Batches:
                     self.infos[key]["scroll"] = scroll
                 if usable:
                     self.infos[key]["usable"] = True
-            uv = uvs[inds] * np.array(uv_scale)
+                if not has_shadow:
+                    self.infos[key]["shadowless"] = True
+            uv = tiled(uvs[inds], tiling)
             self.groups[key].append(np.hstack([pos, nrm, uv]).astype(np.float32))
             if part is None:
                 self.mins.append(pos.min(axis=0))
@@ -339,7 +343,8 @@ def scene_lights(scene, slab_sun):
                 "color": [float(col["r"]), float(col["g"]), float(col["b"])],
                 "intensity": float(l["m_Intensity"]),
                 "range": float(l["m_Range"]),
-                "shadows": shadows["m_Type"] > 0 and shadows["m_Strength"] > 0.0,
+                # How much of its light a shadow takes away.
+                "shadow": float(shadows["m_Strength"]) if shadows["m_Type"] else 0.0,
                 "is_soft": shadows["m_Type"] == 2,
                 "below_slab": pid == slab_sun,
             }

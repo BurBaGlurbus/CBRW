@@ -4,22 +4,23 @@
 //! it in another thread while the loading screen shows.
 
 use super::{
-    glass::{self, GlassMaterial},
     grass::{self, Grass, GrassMaterial, Meadow},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
 };
-use crate::shadow::{FarShadows, SharpShadow};
-use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
-use fps_controller::{
-    online::{
-        level::{BuiltLevel, Level, MadeOf, OfMap, PartKind, Parts, Piece},
-        map::MapFacts,
-        modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
-        things::{Target, Usable},
-    },
-    settings::{GameSettings, NoDynamicShadow},
+use crate::{
+    light::{self, Fog, Lamp, LitMaterial},
+    shadow::{FarShadows, SharpShadow},
+};
+use bevy::{
+    asset::RenderAssetUsages, ecs::system::SystemParam, light::NotShadowCaster, prelude::*,
+};
+use fps_controller::online::{
+    level::{BuiltLevel, Level, MadeOf, OfMap, PartKind, Parts, Piece},
+    map::MapFacts,
+    modes::{blocks::Slab, stage::StageOpen, tiles::Tile},
+    things::{Target, Usable},
 };
 use serde::Deserialize;
 use std::{collections::HashMap, fs, io, path::Path};
@@ -37,7 +38,15 @@ struct BatchData {
     /// Gets an outline when a player can use it.
     #[serde(default)]
     usable: bool,
+    #[serde(default)]
+    shadowless: bool,
 }
+
+/// `LightType` of Unity. No map has another kind that shines.
+const DIRECTIONAL: u32 = 1;
+/// Metres to a sun that is only computed like a lamp, and how far it reaches.
+const FAR_AWAY: f32 = 1e5;
+const EVERYWHERE: f32 = 1e9;
 
 #[derive(Deserialize)]
 struct LightData {
@@ -45,14 +54,28 @@ struct LightData {
     kind: u32,
     pos: Vec3,
     dir: Vec3,
-    color: [f32; 3],
+    color: Vec3,
     intensity: f32,
     range: f32,
-    shadows: bool,
+    /// How much of its light its shadows take away.
+    shadow: f32,
     /// Whether the edges of its shadows are soft.
     is_soft: bool,
     /// Its shadows only show the way of the slab in Death From Above.
     below_slab: bool,
+}
+
+impl LightData {
+    fn brightness(&self) -> f32 {
+        self.intensity * self.color.element_sum()
+    }
+}
+
+/// All maps with fog have the same kind, which gets thicker with the square of the distance.
+#[derive(Deserialize)]
+struct FogData {
+    color: Vec3,
+    density: f32,
 }
 
 /// What a wall of light looks like while the stage is open.
@@ -68,8 +91,9 @@ struct SceneData {
     name: String,
     category: String,
     spawn: Vec3,
-    ambient: [f32; 3],
+    ambient: Vec3,
     sky: [f32; 3],
+    fog: Option<FogData>,
     lights: Vec<LightData>,
     far_shadows: bool,
     batches: Vec<BatchData>,
@@ -85,6 +109,7 @@ struct Batch {
     part: Option<usize>,
     scroll: Option<Vec2>,
     usable: bool,
+    shadowless: bool,
 }
 
 /// A map that only has to be put into the world.
@@ -94,7 +119,8 @@ pub struct LoadedMap {
     pub category: String,
     pub spawn: Vec3,
     pub sky: Color,
-    ambient: Color,
+    ambient: Vec3,
+    fog: Option<Fog>,
     lights: Vec<LightData>,
     far_shadows: bool,
     textures: Vec<Image>,
@@ -110,6 +136,7 @@ struct PartMesh {
     mesh: Handle<Mesh>,
     coat: Coat,
     usable: bool,
+    shadowless: bool,
 }
 
 /// What every copy of a part looks like.
@@ -138,13 +165,9 @@ impl Walls {
 #[derive(Component)]
 struct Scroll(Vec2);
 
-/// One half of a sun whose shadows come and go. Unity can make a shadow lighter, Bevy cannot,
-/// so one light casts it and gets brighter while another one without shadows gets darker.
+/// A sun whose shadows come and go.
 #[derive(Component)]
-struct FadingSun {
-    illuminance: f32,
-    casts: bool,
-}
+struct FadingSun;
 
 #[derive(SystemParam)]
 pub struct MapAssets<'w> {
@@ -178,7 +201,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         }
         let look = Look::new(&data.paint, &mut textures);
         let corners = (0..u32::try_from(mine.len()).unwrap_or(0)).collect();
-        let mut mesh = build_mesh(mine, corners, look.has_normal_map());
+        let mut mesh = build_mesh(mine, corners, look.needs_tangents());
         if data.usable {
             // The outline is made out of it.
             mesh.asset_usage = RenderAssetUsages::default();
@@ -190,6 +213,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
             part: data.part,
             scroll: data.scroll,
             usable: data.usable,
+            shadowless: data.shadowless,
         });
     }
     let open_looks = scene.parts.iter().enumerate();
@@ -198,14 +222,18 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         .map(|(part, paint)| (part, Look::new(paint, &mut textures)))
         .collect();
     let grass = scene.grass.map(|grass| Meadow::load(grass, &folder));
-    let srgb = |[red, green, blue]: [f32; 3]| Color::srgb(red, green, blue);
+    let fog = |fog: FogData| Fog {
+        color: fog.color,
+        density: fog.density,
+    };
     Ok(LoadedMap {
         id: scene.id,
         name: scene.name,
         category: scene.category,
         spawn: scene.spawn,
-        sky: srgb(scene.sky),
-        ambient: srgb(scene.ambient),
+        sky: Color::srgb_from_array(scene.sky),
+        ambient: scene.ambient,
+        fog: scene.fog.map(fog),
         lights: scene.lights,
         far_shadows: scene.far_shadows,
         textures: textures.images,
@@ -276,6 +304,7 @@ impl LoadedMap {
                     mesh,
                     coat,
                     usable: batch.usable,
+                    shadowless: batch.shadowless,
                 });
                 continue;
             }
@@ -284,6 +313,9 @@ impl LoadedMap {
             if let Some(speed) = batch.scroll {
                 entity.insert(Scroll(speed));
             }
+            if batch.shadowless {
+                entity.insert(NotShadowCaster);
+            }
         }
         for (part, look) in self.open_looks {
             looks
@@ -291,83 +323,56 @@ impl LoadedMap {
                 .insert(part, look.add(&images, &mut assets.paints));
         }
         if let Some(grass) = self.grass {
-            let sun = self.lights.iter().find(|light| light.kind == 1);
-            let sun = sun.map(|sun| Vec3::from_array(sun.color) * sun.intensity);
-            let sky = self.ambient.to_srgba().to_vec3();
-            let lights = [sun.unwrap_or_default(), sky];
+            let sun = brightest_sun(&self.lights);
+            let sun = sun.map_or(Vec3::ZERO, |sun| sun.color * sun.intensity);
+            let lights = [sun, self.ambient];
             grass.spawn(commands, &mut assets.meshes, &mut assets.grasses, lights);
         }
         commands.insert_resource(looks);
         commands.insert_resource(walls);
-        commands.insert_resource(GlobalAmbientLight {
-            color: self.ambient,
-            brightness: 460.0,
-            ..default()
-        });
+        commands.insert_resource(light::ambient(self.ambient));
+        if let Some(fog) = self.fog {
+            commands.spawn((OfMap, fog));
+        }
         self.level.spawn(commands);
     }
 }
 
+/// The original computes this sun at every pixel, and everything else at the corners of meshes.
+fn brightest_sun(lights: &[LightData]) -> Option<&LightData> {
+    let suns = lights.iter().filter(|light| light.kind == DIRECTIONAL);
+    suns.max_by(|a, b| a.brightness().total_cmp(&b.brightness()))
+}
+
 fn spawn_lights(commands: &mut Commands, lights: &[LightData]) {
-    for light in lights {
-        let [red, green, blue] = light.color;
-        let color = Color::srgb(red, green, blue);
-        let mut entity = commands.spawn(OfMap);
-        match light.kind {
-            1 => {
-                let direction = light.dir.normalize_or(Vec3::new(-0.3, -0.8, -0.5));
-                let place =
-                    Transform::from_translation(-direction * 40.0).looking_at(Vec3::ZERO, Vec3::Y);
-                let illuminance = (light.intensity * 4500.0).clamp(1500.0, 9000.0);
-                let sun = DirectionalLight {
-                    color,
-                    illuminance,
-                    shadow_maps_enabled: light.shadows,
-                    ..default()
-                };
-                entity.insert((sun, place));
-                if light.below_slab {
-                    let half = |casts| FadingSun { illuminance, casts };
-                    entity.insert(half(false));
-                    let dark = DirectionalLight {
-                        illuminance: 0.0,
-                        ..sun
-                    };
-                    commands.spawn((OfMap, dark, place, half(true)));
-                    continue;
-                }
-            }
-            2 => {
-                entity.insert((
-                    PointLight {
-                        color,
-                        intensity: (light.intensity * 180_000.0).clamp(20_000.0, 2_000_000.0),
-                        range: light.range.max(10.0),
-                        shadow_maps_enabled: light.shadows,
-                        ..default()
-                    },
-                    Transform::from_translation(light.pos),
-                ));
-            }
-            _ => {}
+    let sun = brightest_sun(lights);
+    if let Some(sun) = sun {
+        let light = light::sun(sun.color, sun.intensity, sun.shadow);
+        let direction = sun.dir.normalize_or(Vec3::NEG_Y);
+        let place = Transform::default().looking_to(direction, Vec3::Y);
+        let mut entity = commands.spawn((OfMap, light, place));
+        if sun.below_slab {
+            entity.insert(FadingSun);
         }
-        if !light.shadows {
-            entity.insert(NoDynamicShadow);
-        }
-        if !light.is_soft {
+        if !sun.is_soft {
             entity.insert(SharpShadow);
         }
     }
-    if !lights.iter().any(|light| light.kind == 1) {
-        commands.spawn((
-            OfMap,
-            DirectionalLight {
-                illuminance: 4500.0,
-                shadow_maps_enabled: true,
-                ..default()
-            },
-            Transform::from_xyz(30.0, 50.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
+    for light in lights {
+        if sun.is_some_and(|sun| std::ptr::eq(sun, light)) {
+            continue;
+        }
+        let (place, range) = match light.kind {
+            DIRECTIONAL => (-light.dir * FAR_AWAY, EVERYWHERE),
+            _ => (light.pos, light.range),
+        };
+        let color = light.color * light.intensity;
+        let lamp = Lamp {
+            color,
+            range,
+            degrees: None,
+        };
+        commands.spawn((OfMap, lamp, Transform::from_translation(place)));
     }
 }
 
@@ -401,6 +406,9 @@ fn dress_pieces(
                 if let Some(target) = target.filter(|_| part.usable) {
                     mesh.insert(Usable(target));
                 }
+                if part.shadowless {
+                    mesh.insert(NotShadowCaster);
+                }
             }
         });
     }
@@ -418,30 +426,24 @@ fn target_of(part: PartKind) -> Option<Target> {
 /// `MaterialOffset`: rails, ground and water that run along.
 fn scroll_textures(
     time: Res<Time>,
-    mut plain: ResMut<Assets<StandardMaterial>>,
-    mut glass: ResMut<Assets<GlassMaterial>>,
-    plain_surfaces: Query<(&Scroll, &MeshMaterial3d<StandardMaterial>)>,
-    glass_surfaces: Query<(&Scroll, &MeshMaterial3d<GlassMaterial>)>,
+    mut materials: ResMut<Assets<LitMaterial>>,
+    surfaces: Query<(&Scroll, &MeshMaterial3d<LitMaterial>)>,
 ) {
     let seconds = (time.elapsed_secs_f64() % 1000.0) as f32;
-    for (scroll, material) in &plain_surfaces {
-        if let Some(mut material) = plain.get_mut(&material.0) {
-            material.uv_transform.translation = (scroll.0 * seconds).fract();
-        }
-    }
-    for (scroll, material) in &glass_surfaces {
-        if let Some(mut material) = glass.get_mut(&material.0) {
+    for (scroll, material) in &surfaces {
+        if let Some(mut material) = materials.get_mut(&material.0) {
             material.base.uv_transform.translation = (scroll.0 * seconds).fract();
         }
     }
 }
 
-/// The tiles of Tile Drive show the colour of the team that has walked over them last.
+/// The tiles of Tile Drive show the colour of the team that has walked over them last. Nothing
+/// else about them changes (`Tile.OnTriggerEnter` `0x1446B80`).
 fn paint_tiles(
     mut commands: Commands,
     facts: Res<MapFacts>,
     looks: Res<PartLooks>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
     mut colors: Local<HashMap<usize, Coat>>,
     tiles: Query<(&Tile, &Piece, &Children), Changed<Tile>>,
     meshes: Query<Entity, With<Mesh3d>>,
@@ -454,19 +456,31 @@ fn paint_tiles(
         let color = tile
             .team
             .and_then(|team| facts.team_colors.get(team).map(|color| (team, color)));
+        let Some(plain) = plain else {
+            continue;
+        };
         let coat = match color {
-            Some((team, &[red, green, blue])) => colors
+            Some((team, &color)) => colors
                 .entry(team)
-                .or_insert_with(|| Coat::Plain(materials.add(Color::srgb(red, green, blue)))),
-            None => match plain {
-                Some(plain) => &plain.coat,
-                None => continue,
-            },
+                .or_insert_with(|| painted(&plain.coat, color, &mut materials)),
+            None => &plain.coat,
         };
         for child in children.iter().filter_map(|child| meshes.get(child).ok()) {
             coat.put_on(&mut commands.entity(child));
         }
     }
+}
+
+/// The same surface in another colour.
+fn painted(coat: &Coat, color: [f32; 3], materials: &mut Assets<LitMaterial>) -> Coat {
+    let Coat::Plain(plain) = coat else {
+        return coat.clone();
+    };
+    let Some(mut material) = materials.get(plain).cloned() else {
+        return coat.clone();
+    };
+    material.base.base_color = Color::srgb_from_array(color);
+    Coat::Plain(materials.add(material))
 }
 
 /// The walls of light around the stage are green for whoever may come in.
@@ -498,22 +512,18 @@ fn paint_force_fields(
     }
 }
 
-/// The slab of Death From Above has a shadow on its way down.
-fn fade_shadows(
-    slabs: Query<&Slab>,
-    settings: Res<GameSettings>,
-    mut suns: Query<(&FadingSun, &mut DirectionalLight)>,
-) {
+/// The slab of Death From Above has a shadow on its way down. Without any strength it is not drawn
+/// at all (`shadow/mod.rs`).
+fn fade_shadows(slabs: Query<&Slab>, mut suns: Query<&mut DirectionalLight, With<FadingSun>>) {
     let shadow = slabs.iter().map(Slab::shadow).fold(0.0, f32::max);
-    for (sun, mut light) in &mut suns {
-        let share = if sun.casts { shadow } else { 1.0 - shadow };
-        light.illuminance = sun.illuminance * share;
-        light.shadow_maps_enabled = sun.casts && shadow > 0.0 && settings.shadow_quality > 0;
+    for mut sun in &mut suns {
+        if sun.color.alpha() != shadow {
+            sun.color.set_alpha(shadow);
+        }
     }
 }
 
 pub fn install(app: &mut App) {
-    glass::install(app);
     grass::install(app);
     shield::install(app);
     app.init_resource::<PartLooks>();
@@ -539,33 +549,103 @@ mod tests {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
 
-    #[test]
-    fn plain_and_glassy_surfaces_run_along() {
-        let step = TimeUpdateStrategy::ManualDuration(Duration::from_millis(200));
+    fn app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<StandardMaterial>()
-            .init_asset::<GlassMaterial>()
-            .insert_resource(step)
+            .init_asset::<LitMaterial>();
+        app
+    }
+
+    #[test]
+    fn textures_run_along_their_surfaces() {
+        let step = TimeUpdateStrategy::ManualDuration(Duration::from_millis(200));
+        let mut app = app();
+        app.insert_resource(step)
             .add_systems(Update, scroll_textures);
-        let mut plain = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-        let plain = plain.add(StandardMaterial::default());
-        let mut glass = app.world_mut().resource_mut::<Assets<GlassMaterial>>();
-        let glass = glass.add(GlassMaterial::default());
+        let mut materials = app.world_mut().resource_mut::<Assets<LitMaterial>>();
+        let material = materials.add(light::lit(StandardMaterial::default()));
         let speed = Vec2::new(0.0, 0.5);
         app.world_mut()
-            .spawn((Scroll(speed), MeshMaterial3d(plain.clone())));
-        app.world_mut()
-            .spawn((Scroll(speed), MeshMaterial3d(glass.clone())));
+            .spawn((Scroll(speed), MeshMaterial3d(material.clone())));
         for _ in 0..4 {
             app.update();
         }
         let world = app.world();
         let way = speed * world.resource::<Time>().elapsed_secs();
         assert!(way.y > 0.2 && way.y < 1.0);
-        let plain = world.resource::<Assets<StandardMaterial>>().get(&plain);
-        assert_eq!(plain.unwrap().uv_transform.translation, way);
-        let glass = world.resource::<Assets<GlassMaterial>>().get(&glass);
-        assert_eq!(glass.unwrap().base.uv_transform.translation, way);
+        let material = world.resource::<Assets<LitMaterial>>().get(&material);
+        assert_eq!(material.unwrap().base.uv_transform.translation, way);
+    }
+
+    fn light(kind: u32, intensity: f32, shadow: f32) -> LightData {
+        LightData {
+            kind,
+            pos: Vec3::X,
+            dir: Vec3::NEG_Z,
+            color: Vec3::new(1.0, 0.5, 0.0),
+            intensity,
+            range: 8.0,
+            shadow,
+            is_soft: true,
+            below_slab: false,
+        }
+    }
+
+    #[test]
+    fn only_the_brightest_sun_is_computed_at_every_pixel() {
+        let mut app = app();
+        let lights = [light(1, 0.1, 1.0), light(1, 0.5, 0.25), light(2, 2.0, 1.0)];
+        spawn_lights(&mut app.world_mut().commands(), &lights);
+        app.world_mut().flush();
+        let world = app.world_mut();
+        let mut suns = world.query::<(&DirectionalLight, &Transform, Has<SharpShadow>)>();
+        let (sun, place, is_sharp) = suns.single(world).unwrap();
+        assert_eq!(sun.color, Color::srgba(0.5, 0.25, 0.0, 0.25));
+        assert!(!is_sharp);
+        assert!(place.forward().distance(Vec3::NEG_Z) < 1e-6);
+        let mut lamps = world.query::<(&Lamp, &Transform)>();
+        let lamps: Vec<_> = lamps.iter(world).collect();
+        assert_eq!(lamps.len(), 2);
+        // The other sun stands far behind where its light comes from.
+        assert_eq!(lamps[0].1.translation, Vec3::Z * FAR_AWAY);
+        assert_eq!(lamps[1].1.translation, Vec3::X);
+        assert_eq!(
+            (lamps[1].0.color, lamps[1].0.range),
+            (Vec3::new(2.0, 1.0, 0.0), 8.0)
+        );
+    }
+
+    #[test]
+    fn the_sun_over_a_slab_has_no_shadows_of_its_own() {
+        let mut app = app();
+        app.add_systems(Update, fade_shadows);
+        let above = LightData {
+            is_soft: false,
+            below_slab: true,
+            ..light(1, 0.5, 1.0)
+        };
+        spawn_lights(&mut app.world_mut().commands(), &[above]);
+        app.update();
+        let world = app.world_mut();
+        let mut suns = world.query_filtered::<&DirectionalLight, With<SharpShadow>>();
+        let sun = suns.single(world).unwrap();
+        // The strength is where other colours have their opacity.
+        assert_eq!(sun.color, Color::srgba(0.5, 0.25, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_painted_tile_only_changes_its_colour() {
+        let mut app = app();
+        let mut materials = app.world_mut().resource_mut::<Assets<LitMaterial>>();
+        let mut plain = light::lit(StandardMaterial::default());
+        plain.base.perceptual_roughness = 0.25;
+        plain.extension.is_dull = true;
+        let plain = Coat::Plain(materials.add(plain));
+        let Coat::Plain(red) = painted(&plain, [1.0, 0.0, 0.0], &mut materials) else {
+            panic!("another material");
+        };
+        let red = materials.get(&red).unwrap();
+        assert_eq!(red.base.base_color, Color::srgb(1.0, 0.0, 0.0));
+        assert!(red.base.perceptual_roughness == 0.25 && red.extension.is_dull);
     }
 }

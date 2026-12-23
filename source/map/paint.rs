@@ -1,17 +1,17 @@
 //! Materials, textures and meshes as the importers write them. Maps and figures share them.
 
-use super::{
-    glass::{GlassMaterial, OwnNormals},
-    shield::ShieldMaterial,
+use super::shield::ShieldMaterial;
+use crate::{
+    light::{LitMaterial, Mix, Shine},
+    ui::copies::texture_with_smaller_copies,
 };
-use crate::ui::copies::with_smaller_copies;
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
+    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
-    render::render_resource::{Face, TextureFormat},
+    render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use std::{
@@ -20,7 +20,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Colour and texture of a surface.
+/// The name, the width and the height of a texture.
+type Picture = (String, u32, u32);
+
+/// Colour and texture of a surface, with the numbers of Unity's shader "Standard".
 #[derive(Deserialize, Clone)]
 pub struct Paint {
     color: [f32; 4],
@@ -34,10 +37,28 @@ pub struct Paint {
     /// Only walls of light have this second colour.
     #[serde(default)]
     edge: Option<[f32; 3]>,
-    texture: Option<(String, u32, u32)>,
-    normal: Option<(String, u32, u32)>,
+    texture: Option<Picture>,
+    /// The texture has no smaller copies and does not repeat.
+    #[serde(default)]
+    is_sprite: bool,
+    normal: Option<Picture>,
     /// How much of the relief in `normal` there is.
     bump: f32,
+    /// What it reflects from the front, if its shader does not work that out from the metal.
+    #[serde(default)]
+    specular: Option<Vec3>,
+    /// Suns leave no bright spot on it.
+    #[serde(default)]
+    is_dull: bool,
+    /// Where it is metal (red) and how smooth it is (alpha), instead of the numbers.
+    #[serde(default)]
+    sheen: Option<Picture>,
+    /// How much of the ambient light arrives, and how much that counts.
+    #[serde(default)]
+    occlusion: Option<(Picture, f32)>,
+    /// How high it is, and how far the texture seems to go into it.
+    #[serde(default)]
+    height: Option<(Picture, f32)>,
 }
 
 /// What a surface does with the colours of its corners, and with what is behind it.
@@ -51,34 +72,20 @@ pub enum Cover {
     Add,
 }
 
-/// The original mixes colours as they are written (`m_ActiveColorSpace` is gamma), but Bevy
-/// mixes light.
-pub const GAMMA: f32 = 2.2;
-
 impl Cover {
-    /// The light and the opacity with which a colour gives the original's result over black
-    /// and over white.
+    /// The colour of a corner for `standard.wesl`, which does the mixing.
     pub fn tint(self, color: Vec4) -> [f32; 4] {
-        let alpha = color.w;
-        let added = color.truncate() * alpha;
-        let light = added.powf(GAMMA);
-        let kept = match self {
-            Self::Lit => return [1.0; 4],
-            Self::Add => return light.extend(1.0).to_array(),
-            Self::Blend => 1.0 - alpha,
-            Self::Veil => 1.0 - alpha * alpha,
-        };
-        let over_white = (added + kept).min(Vec3::ONE).powf(GAMMA);
-        let strength = (1.0 + light - over_white).element_sum() / 3.0;
-        (light / strength.max(1e-6)).extend(strength).to_array()
+        match self {
+            Self::Lit => [1.0; 4],
+            _ => color.to_array(),
+        }
     }
 }
 
 /// A material in the world.
 #[derive(Debug, Clone)]
 pub enum Coat {
-    Plain(Handle<StandardMaterial>),
-    Glass(Handle<GlassMaterial>),
+    Plain(Handle<LitMaterial>),
     Light(Handle<ShieldMaterial>),
 }
 
@@ -86,7 +93,6 @@ impl Coat {
     pub fn put_on(&self, mesh: &mut EntityCommands) {
         match self {
             Self::Plain(material) => mesh.insert(MeshMaterial3d(material.clone())),
-            Self::Glass(material) => mesh.insert(MeshMaterial3d(material.clone())),
             Self::Light(material) => mesh.insert(MeshMaterial3d(material.clone())),
         };
     }
@@ -101,47 +107,99 @@ pub struct Surface {
 /// Where materials are kept.
 #[derive(SystemParam)]
 pub struct Paints<'w> {
-    pub plain: ResMut<'w, Assets<StandardMaterial>>,
-    glass: ResMut<'w, Assets<GlassMaterial>>,
+    pub plain: ResMut<'w, Assets<LitMaterial>>,
     light: ResMut<'w, Assets<ShieldMaterial>>,
 }
 
 /// A material whose textures are still numbers.
 pub struct Look {
-    material: StandardMaterial,
+    material: LitMaterial,
     cover: Cover,
     /// The two colours of a wall of light.
     shield: Option<[Vec4; 2]>,
     texture: Option<usize>,
     normal: Option<usize>,
+    sheen: Option<usize>,
+    occlusion: Option<usize>,
+    height: Option<usize>,
 }
 
-/// What the pixels of a texture say.
+/// What the pixels of a texture say. None of them are turned into light, because the original
+/// mixes neighbours and makes smaller copies of them as they are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Content {
-    Color,
-    Numbers,
-    /// Where a surface looks, with the bits of its [`Paint::bump`].
-    Relief(u32),
+    /// A colour, or up to four numbers.
+    Whole,
+    /// A colour that is always read from the texture as it is.
+    Sprite,
+    /// Where a surface looks.
+    Relief,
+    /// Only the green of the original, which has a file of its own.
+    Green,
 }
 
-/// Unity only keeps how far a surface leans to the right (in the alpha, while the red is 1) and
-/// upwards (in the green). Bevy wants the whole direction. `UnpackScaleNormal` of Unity's
-/// shaders does the same for every pixel on the screen.
-fn unpack_relief(pixels: &mut [u8], strength: f32) {
-    for pixel in pixels.as_chunks_mut().0 {
-        let [red, green, _, alpha] = pixel.map(|part| f32::from(part) / 255.0);
-        let lean = (Vec2::new(red * alpha, green) * 2.0 - 1.0) * strength;
-        let ahead = (1.0 - lean.length_squared()).max(0.0).sqrt();
-        let way = (lean.extend(ahead).normalize() + 1.0) * 127.5;
-        let [x, y, z] = way.round().to_array().map(|part| part as u8);
-        *pixel = [x, y, z, 255];
+impl Content {
+    fn read(self, root: &Path, (name, width, height): &Picture) -> Option<Image> {
+        let (ending, channels) = match self {
+            Self::Whole | Self::Sprite | Self::Relief => ("rgba", 4),
+            Self::Green => ("green", 1),
+        };
+        let size = [*width, *height];
+        let pixels = fs::read(root.join(format!("{name}.{ending}"))).ok()?;
+        if pixels.len() != channels * size.map(|side| side as usize).iter().product::<usize>() {
+            return None;
+        }
+        Some(match self {
+            Self::Whole => {
+                texture_with_smaller_copies::<4>(pixels, size, TextureFormat::Rgba8Unorm)
+            }
+            Self::Sprite => Image::new(
+                Extent3d {
+                    width: *width,
+                    height: *height,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                pixels,
+                TextureFormat::Rgba8Unorm,
+                RenderAssetUsages::RENDER_WORLD,
+            ),
+            Self::Relief => {
+                let leaning = unpack_relief(&pixels);
+                texture_with_smaller_copies::<2>(leaning, size, TextureFormat::Rg8Unorm)
+            }
+            Self::Green => texture_with_smaller_copies::<1>(pixels, size, TextureFormat::R8Unorm),
+        })
     }
 }
 
-/// `_Glossiness` of Unity's standard shader, seen from the other side.
-pub fn roughness(gloss: f32) -> f32 {
-    (1.0 - gloss).clamp(0.12, 1.0)
+/// How the original reads the textures of surfaces. All of them are "Bilinear", which never mixes
+/// two of the smaller copies. Its quality level "Very Low" switches anisotropic filters off, and the
+/// usual "Texture Resolution" leaves the largest copy out
+/// (`CurrentSettings.UpdateTextureQuality` `0x1053630`).
+fn sampler(content: Content) -> ImageSampler {
+    let beyond = match content {
+        Content::Sprite => ImageAddressMode::ClampToEdge,
+        _ => ImageAddressMode::Repeat,
+    };
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: beyond,
+        address_mode_v: beyond,
+        mipmap_filter: ImageFilterMode::Nearest,
+        lod_min_clamp: 1.0,
+        ..ImageSamplerDescriptor::linear()
+    })
+}
+
+/// Unity only keeps how far a surface leans to the right (in the alpha, while the red is 1) and
+/// upwards (in the green), as `UnpackScaleNormal` of its shaders reads it.
+fn unpack_relief(pixels: &[u8]) -> Vec<u8> {
+    let (pixels, _) = pixels.as_chunks();
+    let leaning = pixels.iter().flat_map(|&[red, green, _, alpha]| {
+        let right = (u32::from(red) * u32::from(alpha) + 127) / 255;
+        [right as u8, green]
+    });
+    leaning.collect()
 }
 
 /// Reads textures. Several surfaces share them.
@@ -160,32 +218,12 @@ impl Textures {
         }
     }
 
-    fn read(&mut self, of: &(String, u32, u32), content: Content) -> Option<usize> {
-        let (name, width, height) = of;
+    fn read(&mut self, of: &Picture, content: Content) -> Option<usize> {
         let (root, images) = (&self.root, &mut self.images);
-        let entry = self.known.entry((name.clone(), content));
+        let entry = self.known.entry((of.0.clone(), content));
         *entry.or_insert_with(|| {
-            let mut pixels = fs::read(root.join(format!("{name}.rgba"))).ok()?;
-            if pixels.len() != 4 * (*width as usize) * (*height as usize) {
-                return None;
-            }
-            if let Content::Relief(strength) = content {
-                unpack_relief(&mut pixels, f32::from_bits(strength));
-            }
-            let format = if content == Content::Color {
-                TextureFormat::Rgba8UnormSrgb
-            } else {
-                TextureFormat::Rgba8Unorm
-            };
-            // The original has smaller copies of these textures too. Its quality level "Very Low"
-            // switches anisotropic filters off.
-            let mut image = with_smaller_copies(pixels, *width, *height);
-            image.texture_descriptor.format = format;
-            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                ..ImageSamplerDescriptor::linear()
-            });
+            let mut image = content.read(root, of)?;
+            image.sampler = sampler(content);
             images.push(image);
             Some(images.len() - 1)
         })
@@ -196,49 +234,60 @@ impl Look {
     pub fn new(paint: &Paint, textures: &mut Textures) -> Self {
         let [red, green, blue, alpha] = paint.color;
         let [glow_red, glow_green, glow_blue] = paint.glow;
-        let (alpha_mode, cover) = match paint.alpha_mode.as_str() {
-            "blend" => (AlphaMode::Blend, Cover::Blend),
-            "veil" => (AlphaMode::Blend, Cover::Veil),
-            "add" => (AlphaMode::Add, Cover::Add),
-            "mask" => (AlphaMode::Mask(0.5), Cover::Lit),
-            _ => (AlphaMode::Opaque, Cover::Lit),
+        let (alpha_mode, mix, cover) = match paint.alpha_mode.as_str() {
+            "glass" => (AlphaMode::Premultiplied, Mix::Glass, Cover::Blend),
+            "blend" => (AlphaMode::Premultiplied, Mix::Blend, Cover::Blend),
+            "veil" => (AlphaMode::Premultiplied, Mix::Veil, Cover::Veil),
+            "add" => (AlphaMode::Premultiplied, Mix::Add, Cover::Add),
+            "mask" => (AlphaMode::Mask(0.5), Mix::Solid, Cover::Lit),
+            _ => (AlphaMode::Opaque, Mix::Solid, Cover::Lit),
         };
-        let is_opaque = alpha_mode == AlphaMode::Opaque;
-        let mut read = |of: &Option<_>, content| {
-            let of = of.as_ref()?;
-            textures.read(of, content)
-        };
+        let mut read = |of: Option<&Picture>, content| textures.read(of?, content);
         let shield = paint.edge.map(|[r, g, b]| {
             let color = Vec4::new(red, green, blue, 1.0);
             [color, Vec4::new(r, g, b, 1.0)]
         });
-        let content = if shield.is_some() {
-            Content::Numbers
-        } else {
-            Content::Color
+        let base = StandardMaterial {
+            unlit: paint.unlit,
+            base_color: Color::srgba(red, green, blue, alpha),
+            flip_normal_map_y: true,
+            perceptual_roughness: 1.0 - paint.gloss,
+            metallic: paint.metallic,
+            emissive: LinearRgba::new(glow_red, glow_green, glow_blue, 1.0),
+            alpha_mode,
+            // "Standard" never shows the back of a surface.
+            cull_mode: (!paint.unlit).then_some(Face::Back),
+            ..default()
+        };
+        let color = match paint.is_sprite {
+            true => Content::Sprite,
+            false => Content::Whole,
+        };
+        let strength = |of: &Option<(Picture, f32)>| of.as_ref().map_or(0.0, |of| of.1);
+        let extension = Shine {
+            specular: paint.specular,
+            is_dull: paint.is_dull,
+            mix,
+            relief: paint.bump,
+            occlusion: strength(&paint.occlusion),
+            height: strength(&paint.height),
+            ..default()
         };
         Self {
-            texture: read(&paint.texture, content),
-            normal: read(&paint.normal, Content::Relief(paint.bump.to_bits())),
+            texture: read(paint.texture.as_ref(), color),
+            normal: read(paint.normal.as_ref(), Content::Relief),
+            sheen: read(paint.sheen.as_ref(), Content::Whole),
+            occlusion: read(paint.occlusion.as_ref().map(|of| &of.0), Content::Green),
+            height: read(paint.height.as_ref().map(|of| &of.0), Content::Green),
             cover: if paint.unlit { cover } else { Cover::Lit },
             shield,
-            material: StandardMaterial {
-                unlit: paint.unlit,
-                base_color: Color::srgba(red, green, blue, alpha),
-                flip_normal_map_y: true,
-                perceptual_roughness: roughness(paint.gloss),
-                metallic: paint.metallic.clamp(0.0, 1.0),
-                emissive: LinearRgba::new(glow_red, glow_green, glow_blue, 1.0),
-                alpha_mode,
-                double_sided: !is_opaque,
-                cull_mode: is_opaque.then_some(Face::Back),
-                ..default()
-            },
+            material: LitMaterial { base, extension },
         }
     }
 
-    pub fn has_normal_map(&self) -> bool {
-        self.normal.is_some()
+    /// Whether its shader has to know where its textures go to the right and upwards.
+    pub fn needs_tangents(&self) -> bool {
+        self.normal.is_some() || self.height.is_some()
     }
 
     pub fn cover(&self) -> Cover {
@@ -255,18 +304,15 @@ impl Look {
                 pattern: texture,
             }));
         }
-        let material = StandardMaterial {
+        let mut material = self.material;
+        material.base = StandardMaterial {
             base_color_texture: texture,
             normal_map_texture: image(self.normal),
-            ..self.material
+            metallic_roughness_texture: image(self.sheen),
+            occlusion_texture: image(self.occlusion),
+            depth_map: image(self.height),
+            ..material.base
         };
-        let is_translucent = matches!(material.alpha_mode, AlphaMode::Blend | AlphaMode::Add);
-        if is_translucent && !material.unlit {
-            return Coat::Glass(paints.glass.add(GlassMaterial {
-                base: material,
-                extension: OwnNormals {},
-            }));
-        }
         Coat::Plain(paints.plain.add(material))
     }
 }
@@ -281,7 +327,7 @@ pub fn read_vectors<const N: usize>(file: &Path) -> io::Result<Vec<[f32; N]>> {
 
 /// Each vertex is a position, a normal and a place in the texture. `corners` are the vertices
 /// of the triangles, three by three.
-pub fn build_mesh(vertices: &[[f32; 8]], corners: Vec<u32>, has_normal_map: bool) -> Mesh {
+pub fn build_mesh(vertices: &[[f32; 8]], corners: Vec<u32>, needs_tangents: bool) -> Mesh {
     let positions: Vec<_> = vertices.iter().map(|v| [v[0], v[1], v[2]]).collect();
     let normals: Vec<_> = vertices.iter().map(|v| [v[3], v[4], v[5]]).collect();
     let uvs: Vec<_> = vertices.iter().map(|v| [v[6], v[7]]).collect();
@@ -293,7 +339,7 @@ pub fn build_mesh(vertices: &[[f32; 8]], corners: Vec<u32>, has_normal_map: bool
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    if has_normal_map {
+    if needs_tangents {
         let _ = mesh.generate_tangents();
     }
     mesh
@@ -307,70 +353,70 @@ pub fn parse<T: DeserializeOwned>(text: &str) -> io::Result<T> {
 mod tests {
     use super::*;
 
-    /// What is left of a grey behind a surface, both as they are written.
-    fn over(behind: f32, tint: [f32; 4]) -> f32 {
-        let [light, .., alpha] = tint;
-        (light * alpha + behind.powf(GAMMA) * (1.0 - alpha)).powf(1.0 / GAMMA)
-    }
-
     #[test]
-    fn colours_mix_as_they_are_written() {
-        for (shade, alpha) in [(1.0, 0.5), (0.3, 0.8), (0.0, 0.4), (0.7, 1.0)] {
-            let color = Vec3::splat(shade).extend(alpha);
-            let kept = [
-                (Cover::Blend, 1.0 - alpha),
-                (Cover::Veil, 1.0 - alpha * alpha),
-            ];
-            for (cover, kept) in kept {
-                for behind in [0.0, 1.0] {
-                    let expected = (shade * alpha + behind * kept).min(1.0);
-                    let found = over(behind, cover.tint(color));
-                    assert!(
-                        (found - expected).abs() < 1e-3,
-                        "{color} over {behind}: {found}"
-                    );
-                }
-            }
-        }
-        assert_eq!(Cover::Lit.tint(Vec4::ZERO), [1.0; 4]);
-        assert_eq!(Cover::Add.tint(Vec4::ONE), [1.0; 4]);
-    }
-
-    #[test]
-    fn a_relief_becomes_directions() {
-        // As the game keeps them: flat, leaning to the right, leaning up, and a steep one.
+    fn a_relief_says_how_far_a_surface_leans() {
+        // As the game keeps them: leaning to the right, leaning up, and one of another kind,
+        // which has the right in its red.
         let packed = [
-            [255, 128, 128, 128],
             [255, 128, 128, 204],
             [255, 204, 204, 128],
-            [255, 255, 255, 255],
+            [64, 32, 255, 255],
         ];
-        let directions = |strength| {
-            let mut pixels = packed.as_flattened().to_vec();
-            unpack_relief(&mut pixels, strength);
-            let (pixels, _) = pixels.as_chunks::<4>();
-            let way = |&[x, y, z, _]: &[u8; 4]| Vec3::from([x, y, z].map(f32::from)) / 127.5 - 1.0;
-            pixels.iter().map(way).collect::<Vec<_>>()
+        let leaning = unpack_relief(packed.as_flattened());
+        assert_eq!(leaning, [204, 128, 128, 204, 64, 32]);
+    }
+
+    #[test]
+    fn textures_are_half_as_fine_and_repeat_unless_they_are_signs() {
+        let descriptor = |content| match sampler(content) {
+            ImageSampler::Descriptor(descriptor) => descriptor,
+            ImageSampler::Default => ImageSamplerDescriptor::default(),
         };
-        let slope = Vec2::splat(0.5f32.sqrt());
-        for (strength, expected) in [
-            (
-                1.0,
-                [
-                    Vec3::Z,
-                    Vec3::new(0.6, 0.0, 0.8),
-                    Vec3::new(0.0, 0.6, 0.8),
-                    slope.extend(0.0),
-                ],
-            ),
-            (0.0, [Vec3::Z; 4]),
-        ] {
-            for (found, expected) in directions(strength).into_iter().zip(expected) {
-                assert!(
-                    found.distance(expected) < 0.01,
-                    "{found} instead of {expected}"
-                );
-            }
-        }
+        let [wall, sign] = [Content::Whole, Content::Sprite].map(descriptor);
+        // Coarser copies are never mixed with finer ones.
+        assert_eq!(
+            (wall.lod_min_clamp, wall.mipmap_filter),
+            (1.0, ImageFilterMode::Nearest)
+        );
+        assert_eq!(wall.address_mode_u, ImageAddressMode::Repeat);
+        assert_eq!(sign.address_mode_v, ImageAddressMode::ClampToEdge);
+    }
+
+    fn paint(rest: &str) -> Paint {
+        let usual = r#""color":[1,1,1,0.5],"glow":[0,0,0.5],"gloss":0.25,"metallic":0,"bump":1,
+            "texture":null,"normal":null"#;
+        serde_json::from_str(&format!("{{{usual},{rest}}}")).unwrap()
+    }
+
+    #[test]
+    fn a_paint_becomes_a_surface_of_the_original() {
+        let mut textures = Textures::new(PathBuf::new());
+        let look = |rest| Look::new(&paint(rest), &mut Textures::new(PathBuf::new()));
+        let glass = look(r#""alpha_mode":"glass","specular":[0.5,0,0],"is_dull":true"#);
+        let LitMaterial { base, extension } = &glass.material;
+        assert_eq!(base.alpha_mode, AlphaMode::Premultiplied);
+        assert_eq!(base.cull_mode, Some(Face::Back));
+        assert_eq!((base.perceptual_roughness, base.emissive.blue), (0.75, 0.5));
+        assert_eq!((extension.mix, glass.cover), (Mix::Glass, Cover::Lit));
+        assert_eq!(
+            (extension.specular, extension.is_dull),
+            (Some(Vec3::X * 0.5), true)
+        );
+        let sprite = look(r#""alpha_mode":"blend","unlit":true"#);
+        assert_eq!(sprite.material.base.cull_mode, None);
+        assert_eq!(
+            (sprite.material.extension.mix, sprite.cover),
+            (Mix::Blend, Cover::Blend)
+        );
+        // Only what is lit ignores the colours of corners.
+        assert_eq!(glass.cover.tint(Vec4::ZERO), [1.0; 4]);
+        assert_eq!(sprite.cover.tint(Vec4::ZERO), [0.0; 4]);
+
+        // A file that is not there is no reason to give up the strength of a map.
+        let deep = paint(r#""alpha_mode":"opaque","height":[["none",4,4],0.02]"#);
+        let deep = Look::new(&deep, &mut textures);
+        assert!(textures.images.is_empty() && !deep.needs_tangents());
+        assert_eq!(deep.material.extension.height, 0.02);
+        assert_eq!(deep.material.base.alpha_mode, AlphaMode::Opaque);
     }
 }

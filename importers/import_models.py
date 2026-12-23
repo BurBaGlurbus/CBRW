@@ -11,10 +11,10 @@ import numpy as np
 
 from import_online import ITEM_DATA, ITEMS
 from unity_animation import FRAME, Clip, human_clip, node_clip, path_number, read_avatar
-from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, xyz
+from unity_assets import MIRROR, Assets, BankLoader, Fields, Scene, Scripts, quat_mat, tiled, xyz
 from unity_particles import mirrored, read_effect
 
-FORMAT = 9
+FORMAT = 10
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -138,15 +138,6 @@ DECALS = {"bullet": 21, "paint": 23, "cut": 24}
 # The prefab "ExplodedPlayer", whose children are body parts.
 EXPLODED_PLAYER = 345
 
-# Shaders that light does not reach, how they cover what is behind them, and whether they know
-# the colour of the material. A `veil` lets through what the square of its opacity leaves.
-UNLIT = {
-    "TextMeshPro/Sprite": ("blend", True),
-    "Sprites/Default": ("blend", True),
-    "Legacy Shaders/Particles/Alpha Blended Premultiply": ("veil", False),
-    "Mobile/Particles/Additive": ("add", False),
-}
-
 # The clothes of the teams of a mode: a map of it, the script and the bytes before its lists.
 CLOTHES = {
     "tile_drive": ("level8", "TileManager"),
@@ -167,27 +158,12 @@ class Store:
         self.known = {}
 
     def material(self, scene, pointer):
-        """The number of a material, and how often its texture repeats."""
+        """The number of a material, and how its textures lie on a surface."""
         place = scene.key, pointer["m_FileID"], pointer["m_PathID"]
-        material, scale = self.assets.material(*place)
-        if unlit := UNLIT.get(self.shader(*place)):
-            mode, has_color = unlit
-            material = material | dict(unlit=True, alpha_mode=mode)
-            if not has_color:
-                material["color"] = [1.0] * 4
+        material, tiling = self.assets.material(*place)
         if material not in self.materials:
             self.materials.append(material)
-        return self.materials.index(material), scale
-
-    @cache
-    def shader(self, bank, file_id, path_id):
-        """The name of the shader of a material."""
-        bank, material = self.assets.loader.get_obj(bank, file_id, path_id)
-        if material is None:
-            return None
-        shader = material.read_typetree()["m_Shader"]
-        _, shader = self.assets.loader.get_obj(bank, shader["m_FileID"], shader["m_PathID"])
-        return shader and shader.read_typetree()["m_ParsedForm"]["m_Name"]
+        return self.materials.index(material), tiling
 
     def parts(self, scene, renderer, geometry, matrix, binding=None):
         """One mesh for every material of a renderer."""
@@ -205,9 +181,9 @@ class Store:
         triangles = submeshes[number]
         if not len(triangles):
             return None
-        material, scale = self.material(scene, pointer)
+        material, tiling = self.material(scene, pointer)
         # Several items share their shape. `geometry` belongs to `Assets`, which keeps it.
-        key = id(geometry), number, matrix.tobytes(), tuple(scale), binding is not None
+        key = id(geometry), number, matrix.tobytes(), tuple(tiling), binding is not None
         if place := self.known.get(key):
             return place | dict(material=material)
         matrix = MIRROR @ matrix
@@ -217,7 +193,7 @@ class Store:
         if np.linalg.det(matrix[:3, :3]) < 0:
             triangles = triangles[:, ::-1]
         used, corners = np.unique(triangles, return_inverse=True)
-        columns = [verts[used], norms[used], uvs[used] * scale]
+        columns = [verts[used], norms[used], tiled(uvs[used], tiling)]
         into, words = self.vertices, 8
         if binding is not None:
             weights, joints = binding

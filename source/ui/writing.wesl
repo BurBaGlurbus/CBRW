@@ -1,4 +1,5 @@
 import bevy_pbr::render::forward_io::VertexOutput;
+import CBRW::light::finish::finish;
 
 // What all letters of a text have in common.
 struct Look {
@@ -21,12 +22,7 @@ const SOFTNESS = 1.414;
 // Places in the second picture are so far to the right.
 const OTHERS = 2.0;
 
-fn to_light(color: vec3<f32>) -> vec3<f32> {
-    return pow(color, vec3<f32>(2.2));
-}
-
-// Colours come as the original writes them, and it mixes them like that. Light and strength are
-// chosen so that the result is the same over black and over white.
+// Colours come as the original writes them.
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let right = dpdx(in.uv);
@@ -48,7 +44,5 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let width = clamp(SOFTNESS * SLOPE * points, 0.001, 2.0 * look.edge);
     let cover = clamp((distance - look.edge) / width + 0.5, 0.0, 1.0);
     let alpha = cover * in.color.a * look.opacity;
-    let light = to_light(in.color.rgb * alpha);
-    let strength = 1.0 + light - to_light(in.color.rgb * alpha + 1.0 - alpha);
-    return vec4<f32>(light, dot(strength, vec3<f32>(1.0 / 3.0)));
+    return finish(vec4<f32>(in.color.rgb * alpha, alpha));
 }

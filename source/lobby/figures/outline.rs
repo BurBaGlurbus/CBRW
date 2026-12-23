@@ -43,7 +43,7 @@ pub enum Step {
 #[bind_group_data(Step)]
 pub struct OutlineMaterial {
     #[uniform(0)]
-    color: LinearRgba,
+    color: Vec4,
     #[uniform(0)]
     width: f32,
     /// Instead of the depth of the mesh, or 0.
@@ -146,7 +146,7 @@ impl FromWorld for Lines {
         let mut line = |color: Color, depth: f32| {
             let mut add = |step, alpha, width| {
                 materials.add(OutlineMaterial {
-                    color: color.with_alpha(alpha).into(),
+                    color: color.with_alpha(alpha).to_srgba().to_vec4(),
                     width,
                     depth,
                     step,

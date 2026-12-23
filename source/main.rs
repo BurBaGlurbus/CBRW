@@ -5,6 +5,7 @@
 //! - `settings/` — 5-tab Crab Game settings (data/sync + interactive UI)
 //! - `shadow/`   — Shadows of the sun as Unity draws them
 //! - `sound/`    — Loudspeaker, shared PCM clip decoding, UI click SFX, menu soundtrack handles
+//! - `light/`    — Unity's "Standard" shader in gamma space: surfaces, suns, lamps, and fog
 //! - `effect/`   — Movement smoke particles & footstep/slide/fall audio cues
 //! - `ui/`       — Main Menu (`level0`), TMP SDF text renderer, character preview
 //! - `world/`    — Winter Dorm sandbox (`dorm/`) & diagnostic test level (`test_level.rs`)
@@ -12,6 +13,7 @@
 //! - `lobby/`    — Online play: server list, hosting, loading screen, chat, and round display
 
 mod effect;
+mod light;
 mod lobby;
 mod map;
 mod settings;
@@ -45,6 +47,9 @@ pub enum AppMode {
 }
 
 fn main() -> std::io::Result<()> {
+    if light::preview::is_wanted() {
+        return end(light::preview::run(default_plugins(true)));
+    }
     let mut app = App::new();
     let initial_mode = if test_level() {
         AppMode::TestLevel
@@ -55,48 +60,10 @@ fn main() -> std::io::Result<()> {
     } else {
         AppMode::Menu
     };
-    let wgpu_backends = bevy::render::settings::Backends::from_env()
-        .unwrap_or(bevy::render::settings::Backends::VULKAN);
-    let mut wgpu_settings = bevy::render::settings::WgpuSettings {
-        backends: Some(wgpu_backends),
-        memory_hints: bevy::render::settings::MemoryHints::Performance,
-        ..default()
-    };
-    if !wgpu_backends.contains(bevy::render::settings::Backends::DX12) {
-        wgpu_settings
-            .instance_flags
-            .remove(bevy::render::settings::InstanceFlags::VALIDATION_INDIRECT_CALL);
-    }
-    let default_plugins = DefaultPlugins
-        .set(bevy::log::LogPlugin {
-            custom_layer: lobby::record::start,
-            ..default()
-        })
-        .set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Crab Game (CBRW)".into(),
-                resolution: (1920, 1080).into(),
-                visible: !lobby::is_hidden(),
-                ..default()
-            }),
-            ..default()
-        })
-        .set(bevy::render::RenderPlugin {
-            render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
-                wgpu_settings,
-            )),
-            ..default()
-        })
-        .set(bevy::pbr::PbrPlugin {
-            add_default_deferred_lighting_plugin: false,
-            ..default()
-        })
-        .set(threads())
-        .disable::<bevy::audio::AudioPlugin>();
     #[cfg(not(debug_assertions))]
     app.set_error_handler(outlive_failed_commands);
     app.add_plugins((
-        default_plugins,
+        default_plugins(lobby::is_hidden()),
         physics_plugins(),
         FpsControllerPlugin,
         OnlinePlugin,
@@ -115,6 +82,7 @@ fn main() -> std::io::Result<()> {
     shadow::install(&mut app);
     sound::install(&mut app);
     sound::loudspeaker::open(&mut app, lobby::is_hidden());
+    light::install(&mut app);
     effect::install(&mut app)?;
 
     if test_level() {
@@ -135,10 +103,56 @@ fn main() -> std::io::Result<()> {
     if std::env::args_os().any(|s| s == "--fx-preview") {
         app.add_systems(Update, effect::preview);
     }
-    match app.run() {
+    end(app.run())
+}
+
+fn end(exit: AppExit) -> std::io::Result<()> {
+    match exit {
         AppExit::Success => Ok(()),
         AppExit::Error(code) => std::process::exit(code.get().into()),
     }
+}
+
+/// Everything of Bevy but its sound.
+fn default_plugins(is_hidden: bool) -> bevy::app::PluginGroupBuilder {
+    let wgpu_backends = bevy::render::settings::Backends::from_env()
+        .unwrap_or(bevy::render::settings::Backends::VULKAN);
+    let mut wgpu_settings = bevy::render::settings::WgpuSettings {
+        backends: Some(wgpu_backends),
+        memory_hints: bevy::render::settings::MemoryHints::Performance,
+        ..default()
+    };
+    if !wgpu_backends.contains(bevy::render::settings::Backends::DX12) {
+        wgpu_settings
+            .instance_flags
+            .remove(bevy::render::settings::InstanceFlags::VALIDATION_INDIRECT_CALL);
+    }
+    DefaultPlugins
+        .set(bevy::log::LogPlugin {
+            custom_layer: lobby::record::start,
+            ..default()
+        })
+        .set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Crab Game (CBRW)".into(),
+                resolution: (1920, 1080).into(),
+                visible: !is_hidden,
+                ..default()
+            }),
+            ..default()
+        })
+        .set(bevy::render::RenderPlugin {
+            render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
+                wgpu_settings,
+            )),
+            ..default()
+        })
+        .set(bevy::pbr::PbrPlugin {
+            add_default_deferred_lighting_plugin: false,
+            ..default()
+        })
+        .set(threads())
+        .disable::<bevy::audio::AudioPlugin>()
 }
 
 /// A new scene waits behind the black curtain for its shaders. Bevy prepares them on a quarter

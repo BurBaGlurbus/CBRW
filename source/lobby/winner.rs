@@ -13,6 +13,7 @@ use super::{
 };
 use crate::{
     AppMode,
+    light::{self, ambient},
     map::scene::{self, LoadedMap, MapAssets},
     sound::placed::Spot,
     ui::{
@@ -38,7 +39,6 @@ use fps_controller::{
     shake::{ShakePreset, Shaker},
 };
 use std::{
-    f32::consts::PI,
     io,
     thread::{self, JoinHandle},
 };
@@ -48,9 +48,8 @@ pub const PLAYGROUND: u32 = 55;
 /// As the round's display: below the chat.
 const LAYER: i32 = 5;
 
-/// Where the winner stands, looking along -z, and about where the breast is.
+/// Where the winner stands, looking along -z.
 const STAND: Vec3 = Vec3::new(0.5, -2.211, -0.5);
-const BREAST: Vec3 = Vec3::new(0.5, -1.8, -0.5);
 
 /// One of the first three cameras.
 struct Shot {
@@ -124,15 +123,12 @@ const FAR_FOV: f32 = 28.0;
 const PLACE_RATE: f32 = 1.0;
 const FOV_RATE: f32 = 4.0;
 
-/// Way and colour of the sun that shines on the dance.
+/// Way, colour and intensity of the sun that shines on the dance.
 const SUN: Vec3 = Vec3::new(-0.32139, -0.76604, 0.55667);
-const SUN_COLOR: Color = Color::srgb(1.0, 0.957, 0.839);
-/// The sun has intensity 0.75 and the ambient light is 0.5 grey, both as they are written on
-/// the screen: `0.5 + 0.75 * n`. These two (lux and nits) come closest to it in linear light.
-const SUNLIGHT: f32 = 3653.0;
-const AMBIENT: f32 = 217.6;
-/// Lux that show a white face as white.
-const WHITE: f32 = 3135.6;
+const SUN_COLOR: Vec3 = Vec3::new(1.0, 0.957, 0.839);
+const SUN_INTENSITY: f32 = 0.75;
+/// The ambient light of the dance (`CameraController.NextCamera` `0x14063C0`). Before, there is none.
+const DAY: Vec3 = Vec3::splat(0.5);
 const SKY: Color = Color::srgb(0.192157, 0.301961, 0.474510);
 
 /// The emitters of the two particle systems. That of the money follows the camera in the
@@ -382,16 +378,8 @@ fn begin(
         commands.entity(winner).insert(dancer);
     }
     camera.clear_color = ClearColorConfig::Custom(SKY);
-    commands.insert_resource(ambient(0.0));
+    commands.insert_resource(ambient(Vec3::ZERO));
     ceremony.progress = Some(Progress::default());
-}
-
-fn ambient(brightness: f32) -> GlobalAmbientLight {
-    GlobalAmbientLight {
-        color: Color::WHITE,
-        brightness,
-        ..default()
-    }
 }
 
 fn play(
@@ -429,7 +417,7 @@ fn play(
                     dancer.start();
                 }
                 commands.spawn(sun());
-                commands.insert_resource(ambient(AMBIENT));
+                commands.insert_resource(ambient(DAY));
                 sparks.play(Fx::Money, Spot::At(vector(MONEY)));
                 speaker.play(CHEERS);
                 music.begin(WIN_MUSIC, MUSIC_STARTS, &mut speaker);
@@ -440,25 +428,13 @@ fn play(
 }
 
 impl Lamp {
-    /// Unity adds `intensity / (1 + 25 * (distance / range)^2)` to a white face that is turned
-    /// to the lamp, as it is written on the screen, and `n` times as much to one that is not.
-    /// In linear light, all faces together come closest to that with 0.568 of its power 2.2.
-    /// Towards the edge Unity dims the light with the picture "Soft", which Bevy comes closest
-    /// to between 0.69 and 0.93 of the tangent.
     fn light(&self) -> impl Bundle {
-        let distance = self.place.distance(BREAST);
-        let strength = self.intensity / (1.0 + 25.0 * (distance / self.range).powi(2));
-        let illuminance = 0.568 * WHITE * strength.powf(2.2);
-        let edge = (0.5 * self.angle.to_radians()).tan();
         (
             DespawnOnExit(AppMode::WinScreen),
-            SpotLight {
-                color: Color::WHITE,
-                intensity: 4.0 * PI * distance * distance * illuminance,
-                range: 4.0 * distance,
-                inner_angle: (0.69 * edge).atan(),
-                outer_angle: (0.93 * edge).atan(),
-                ..default()
+            light::Lamp {
+                color: Vec3::splat(self.intensity),
+                range: self.range,
+                degrees: Some(self.angle),
             },
             Transform::from_translation(vector(self.place))
                 .with_rotation(look_along(vector(self.way))),
@@ -469,12 +445,7 @@ impl Lamp {
 fn sun() -> impl Bundle {
     (
         DespawnOnExit(AppMode::WinScreen),
-        DirectionalLight {
-            color: SUN_COLOR,
-            illuminance: SUNLIGHT,
-            shadow_maps_enabled: true,
-            ..default()
-        },
+        light::sun(SUN_COLOR, SUN_INTENSITY, 1.0),
         Transform::from_rotation(look_along(vector(SUN))),
     )
 }
