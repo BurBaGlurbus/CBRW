@@ -2,6 +2,7 @@
 //! It starts when the player opens online play, because Steam shows friends that they play
 //! Crab Game from then on.
 
+use super::record;
 use bevy::{input::InputSystems, prelude::*};
 use fps_controller::net::{
     lobby::{Lobbies, LobbyEvent},
@@ -60,11 +61,19 @@ impl Link for Shared {
     }
 
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {
+        record::note(|record| record.sent(to, channel, message));
         self.lock().send(to, channel, delivery, message);
     }
 
     fn receive(&mut self) -> Vec<Incoming> {
-        self.lock().receive()
+        let incoming = self.lock().receive();
+        record::note(|record| {
+            incoming
+                .iter()
+                .try_for_each(|message| record.received(message))?;
+            record.flush()
+        });
+        incoming
     }
 
     fn connection(&self, player: PlayerId) -> Connection {

@@ -19,6 +19,7 @@ mod notice;
 mod pace;
 mod pause;
 mod preview;
+pub mod record;
 mod service;
 mod signs;
 mod voice;

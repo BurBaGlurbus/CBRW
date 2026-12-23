@@ -13,6 +13,7 @@ pub mod facts;
 pub mod hands;
 pub mod host;
 pub mod items;
+pub mod journal;
 pub mod lobby;
 pub mod movement;
 pub mod outfit;

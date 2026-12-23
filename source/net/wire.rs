@@ -245,8 +245,14 @@ impl Field for String {
 }
 
 /// `byte[]` with its length in front, used for serialized Steam inventories.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct Blob(pub Vec<u8>);
+
+impl fmt::Debug for Blob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
 
 impl Field for Blob {
     const MIN_BYTES: usize = 4;

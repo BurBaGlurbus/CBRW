@@ -397,7 +397,7 @@ The protocol has not met an original game yet; that needs a private lobby with p
 
 ### The first test with the original
 
-One person hosts a private lobby in the original (a host with mods, or one who knows that this program joins) and gives its number to the other, who enters it under "Find Game" or starts with `+connect_lobby <number>`. The console names every step, and the last line that appears tells where to look:
+One person hosts a private lobby in the original (a host with mods, or one who knows that this program joins) and gives its number to the other, who enters it under "Find Game" or starts with `+connect_lobby <number>`. With `--record-packets` the program writes every message into a file, and the lines of the console between them, so that the test can be looked at afterwards; bytes stand behind those messages that this program would have written in another way. The console names every step, and the last line that appears tells where to look:
 
 | Line | It comes | If nothing follows |
 |---|---|---|

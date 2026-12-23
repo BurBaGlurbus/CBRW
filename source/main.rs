@@ -66,6 +66,10 @@ fn main() -> std::io::Result<()> {
             .remove(bevy::render::settings::InstanceFlags::VALIDATION_INDIRECT_CALL);
     }
     let default_plugins = DefaultPlugins
+        .set(bevy::log::LogPlugin {
+            custom_layer: lobby::record::start,
+            ..default()
+        })
         .set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Crab Game (CBRW)".into(),

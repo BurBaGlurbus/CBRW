@@ -62,6 +62,7 @@ CBRW/
     │   ├── transport.rs         # What the protocol needs of a network; a lobby in memory
     │   ├── steam.rs, lobby.rs   # The real thing: Steam lobbies and messages, server list
     │   ├── outfit.rs            # What everybody wears, as lists that Steam has signed
+    │   ├── journal.rs           # Writes down every message, for tests with the original
     │   ├── session.rs           # Join, load, spawn, follow the host from map to map
     │   ├── client.rs, round.rs  # One player: what they may do, and what they know of the round
     │   ├── movement.rs          # When movement is sent, and how that of others is smoothed
@@ -185,6 +186,7 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--map-preview <id\|name>` | Capture `target/map-<id>.png` for any imported map |
 | `--fx-preview` | Run a 180-frame step and slide particle preview |
 | `+connect_lobby <number>` | Join this Steam lobby right after the start |
+| `--record-packets` | Write every message between the players of a lobby, and the lines of the console between them, into `target/packets-<time>.txt`, to compare this program with the original. The chat is in it, voices are not |
 | `--demo-lobby` | Online play in a made-up lobby inside the program, without Steam and other people |
 | `--demo-mode <n>` `--demo-map <n>` | What its host chooses (the numbers of `source/net/tables.rs`) |
 | `--demo-ping <ms>` | Messages in the made-up lobby need so long there and back, and one of twenty unreliable ones gets lost |
