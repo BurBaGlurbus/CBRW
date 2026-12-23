@@ -44,7 +44,7 @@ cargo fmt --all -- --check
 cargo test --release -- --include-ignored --test-threads=1
 ```
 
-For rendering changes, also run `cargo run --release -- --dorm-preview`. Include a short description of the comparison view you checked and attach before/after screenshots when the change affects lighting, materials, shadows, bloom or HUD layout.
+For rendering changes, also run `cargo run --release -- --dorm-preview`. Changes of light or materials also need `cargo run --release -- --hidden --light-preview`, which compares 44 plates with the original's formulas and fails when one is off. Include a short description of the comparison view you checked and attach before/after screenshots when the change affects lighting, materials, shadows, bloom or HUD layout.
 
 For movement changes, run `cargo test --release --test sim -- --nocapture` and describe which original behavior or measurement the change targets. Keep raw measurements and source observations in `NOTES.md`.
 
@@ -60,14 +60,14 @@ For online play, run the tests `net`, `net_session`, `net_host`, `online`, `onli
 - `source/sound/loudspeaker.rs` mixes all sounds and follows the sound device that the system uses. `source/sound/placed.rs` contains sounds that have a place in the world, `filters.rs` and `reverb.rs` what rooms and walls do to them, and `listener.rs` what water does.
 - `source/effect/movement.rs` contains imported movement audio and smoke particle effects.
 - `source/effect/particles/` runs Unity's particle systems and trails, `source/effect/curve.rs` its curves.
-- `source/ui/menu.rs` contains the Main Menu (`level0`) scene, character preview, snow, and TMP SDF text renderer.
+- `source/ui/menu.rs` contains the Main Menu (`level0`) scene and TMP SDF text renderer, `snow.rs` and `song.rs` its snow and its music. The figure in it is `source/lobby/figures/menu.rs`, and the page to choose what to wear `source/lobby/inventory/`.
 - `source/ui/caption.rs` and `source/ui/writing.rs` draw the texts of windows and of signs in the world, and `source/ui/copies.rs` makes the smaller copies of pictures.
 - `source/ui/fade.rs` contains the black curtain between two scenes. It opens when nothing in the new one is missing any more, which `source/ui/shaders.rs` knows.
-- `source/world/dorm/` (`mod.rs`, `hud.rs`, `surface.wesl`) contains the winter Dorm scene, HUD, and relief shader.
+- `source/world/dorm/` contains the winter Dorm: its scene and light (`mod.rs`), what the rounds switch in it (`round.rs`), the board, the button and the HUD.
 - `source/world/test_level.rs` contains the diagnostic movement test level.
 - `source/map/explorer.rs` contains the picker UI for all 67 maps, Pause Menu, and live HUD.
 - `source/map/scene.rs` puts an imported map into the world. `paint.rs`, `shield.rs`, `sky.rs`, `water.rs` and `grass.rs` contain its materials, `air.rs` its snow and dust, `screen.rs` its films, and `sounds/` what is heard there.
-- `source/light/` contains Unity's light and fog, which every material ends with (`finish.wesl`), and `source/shadow/` the shadows of the sun. `source/effect/picture/` contains what is done to the whole picture afterwards.
+- `source/light/` contains Unity's light and fog, which every material ends with (`finish.wesl`), and `source/shadow/` the shadows of the sun. `source/effect/picture/` contains what is done to the whole picture afterwards. A new material ends with `light::finish`, its textures hold colours as they are written (no sRGB format), and a new camera is `picture::camera(Lens::...)`.
 - `source/net/` contains the network protocol without any of the game around it: packets (`packet.rs`), Steam (`steam.rs`), a player's side (`client.rs`, `session.rs`, `round.rs`) and the host's side with the rules of all modes (`host/`). Positions keep Unity's axes here.
 - `source/voice/` contains the voice chat without any of the game around it: its messages (`wire.rs`), who takes part (`session.rs`), the own microphone (`microphone.rs`, `clean.rs`), Opus (`speech.rs`) and the voices of the others (`playback.rs`). No test and no automatic run may open a real microphone; `Microphone::pretend` stands in for it.
 - `source/online/` connects that protocol to the running game: bodies, items, attacks, the camera, and the moving parts of every mode (`modes/`). It needs no window, so the tests can run it.

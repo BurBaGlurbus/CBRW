@@ -119,7 +119,7 @@ CBRW/
     │   ├── caption.rs           # Texts of windows
     │   └── writing.rs           # Texts in the world
     ├── world/                   # Built-in playable worlds
-    │   ├── dorm/                # Winter Dorm (scene, HUD, ready board, parallax relief shader)
+    │   ├── dorm/                # Winter Dorm (scene, HUD, ready board)
     │   └── test_level.rs        # Diagnostic movement test level (ramps, ice, ladder, water)
     └── map/                     # Universal 67-map loader, picker UI, Pause Menu, and HUD
         ├── explorer.rs          # Map Explorer
@@ -140,12 +140,12 @@ CBRW/
   - **Gameplay**: Camera Shake, FOV (`50..120`), Sensitivity (`0..500`), Input Delay, Invert Horizontal/Vertical, Chat, Streamer Mode, Reset Save File.
   - **Controls**: Click-to-rebind keyboard and mouse inputs for 12 bindings plus Hold to crouch.
   - **Graphics**: Live Shadow Quality, Shadow Resolution, Shadow Distance, Shadow Cascades, Texture Resolution, Anti Aliasing (MSAA), Soft Particles, Bloom, Motion Blur, and Ambient Occlusion.
-  - **Video**: Resolution + Apply, Fullscreen, Fullscreen Mode, VSync, and Max FPS (`30..500`).
+  - **Video**: Resolution + Apply, Fullscreen, Fullscreen Mode, VSync (off, always, half), and Max FPS (`30..500`).
   - **Audio**: Master volume, Music volume, Microphone usage and key, the microphone in use, and Deafen Voice Chat.
-- **Inventory**: smooth transition to the cosmetics camera; drag the character to spin it.
+- **Inventory**: everything that belongs to you, with tabs, sorting, pictures, colours and tags as in the original. A click on a thing lets you put it on, take it off, or look at it from all sides; drag the figure to spin it. The list comes from Steam, which is only asked when you open this page or play online. Opening, selling and recycling are left out: this program never changes what belongs to you.
 
 ### Playing with others
-Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Find Game**, or open a lobby or a practice under **Start Game**, and from then on shows your friends that you play Crab Game.
+Online play speaks the protocol of Crab Game 1.362 over Steam, so this program and the original can meet in one lobby. Steam must be running with an account that owns Crab Game. It is contacted when you open **Find Game** or **Inventory**, or open a lobby or a practice under **Start Game**, and from then on shows your friends that you play Crab Game.
 
 The program reads what online play needs from your copy of the game, in the background. Pictures and sounds follow the first start, with the question about your microphone; until they are there, letters stand in for crosses, arrows and ticks, and the other pictures are missing. Players and all maps follow when you open **Find Game** or **Start Game** for the first time. That takes a few minutes, and until then a round on a map that is still missing starts late.
 
@@ -153,9 +153,9 @@ The program reads what online play needs from your copy of the game, in the back
 - In the dorm, everybody presses the red button to be ready. Then one round follows the other until one player is left.
 - **Practice** is a lobby for one map without rounds. Friends on Steam can join it; without Steam it works alone. Its host chooses another map with **Map Selection** in the pause menu.
 - All 17 game modes, the practice lobby, items, chat, spectating, the player list with kick and ban, and the win screen work for players and for the host. Money does not exist here.
-- The player list shows the Steam pictures of the players. The chat says what somebody got out of a crate, and the win screen lists what Steam gave to players. This program only shows what others report and never asks Steam for items.
+- The player list shows the Steam pictures of the players. The chat says what somebody got out of a crate, and the win screen lists what Steam gave to players. This program only shows what others report and never asks Steam to give you items.
 - **Voice chat**: hold `V` to speak, and those near you hear you, as you hear them. The program asks at its first start how it may use your microphone. The microphone is only open in a lobby with voice chat while somebody else takes part, and nothing leaves this computer before you press the key. **Settings > Audio** changes the key, opens the line by voice instead, switches the microphone off, or makes you deaf to everybody (then you do not speak either). To mute one player, open the player list with `Tab` and click the three dots in their row.
-- Everybody wears their Steam items. You wear what you have put on in the original; this program has no page to change it.
+- Everybody wears their Steam items. You wear what you have put on in the original until you choose something here, on the page **Inventory** of the main menu or of the pause menu. Your choice is saved in `target/wardrobe.json`; the save of the original is only read. **Reset Save File** in the settings deletes it, and the choice of the original counts again.
 - **This is an unofficial client, and it says so.** The original separates installations with and without changed files (`AllMaps` in the lobby's data), and this program counts as changed: lobbies of unchanged hosts are hidden in the list unless you ask for them, and joining one needs a confirmation. Only do that when the host knows and agrees. The program also never sends the packets that hosts answer with an automatic ban (shots of the Rifle and the Double Barrel).
 - The console says what happens on the way into a lobby: which map the host names, who is connected, and why a connection fails. `NOTES.md` ("The first test with the original") explains the lines.
 - What was tested: the protocol against the decompiled original, and whole games between copies of this program. A lobby shared with the original has not been tested yet; start with a private one among friends.
@@ -170,7 +170,7 @@ Without Steam or other people, `--demo-lobby` shows the same windows and rounds 
 | `Enter` | Write into the chat (`Enter` sends, `Esc` closes) |
 | `V` (hold) | Speak (needs a lobby with voice chat) |
 | `Tab` (hold) | List of players |
-| `Esc` | Pause menu: number of the lobby, friends, settings, leave |
+| `Esc` | Pause menu: number of the lobby, friends, inventory, settings, leave |
 | Left / right click, movement keys | While watching: the last / next player, or fly freely |
 | `LeftShift` + `U` + `I` | Hide or show everything that lies over the picture |
 
@@ -205,20 +205,23 @@ Run with `target\release\CBRW.exe [FLAGS]` or `cargo run --release -- [FLAGS]`:
 | `--controller-only` | Launch the diagnostic level without Steam assets or imported effects |
 | `--menu-preview` | Capture `target/menu.png` and `target/menu-cosmetics.png` |
 | `--settings-preview` | Capture all 5 Settings tab previews (`target/settings-*.png`) |
-| `--dorm-preview` | Capture the 7 winter Dorm comparison views under `target/` |
+| `--dorm-preview` | Capture the winter Dorm from the six places where the recording's camera stood, and once after a throw, under `target/` |
 | `--map-preview <id\|name>` | Capture `target/map-<id>.png` for any imported map |
-| `--from x,y,z,yaw,pitch,fov` | With `--map-preview`: the camera stands there (degrees, vertical field of view), for comparisons with a picture of the original |
+| `--from x,y,z,yaw,pitch,fov` | With `--map-preview` or `--dorm-preview`: the camera stands there (Bevy's axes, degrees, vertical field of view), for comparisons with a picture of the original. The Dorm then only writes `target/dorm.png` |
 | `--sky-preview` | With `--map-preview <id>`: ten pictures of nothing but the sky (`target/sky-<id>-<n>.png`) for `importers/check_sky.py` |
 | `--fx-preview` | Run a 180-frame step and slide particle preview |
+| `--light-preview` | Draw 44 plates of all kinds of materials, compare them with the formulas of the original's light, and write `target/light.png` |
 | `+connect_lobby <number>` | Join this Steam lobby right after the start |
 | `--record-packets` | Write every message between the players of a lobby, and the lines of the console between them, into `target/packets-<time>.txt`, to compare this program with the original. The chat is in it, voices are not |
 | `--demo-lobby` | Online play in a made-up lobby inside the program, without Steam and other people |
 | `--demo-mode <n>` `--demo-map <n>` | What its host chooses (the numbers of `source/net/tables.rs`) |
 | `--demo-ping <ms>` | Messages in the made-up lobby need so long there and back, and one of twenty unreliable ones gets lost |
-| `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, `--demo-winner`, or `--demo-wardrobe` (everything that can be worn) |
+| `--lobby-preview` | An automatic tour through the made-up lobby that writes `target/lobby-*.png`. One more flag chooses what it visits instead of a normal round: `--demo-sights` (signs and moving parts of the map), `--demo-weapons`, `--demo-effects`, `--demo-deaths`, `--demo-winner` (the win screen with gifts of Steam, and a crate that somebody opens), or `--demo-wardrobe` (everything that can be worn) |
 | `--demo-outfits` | Everybody in the made-up lobby has clothes of their own |
+| `--demo-inventory <n>` | The page **Inventory** shows `n` made-up things (up to 125) instead of asking Steam; with 0, Steam does not answer. With `--lobby-preview` the tour visits that page and writes `target/lobby-things*.png` |
 | `--demo-voices` | The guests of the made-up lobby babble, and so does your own made-up microphone. The real one stays closed |
 | `--demo-crowd <n>` | So many guests come into the made-up lobby (up to 38 instead of 4). In automatic runs neither the frame limit nor the display holds the frames back then. They log how many frames per second each screen had, what the game, the drawing and the graphics card spent their time on, and when something was missing in the picture because its shaders were not ready |
+| `--pace <seconds>` | The program ends after so many seconds and logs how many frames per second its first screen had, without the frame limit. For measurements, with `--hidden` |
 | `--hidden` | The window stays invisible and the program silent, for the previews and tours that write pictures |
 | `--record-sound` | A run with `--hidden` writes everything that would have been heard to `target/sound.wav` |
 | `--sound-preview` | With `--map <id>` the camera goes to the sounds of the map, with `--dorm` the player walks; for `--hidden --record-sound` |
