@@ -1174,7 +1174,7 @@ fn dress_up(
             &mut commands,
             &mut dyes,
             mannequin,
-            &name,
+            Some(&name),
             Some(&outfit),
         );
         commands.entity(mannequin).insert(figure);

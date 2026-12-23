@@ -10,6 +10,7 @@ mod held;
 mod human;
 mod items;
 mod jaw;
+mod menu;
 mod models;
 mod moves;
 mod names;
@@ -21,6 +22,7 @@ mod winner;
 
 pub use crab::CrabHips;
 pub use hand::{CarryItem, WICK};
+pub use menu::MenuStage;
 pub use models::{Fx, Models, Workshop};
 pub use players::{Doll, PoseDolls};
 pub use wardrobe::Dyes;
@@ -56,8 +58,9 @@ fn order(mut workshop: ResMut<Workshop>, panel: Res<State<Panel>>, online: Optio
 }
 
 /// A scene begins with a new camera, for which all materials get ready: those of the figures
-/// and effects, and those of the walls for what weapons break out of them. The main menu shows
-/// none of them, and the win screen only effects and the winner, who is there at once.
+/// and effects, and those of the walls for what weapons break out of them. The main menu only
+/// shows this player ([`menu`]), and the win screen only effects and the winner, who is there at
+/// once.
 fn prepare(
     mut commands: Commands,
     mode: Res<State<AppMode>>,
@@ -96,6 +99,7 @@ pub fn install(app: &mut App) {
     crab::install(app);
     deaths::install(app);
     winner::install(app);
+    menu::install(app);
     let is_in_menu = in_state(AppMode::Menu);
     let prepare = prepare.run_if(is_online).run_if(not(is_in_menu));
     app.add_systems(Update, (order, prepare));

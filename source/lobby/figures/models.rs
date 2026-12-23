@@ -474,11 +474,19 @@ fn folder() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/models")
 }
 
+fn list() -> PathBuf {
+    folder().join("scene.json")
+}
+
+/// The importer has done its work, so that reading does not take long.
+pub fn are_imported() -> bool {
+    has_format(&list(), FORMAT)
+}
+
 /// Runs the importer if that has not happened yet, and reads its files.
 fn read() -> io::Result<Read> {
     let folder = folder();
-    let list = folder.join("scene.json");
-    if !has_format(&list, FORMAT) {
+    if !are_imported() {
         let status = python("import_models.py")
             .arg(crate::effect::game_data())
             .arg(&folder)
@@ -487,7 +495,7 @@ fn read() -> io::Result<Read> {
             return Err(io::Error::other("import_models.py failed"));
         }
     }
-    let contents: Contents = serde_json::from_slice(&fs::read(list)?)?;
+    let contents: Contents = serde_json::from_slice(&fs::read(list())?)?;
     let words = |name: &str| -> io::Result<Vec<[u8; 4]>> {
         Ok(fs::read(folder.join(name))?.as_chunks().0.to_vec())
     };
@@ -902,6 +910,11 @@ impl Models {
         self.wardrobe.get(&item)
     }
 
+    /// Everything that can be worn.
+    pub fn garments(&self) -> impl Iterator<Item = &Garment> {
+        self.wardrobe.values()
+    }
+
     /// The first material of a garment.
     pub fn first_coat(&self, garment: &Garment) -> Option<&Coat> {
         let [Shape::Soft(Skin { parts, .. }) | Shape::Stiff(parts), _] = &garment.shapes;
@@ -1040,6 +1053,29 @@ pub fn read_player() -> Figure {
     read().unwrap().player
 }
 
+/// Where the corners of skins of the player are, if the skeleton stands as `pose` puts it: the
+/// place of every node.
+#[cfg(test)]
+pub fn read_corners(skins: &[&str], pose: impl Fn(&Figure) -> Vec<Mat4>) -> Vec<Vec3> {
+    let read = read().unwrap();
+    let nodes = pose(&read.player);
+    let mut corners = Vec::new();
+    for skin in skins.iter().map(|name| read.player.skin(name).unwrap()) {
+        let bones = skin.joints.iter().zip(&read.bind_poses[skin.poses]);
+        let bones: Vec<Mat4> = bones.map(|(&node, pose)| nodes[node] * *pose).collect();
+        for part in &read.meshes[skin.parts.clone()] {
+            let places = part.mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            let places = places.as_float3().unwrap().iter();
+            let joints = tests::only_joints(&part.mesh).unwrap();
+            let moved = places.zip(joints).map(|(&place, joint)| {
+                bones[usize::from(joint)].transform_point3(Vec3::from_array(place))
+            });
+            corners.extend(moved);
+        }
+    }
+    corners
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1058,7 +1094,7 @@ mod tests {
     }
 
     /// The joints of all corners, if each of them follows one alone.
-    fn only_joints(mesh: &Mesh) -> Option<Vec<u16>> {
+    pub fn only_joints(mesh: &Mesh) -> Option<Vec<u16>> {
         let joints = mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)?;
         let VertexAttributeValues::Uint16x4(joints) = joints else {
             return None;

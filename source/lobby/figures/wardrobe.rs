@@ -3,7 +3,7 @@
 
 use super::models::{Figure, Garment, Models, Part, Place, Puppet, Shape};
 use crate::map::paint::{Coat, GAMMA, roughness};
-use bevy::prelude::*;
+use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 use fps_controller::net::outfit::{Look, Worn};
 
 /// `defaultHair`, "Jeff Hair".
@@ -175,6 +175,27 @@ impl Clothes {
                 ..own.clone()
             };
             mesh.insert(MeshMaterial3d(dyes.add(material)));
+        }
+    }
+}
+
+/// Puts everything on at once that players can wear, only for the graphics card. It is drawn
+/// wherever it is.
+pub fn show_all(models: &Models, puppet: &Puppet, commands: &mut Commands) {
+    let paint = |part: &Part, mesh: &mut EntityCommands| {
+        part.put_on(mesh);
+        mesh.insert(NoFrustumCulling);
+    };
+    let hats = models.player.node(HAT).map(|node| puppet.nodes[node]);
+    for shape in models.garments().flat_map(|garment| &garment.shapes) {
+        match (shape, hats) {
+            (Shape::Soft(skin), _) => {
+                models.dress(skin, puppet, commands, paint);
+            }
+            (Shape::Stiff(parts), Some(hats)) => {
+                models.hang_with(parts, commands, hats, paint);
+            }
+            (Shape::Stiff(_), None) => {}
         }
     }
 }

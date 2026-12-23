@@ -53,6 +53,11 @@ enum FadePhase {
     FadeIn,
 }
 
+/// Something that belongs to the new scene is still being read, and the curtain waits for it as
+/// it does for the shaders.
+#[derive(Resource, Debug, Default, PartialEq)]
+pub struct Unfinished(pub bool);
+
 /// The wait for a new scene behind the closed curtain.
 #[derive(Debug, Default)]
 struct Wait {
@@ -191,6 +196,7 @@ pub fn is_preview_run() -> bool {
 pub fn install(app: &mut App) {
     shaders::install(app);
     app.insert_resource(FadeState::new(is_preview_run()))
+        .init_resource::<Unfinished>()
         .add_systems(Startup, spawn_fade_curtain)
         .add_systems(Update, (step_fade_transition, step_ui_fade_ins));
 }
@@ -219,7 +225,7 @@ fn spawn_fade_curtain(mut commands: Commands, state: Res<FadeState>) {
 
 fn step_fade_transition(
     time: Res<Time>,
-    missing: Res<Missing>,
+    (missing, unfinished): (Res<Missing>, Res<Unfinished>),
     mode: Res<State<AppMode>>,
     mut next_mode: ResMut<NextState<AppMode>>,
     mut active_map: Option<ResMut<ActiveMap>>,
@@ -278,7 +284,7 @@ fn step_fade_transition(
             }
         }
         FadePhase::FadeIn => {
-            let missing = missing.count();
+            let missing = missing.count() + usize::from(unfinished.0);
             state
                 .wait
                 .take_if(|wait| wait.ends(time.delta_secs(), missing));

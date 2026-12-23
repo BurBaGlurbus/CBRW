@@ -3,6 +3,7 @@
 
 use super::super::outfit::{Choice, LONGEST_LIST, Look, Worn};
 use super::super::packet::{PlayerId, short};
+use super::super::wardrobe::{Wardrobe, original_save};
 use bevy::log::{info, warn};
 use std::collections::VecDeque;
 use std::ptr::null_mut;
@@ -220,7 +221,8 @@ impl Lists {
         let mut number = sys::k_SteamInventoryResultInvalid;
         let is_own = std::mem::take(&mut self.is_own_wanted);
         let (owner, is_asked) = if is_own {
-            let Choice(items) = saved_choice();
+            let save = original_save().unwrap_or_default();
+            let Choice(items) = Wardrobe::read_save(&save).choice();
             // SAFETY: Steam copies the numbers during the call.
             let is_asked = unsafe {
                 sys::SteamAPI_ISteamInventory_GetItemsByID(
@@ -278,76 +280,5 @@ impl Lists {
             self.own = answer.signed().unwrap_or_default();
         }
         self.read.push((owner, Some(items)));
-    }
-}
-
-/// What this player has put on in the original. Unity keeps it in the registry, as a text with
-/// a zero at its end.
-#[cfg(windows)]
-fn saved_choice() -> Choice {
-    use std::ffi::c_void;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn RegGetValueW(
-            key: *mut c_void,
-            path: *const u16,
-            name: *const u16,
-            wanted: u32,
-            kind: *mut u32,
-            data: *mut c_void,
-            size: *mut u32,
-        ) -> i32;
-    }
-    /// `HKEY_CURRENT_USER`, `RRF_RT_REG_BINARY` and `ERROR_SUCCESS`.
-    const CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
-    const BYTES: u32 = 0x8;
-    const FOUND: i32 = 0;
-
-    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-    let path = wide(r"Software\Dani\Crab Game");
-    let name = wide("save_h2088338340");
-    let read = |data: *mut c_void, size: &mut u32| {
-        // SAFETY: both texts end with a zero, and Windows writes at most `size` bytes.
-        unsafe {
-            RegGetValueW(
-                CURRENT_USER as *mut c_void,
-                path.as_ptr(),
-                name.as_ptr(),
-                BYTES,
-                null_mut(),
-                data,
-                size,
-            )
-        }
-    };
-    let mut size = 0;
-    if read(null_mut(), &mut size) != FOUND {
-        return Choice::default();
-    }
-    let mut save = vec![0_u8; size as usize];
-    if read(save.as_mut_ptr().cast(), &mut size) != FOUND {
-        return Choice::default();
-    }
-    Choice::read(&String::from_utf8_lossy(&save))
-}
-
-#[cfg(not(windows))]
-fn saved_choice() -> Choice {
-    Choice::default()
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "reads the save of the original"]
-    fn the_save_of_the_original_is_found() {
-        let choice = saved_choice();
-        println!("{} of its places are filled", {
-            let Choice(items) = choice;
-            items.iter().filter(|&&item| item != 0).count()
-        });
     }
 }

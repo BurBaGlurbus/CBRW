@@ -32,6 +32,8 @@ use crate::{
     settings::ui::{SettingsUiState, close_settings},
     ui::fade::is_preview_run,
 };
+pub use figures::MenuStage;
+
 use bevy::{
     input::InputSystems,
     picking::PickingSystems,

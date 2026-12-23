@@ -27,7 +27,7 @@ const CANVAS: Vec3 = Vec3::new(0.0, 3.1475, -0.0471);
 pub struct Dancer {
     puppet: Puppet,
     clothes: Clothes,
-    name: Entity,
+    name: Option<Entity>,
     seconds: f32,
     /// For how many seconds it has been dancing.
     dance: Option<f32>,
@@ -40,26 +40,53 @@ impl Dancer {
         commands: &mut Commands,
         dyes: &mut Dyes,
         on: Entity,
-        name: &str,
+        name: Option<&str>,
         outfit: Option<&[Worn]>,
     ) -> Self {
         let puppet = models.build(&models.player, commands, on);
-        let mut clothes = Clothes::new(models, &puppet, commands);
-        if let Some(outfit) = outfit {
-            clothes.change(outfit, models, &puppet, commands, dyes);
-        }
-        let name = Writing::new(Caption::new(name, SIZE, Color::WHITE).cut(WIDTH));
-        Self {
+        let clothes = Clothes::new(models, &puppet, commands);
+        let name = name.map(|name| {
+            let name = Writing::new(Caption::new(name, SIZE, Color::WHITE).cut(WIDTH));
+            commands.spawn((Joint, name, ChildOf(on))).id()
+        });
+        let mut dancer = Self {
             puppet,
             clothes,
-            name: commands.spawn((Joint, name, ChildOf(on))).id(),
+            name,
             seconds: 0.0,
             dance: None,
+        };
+        if let Some(outfit) = outfit {
+            dancer.change(outfit, models, commands, dyes);
         }
+        dancer
+    }
+
+    /// Puts other clothes on.
+    pub fn change(
+        &mut self,
+        outfit: &[Worn],
+        models: &Models,
+        commands: &mut Commands,
+        dyes: &mut Dyes,
+    ) {
+        self.clothes
+            .change(outfit, models, &self.puppet, commands, dyes);
     }
 
     pub fn start(&mut self) {
         self.dance = Some(0.0);
+    }
+
+    /// Stands as in the first moment again.
+    pub fn begin_again(&mut self) {
+        (self.seconds, self.dance) = (0.0, None);
+    }
+
+    /// The entities of all nodes of the figure.
+    #[cfg(test)]
+    pub fn joints(&self) -> &[Entity] {
+        &self.puppet.nodes
     }
 
     fn step(&mut self, seconds: f32) {
@@ -105,7 +132,8 @@ fn dance(
                 *transform = *place;
             }
         }
-        if let Ok(mut transform) = joints.get_mut(dancer.name) {
+        let name = dancer.name.and_then(|name| joints.get_mut(name).ok());
+        if let Some(mut transform) = name {
             let head = skeleton.whole(head);
             let turn = head.rotation * Quat::from_rotation_y(PI);
             let place = head.transform_point(CANVAS) + turn * Vec3::Y * ABOVE;

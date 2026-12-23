@@ -59,28 +59,6 @@ def quat_mat(q):
     ], dtype=np.float64)
 
 
-def euler_quat_unity(rx, ry, rz):
-    """Unity Quaternion.Euler(x, y, z) applies Z, then X, then Y (intrinsic YXZ)."""
-    cx, sx = np.cos(np.radians(rx) * 0.5), np.sin(np.radians(rx) * 0.5)
-    cy, sy = np.cos(np.radians(ry) * 0.5), np.sin(np.radians(ry) * 0.5)
-    cz, sz = np.cos(np.radians(rz) * 0.5), np.sin(np.radians(rz) * 0.5)
-    return {
-        "x": cy * sx * cz + sy * cx * sz,
-        "y": sy * cx * cz - cy * sx * sz,
-        "z": cy * cx * sz - sy * sx * cz,
-        "w": cy * cx * cz + sy * sx * sz,
-    }
-
-
-def qmul(a, b):
-    return {
-        "x": a["w"] * b["x"] + a["x"] * b["w"] + a["y"] * b["z"] - a["z"] * b["y"],
-        "y": a["w"] * b["y"] - a["x"] * b["z"] + a["y"] * b["w"] + a["z"] * b["x"],
-        "z": a["w"] * b["z"] + a["x"] * b["y"] - a["y"] * b["x"] + a["z"] * b["w"],
-        "w": a["w"] * b["w"] - a["x"] * b["x"] - a["y"] * b["y"] - a["z"] * b["z"],
-    }
-
-
 gos = {pid: o.read_typetree() for pid, o in level0.items() if o.type.name == "GameObject"}
 transforms_by_pid = {}
 transforms_by_go = {}
@@ -227,24 +205,40 @@ for r in components("MeshRenderer"):
         env_groups[fid].append(np.hstack([pos, nrm, uv]))
 
 
-# 2. CosmeticsPlayer default outfit skinned into standing idle pose (centered in CosmeticsPlayer local space)
-# Default outfit measured from CosmeticsPlayer1 (#4367): _PlayerModel, Sweater, Pants, Hair1.
-# Apply natural standing arm pose matching Idle2 / reference menu screenshot (arms lowered alongside body).
+# 2. The figure of the player ("CosmeticsPlayer"), in the axes of that object. It only stands in for
+# the real one of `source/lobby/figures/menu.rs` until that can be drawn, for example while
+# `import_models.py` runs at the first start. Then one takes the place of the other, so both have to
+# look alike: the usual clothes in the first moment of the clip "Idle2".
 cosmetics_go = next(pid for pid, g in gos.items() if g["m_Name"] == "CosmeticsPlayer")
 cosmetics_world, _ = world_go(cosmetics_go)
 cosmetics_inv = np.linalg.inv(cosmetics_world)
 
-# Bone local-rotation overrides (in Unity local bone space) to lower T-pose arms into Idle2 standing pose.
-# Shoulder.L/R have local +Y pointing along the arm (away from torso); rotating around local Z lowers the arm.
-BONE_ROT_OVERRIDES = {
-    "Shoulder.L": euler_quat_unity(0.0, 0.0, 8.0),
-    "Shoulder.R": euler_quat_unity(0.0, 0.0, -8.0),
-    "Upper Arm.L": euler_quat_unity(0.0, -4.0, 76.0),
-    "Upper Arm.R": euler_quat_unity(0.0, 4.0, -76.0),
-    "Lower Arm.L": euler_quat_unity(0.0, 0.0, -8.0),
-    "Lower Arm.R": euler_quat_unity(0.0, 0.0, 8.0),
-    "Hand.L": euler_quat_unity(0.0, 0.0, 4.0),
-    "Hand.R": euler_quat_unity(0.0, 0.0, -4.0),
+# The clip only knows muscles. Unity turns them into bones, and `source/lobby/figures/human.rs` does the
+# same. These are its results for that moment, in Unity's axes: how every bone is turned against its
+# parent, and the place of the hips.
+IDLE_HIPS = (0.00844, 0.09845, 0.35128)
+IDLE_TURNS = {
+    "Hips": (0.70195, -0.02092, -0.00545, 0.71189),
+    "Leg.L": (-0.03675, 0.09452, 0.99263, 0.06630),
+    "Foot.L": (-0.14867, 0.72508, -0.13463, 0.65881),
+    "Toe.L": (0.51508, -0.39570, 0.52804, 0.54708),
+    "Leg.R": (0.05309, 0.08920, 0.99240, -0.06603),
+    "Foot.R": (-0.13736, -0.71745, 0.10791, 0.67436),
+    "Toe.R": (0.48766, 0.42582, -0.53443, 0.54337),
+    "Spine": (-0.01534, 0.00318, -0.00244, 0.99987),
+    "Chest": (0.01879, 0.02550, 0.00054, 0.99950),
+    "Upper Chest": (0.01500, 0.02551, -0.00021, 0.99956),
+    "Neck": (-0.02617, -0.01256, 0.01459, 0.99947),
+    "Head": (0.07651, 0.00230, -0.03392, 0.99649),
+    "Jaw_lower": (0.76616, 0.00000, 0.00000, 0.64265),
+    "Shoulder.L": (-0.02930, -0.04195, 0.75019, 0.65924),
+    "Upper Arm.L": (0.11535, -0.16672, 0.54651, 0.81254),
+    "Lower Arm.L": (0.21470, 0.64093, 0.19818, 0.70981),
+    "Hand.L": (-0.08981, -0.00105, -0.13308, 0.98703),
+    "Shoulder.R": (0.03061, -0.02338, -0.75092, 0.65927),
+    "Upper Arm.R": (0.10652, 0.15110, -0.54041, 0.82084),
+    "Lower Arm.R": (0.22143, -0.66029, -0.20450, 0.68787),
+    "Hand.R": (0.00261, -0.01512, 0.14670, 0.98906),
 }
 
 
@@ -253,12 +247,10 @@ def posed_bone_world(tf_pid):
     t = transforms_by_pid[tf_pid]
     gpid = t["m_GameObject"]["m_PathID"]
     gname = gos[gpid]["m_Name"]
-    rot = t["m_LocalRotation"]
-    if gname in BONE_ROT_OVERRIDES:
-        rot = qmul(rot, BONE_ROT_OVERRIDES[gname])
+    rot = dict(zip("xyzw", IDLE_TURNS[gname])) if gname in IDLE_TURNS else t["m_LocalRotation"]
     mat = np.eye(4)
     mat[:3, :3] = quat_mat(rot) * xyz(t["m_LocalScale"])
-    mat[:3, 3] = xyz(t["m_LocalPosition"])
+    mat[:3, 3] = IDLE_HIPS if gname == "Hips" else xyz(t["m_LocalPosition"])
     fpid = t["m_Father"]["m_PathID"]
     if fpid:
         mat = posed_bone_world(fpid) @ mat
@@ -278,8 +270,16 @@ def read_bindposes(mesh_tt):
     return bps
 
 
-def skin_smr(smr_pid):
-    smr = level0[smr_pid].read_typetree()
+# The scene still wears the hair "Protagonist". `OnlinePlayerCosmetics.SetHair` 0xFA7100 puts the usual
+# one ("Jeff Hair", sa0#937) in its place at once if the player has not chosen any: its mesh and material.
+USUAL_HAIR = dict(
+    m_Mesh=dict(m_FileID=2, m_PathID=480),
+    m_Materials=[dict(m_FileID=2, m_PathID=61)],
+)
+
+
+def skin_smr(smr_pid, usual):
+    smr = level0[smr_pid].read_typetree() | usual
     mp = smr["m_Mesh"]
     raw_mesh, verts, norms, uvs, parts = geometry(mp["m_FileID"], mp["m_PathID"])
     mtt = files[mp["m_FileID"]][mp["m_PathID"]].read_typetree()
@@ -331,21 +331,12 @@ def skin_smr(smr_pid):
             weights[v, :dim] = struct.unpack_from(w_fmt, raw_bytes, wo)
             indices[v, :dim] = struct.unpack_from(i_fmt, raw_bytes, io_)
 
-    # Normalize weights
-    wsum = np.maximum(weights.sum(axis=1, keepdims=True), 1e-8)
-    weights /= wsum
-
-    # Apply linear blend skinning in CosmeticsPlayer local space
+    # Every corner follows its strongest bone alone, as in `build_skin` of `figures/models.rs`.
+    strongest = indices[np.arange(n), np.argmax(weights, axis=1)]
+    mats = bone_mats[np.clip(strongest, 0, len(bone_mats) - 1)]  # (N, 4, 4)
     v_h = np.hstack([verts, np.ones((n, 1))])  # (N, 4)
-    n_h = norms[:, :3]
-    out_v = np.zeros((n, 3), dtype=np.float64)
-    out_n = np.zeros((n, 3), dtype=np.float64)
-    for k in range(4):
-        idx = np.clip(indices[:, k], 0, len(bone_mats) - 1)
-        w = weights[:, k:k+1]
-        mats = bone_mats[idx]  # (N, 4, 4)
-        out_v += w * np.einsum("nij,nj->ni", mats[:, :3, :4], v_h)
-        out_n += w * np.einsum("nij,nj->ni", mats[:, :3, :3], n_h)
+    out_v = np.einsum("nij,nj->ni", mats[:, :3, :4], v_h)
+    out_n = np.einsum("nij,nj->ni", mats[:, :3, :3], norms[:, :3])
     out_n /= np.maximum(np.linalg.norm(out_n, axis=1, keepdims=True), 1e-8)
 
     # Mirror Z into Bevy right-handed local space (and flip triangle winding)
@@ -369,8 +360,8 @@ def skin_smr(smr_pid):
 
 player_groups = defaultdict(list)
 all_player_v = []
-for smr_pid in (1669, 1674, 1677, 1675):  # _PlayerModel, Sweater, Pants, Hair1
-    by_mat, pv = skin_smr(smr_pid)
+for smr_pid, usual in ((1669, {}), (1674, {}), (1677, {}), (1675, USUAL_HAIR)):  # _PlayerModel, Sweater, Pants, Hair1
+    by_mat, pv = skin_smr(smr_pid, usual)
     all_player_v.append(pv)
     for fid, chs in by_mat.items():
         player_groups[fid].extend(chs)
