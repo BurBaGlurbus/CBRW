@@ -349,6 +349,9 @@ impl Session {
                 in_round && (item >= 0 || by_world) && !FORBIDDEN_ITEMS.contains(&item)
             }
             ClientPacket::DamageCrab { item, .. } => item == SNOWBALL,
+            // They say that Steam has given something to this player. This program never asks
+            // Steam for things, so there is nothing to tell.
+            ClientPacket::SerializedDrop { .. } | ClientPacket::ReceivedDrop { .. } => false,
             // Between two maps the host would judge these by the round that is over, and
             // whoever dies then only watches the next one.
             ClientPacket::RequestAllPlayers
