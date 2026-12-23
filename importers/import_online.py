@@ -12,7 +12,7 @@ from import_fx import append_clip
 from unity_assets import BankLoader, Fields, Scene, Scripts
 from unity_fonts import draw_font, read_font
 
-FORMAT = 7
+FORMAT = 8
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
