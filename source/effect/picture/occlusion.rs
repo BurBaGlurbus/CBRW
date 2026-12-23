@@ -196,7 +196,8 @@ pub fn prepare_darken(bench: &Bench, samples: u32) -> Step {
         shader: "darken",
         entry: "darken",
         reads: &[Input::Numbers, Input::Numbers],
-        multiplies: Some(samples),
+        samples,
+        multiplies: true,
         ..default()
     })
 }

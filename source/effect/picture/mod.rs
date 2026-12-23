@@ -11,6 +11,7 @@ mod art;
 mod bloom;
 mod edges;
 mod focus;
+mod hand;
 mod motion;
 mod numbers;
 mod occlusion;
@@ -80,6 +81,7 @@ fn install_steps(app: &mut App) {
             UniformComponentPlugin::<Numbers>::default(),
             ExtractResourcePlugin::<Art>::default(),
         ));
+    hand::install(app);
     let Some(drawing) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
@@ -102,7 +104,8 @@ fn install_steps(app: &mut App) {
                     .after(main_opaque_pass_3d)
                     .before(main_transmissive_pass_3d)
                     .in_set(Core3dSystems::MainPass),
-                steps::develop
+                (steps::develop, hand::draw, steps::keep)
+                    .chain()
                     .after(tonemapping)
                     .in_set(Core3dSystems::PostProcess),
             ),

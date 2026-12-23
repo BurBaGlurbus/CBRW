@@ -29,8 +29,7 @@ use bevy::{
 #[derive(Resource)]
 pub struct Steps {
     occlusion: Occlusion,
-    /// For each number of samples that a pixel can have.
-    darken: Vec<(u32, Step)>,
+    darken: BySamples,
     focus: Focus,
     motion: Motion,
     fast: Quality,
@@ -38,6 +37,18 @@ pub struct Steps {
     edges: Edges,
     finish: Step,
     copy: Step,
+    ground: BySamples,
+}
+
+/// A step for each number of samples that a pixel can have.
+struct BySamples(Vec<(u32, Step)>);
+
+impl BySamples {
+    fn get(&self, msaa: Msaa) -> Option<&Step> {
+        let mut all = self.0.iter();
+        let (_, step) = all.find(|(samples, _)| *samples == msaa.samples())?;
+        Some(step)
+    }
 }
 
 /// The steps that are not the same for a "Fast" and a "Fancy" bloom.
@@ -85,13 +96,14 @@ pub fn prepare(
     adapter: Res<RenderAdapter>,
     device: Res<RenderDevice>,
 ) {
-    let darken = |samples| (samples, prepare_darken(&bench, samples));
+    let samples = Samples::of(&adapter, &device);
+    let for_each = |prepare: &dyn Fn(u32) -> Step| {
+        let steps = samples.counts().map(|count| (count, prepare(count)));
+        BySamples(steps.collect())
+    };
     commands.insert_resource(Steps {
         occlusion: Occlusion::new(&bench),
-        darken: Samples::of(&adapter, &device)
-            .counts()
-            .map(darken)
-            .collect(),
+        darken: for_each(&|samples| prepare_darken(&bench, samples)),
         focus: Focus::new(&bench),
         motion: Motion::new(&bench),
         fast: Quality::new(&bench, true),
@@ -102,10 +114,22 @@ pub fn prepare(
             ..plan("finish_picture", "finish")
         }),
         copy: bench.prepare(plan("keep_picture", "copy")),
+        ground: for_each(&|samples| {
+            bench.prepare(Plan {
+                samples,
+                is_ground: true,
+                ..plan("lay_out_picture", "copy")
+            })
+        }),
     });
 }
 
 impl Steps {
+    /// Copies the finished picture to where other things are drawn over it.
+    pub fn ground(&self, msaa: Msaa) -> Option<&Step> {
+        self.ground.get(msaa)
+    }
+
     fn are_ready(&self, painter: &Painter) -> bool {
         let own = [&self.finish, &self.copy];
         let mut all = own
@@ -155,13 +179,13 @@ fn written(color: ClearColorConfig, everywhere: Color) -> ClearColorConfig {
 /// A camera and what it has drawn.
 #[derive(QueryData)]
 pub struct Eye {
-    target: &'static ViewTarget,
-    depth: &'static ViewDepthStencilTexture,
-    msaa: &'static Msaa,
+    pub target: &'static ViewTarget,
+    pub depth: &'static ViewDepthStencilTexture,
+    pub msaa: &'static Msaa,
     prepass: Option<&'static ViewPrepassTextures>,
     treatment: &'static Treatment,
-    still: &'static Still,
-    numbers: &'static DynamicUniformIndex<Numbers>,
+    pub still: &'static Still,
+    pub numbers: &'static DynamicUniformIndex<Numbers>,
 }
 
 impl<'a> EyeItem<'a, '_> {
@@ -183,9 +207,7 @@ impl<'a> EyeItem<'a, '_> {
 /// Between the opaque things and the translucent ones.
 pub fn darken_corners(view: ViewQuery<Eye>, steps: Res<Steps>, mut painter: Painter) {
     let eye = view.into_inner();
-    let samples = eye.msaa.samples();
-    let darken = steps.darken.iter().find(|(count, _)| *count == samples);
-    let (Some((_, darken)), Some(shot)) = (darken, eye.shot()) else {
+    let (Some(darken), Some(shot)) = (steps.darken.get(*eye.msaa), eye.shot()) else {
         return;
     };
     let is_ready = steps.occlusion.is_ready(&painter) && painter.is_ready(darken);
@@ -242,8 +264,12 @@ pub fn develop(view: ViewQuery<Eye>, steps: Res<Steps>, art: Res<Art>, mut paint
         .prepass
         .and_then(|prepass| prepass.motion_vectors_view());
     steps.develop(&mut painter, &shot, eye.treatment, motion, &art);
-    if let Still::Keeps = eye.still {
-        // `picture` is no longer the last one.
+}
+
+/// The last picture before a change, with the item in the hand on it.
+pub fn keep(view: ViewQuery<Eye>, steps: Res<Steps>, mut painter: Painter) {
+    let eye = view.into_inner();
+    if let (Still::Keeps, Some(shot)) = (eye.still, eye.shot()) {
         let kept = painter.canvas("kept_picture", shot.size);
         let picture = shot.target.main_texture_view();
         painter.draw(&steps.copy, shot.camera, &[picture], &kept);

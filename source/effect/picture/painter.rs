@@ -2,7 +2,7 @@
 
 use super::numbers::Numbers;
 use bevy::{
-    core_pipeline::FullscreenShader,
+    core_pipeline::{FullscreenShader, core_3d::CORE_3D_DEPTH_FORMAT},
     ecs::system::SystemParam,
     image::ToExtents,
     prelude::*,
@@ -10,6 +10,7 @@ use bevy::{
         diagnostic::RecordDiagnostics,
         extract_component::ComponentUniforms,
         render_asset::RenderAssets,
+        render_phase::TrackedRenderPass,
         render_resource::{
             binding_types::{
                 sampler, texture_2d, texture_2d_array, texture_2d_multisampled, texture_depth_2d,
@@ -91,9 +92,12 @@ pub struct Plan {
     pub entry: &'static str,
     pub switches: Vec<ShaderDefVal>,
     pub reads: &'static [Input],
-    /// A step that does not replace the picture but is multiplied with it, and how many samples
-    /// the picture has.
-    pub multiplies: Option<u32>,
+    /// How many samples each pixel has that it draws.
+    pub samples: u32,
+    /// It does not replace the picture, but is multiplied with it.
+    pub multiplies: bool,
+    /// Things that hide each other are drawn over it in the same pass.
+    pub is_ground: bool,
 }
 
 impl Default for Plan {
@@ -104,7 +108,9 @@ impl Default for Plan {
             entry: "",
             switches: Vec::new(),
             reads: &[Input::Picture],
-            multiplies: None,
+            samples: 1,
+            multiplies: false,
+            is_ground: false,
         }
     }
 }
@@ -122,6 +128,17 @@ const MULTIPLY: ColorTargetState = ColorTargetState {
     }),
     write_mask: ColorWrites::COLOR,
 };
+
+/// Whatever comes later is in front of the ground, however far away it is.
+fn behind_everything() -> DepthStencilState {
+    DepthStencilState {
+        format: CORE_3D_DEPTH_FORMAT,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(CompareFunction::Always),
+        stencil: StencilState::default(),
+        bias: DepthBiasState::default(),
+    }
+}
 
 /// Makes one picture out of others. Its shader covers the whole picture.
 pub struct Step {
@@ -172,7 +189,11 @@ fn layout(
 impl Bench<'_> {
     pub fn prepare(&self, plan: Plan) -> Step {
         let layout = layout(&plan, ShaderStages::FRAGMENT, SamplerBindingType::Filtering);
-        let replace: ColorTargetState = PICTURE_FORMAT.into();
+        let target = if plan.multiplies {
+            MULTIPLY
+        } else {
+            PICTURE_FORMAT.into()
+        };
         let pipeline = RenderPipelineDescriptor {
             label: Some(plan.name.into()),
             layout: vec![layout.clone()],
@@ -181,11 +202,12 @@ impl Bench<'_> {
                 shader: self.files.load(file(plan.shader)),
                 shader_defs: plan.switches,
                 entry_point: Some(plan.entry.into()),
-                targets: vec![Some(plan.multiplies.map_or(replace, |_| MULTIPLY))],
+                targets: vec![Some(target)],
                 ..default()
             }),
+            depth_stencil: plan.is_ground.then(behind_everything),
             multisample: MultisampleState {
-                count: plan.multiplies.unwrap_or(1),
+                count: plan.samples,
                 ..default()
             },
             ..default()
@@ -249,24 +271,80 @@ impl FromWorld for Samplers {
     }
 }
 
+/// What all steps need.
 #[derive(SystemParam)]
-pub struct Painter<'w, 's> {
-    context: RenderContext<'w, 's>,
+pub struct Tools<'w> {
     pipelines: Res<'w, PipelineCache>,
     numbers: Res<'w, ComponentUniforms<Numbers>>,
     samplers: Res<'w, Samplers>,
+    device: Res<'w, RenderDevice>,
+}
+
+/// A step with what it reads this time.
+pub struct Ready<'a> {
+    pipeline: &'a RenderPipeline,
+    group: BindGroup,
+    camera: u32,
+}
+
+impl Ready<'_> {
+    /// Fills the whole picture of a pass.
+    pub fn draw<'a>(&'a self, pass: &mut TrackedRenderPass<'a>) {
+        pass.set_render_pipeline(self.pipeline);
+        pass.set_bind_group(0, &self.group, &[self.camera]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+impl Tools<'_> {
+    /// What a shader sees: the camera's numbers, a sampler and `inputs`.
+    fn bind(
+        &self,
+        name: &'static str,
+        layout: &BindGroupLayoutDescriptor,
+        sampler: &Sampler,
+        inputs: &[&TextureView],
+    ) -> Option<BindGroup> {
+        let own = [self.numbers.uniforms().binding()?, sampler.into_binding()];
+        let entries: Vec<BindGroupEntry> = own
+            .into_iter()
+            .chain(inputs.iter().map(|input| input.into_binding()))
+            .zip(0..)
+            .map(|(resource, binding)| BindGroupEntry { binding, resource })
+            .collect();
+        let layout = self.pipelines.get_bind_group_layout(layout);
+        Some(self.device.create_bind_group(name, &layout, &entries))
+    }
+
+    /// Nothing, as long as the graphics card lacks the shader. `camera` is where its numbers are.
+    pub fn ready(&self, step: &Step, camera: u32, inputs: &[&TextureView]) -> Option<Ready<'_>> {
+        Some(Ready {
+            pipeline: self.pipelines.get_render_pipeline(step.pipeline)?,
+            group: self.bind(step.name, &step.layout, &self.samplers.bilinear, inputs)?,
+            camera,
+        })
+    }
+}
+
+#[derive(SystemParam)]
+pub struct Painter<'w, 's> {
+    context: RenderContext<'w, 's>,
+    tools: Tools<'w>,
     images: Res<'w, RenderAssets<GpuImage>>,
     textures: ResMut<'w, TextureCache>,
 }
 
 impl Painter<'_, '_> {
     pub fn is_ready(&self, step: &Step) -> bool {
-        self.pipelines.get_render_pipeline(step.pipeline).is_some()
+        let pipeline = self.tools.pipelines.get_render_pipeline(step.pipeline);
+        pipeline.is_some()
     }
 
     pub fn can_calculate(&self, calculation: &Calculation) -> bool {
-        let pipeline = self.pipelines.get_compute_pipeline(calculation.pipeline);
-        pipeline.is_some()
+        let pipelines = &self.tools.pipelines;
+        pipelines
+            .get_compute_pipeline(calculation.pipeline)
+            .is_some()
     }
 
     pub fn image(&self, image: &Handle<Image>) -> Option<TextureView> {
@@ -288,8 +366,9 @@ impl Painter<'_, '_> {
             usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };
-        let device = self.context.render_device();
-        self.textures.get(device, descriptor).default_view
+        self.textures
+            .get(&self.tools.device, descriptor)
+            .default_view
     }
 
     pub fn canvas(&mut self, name: &'static str, size: UVec2) -> TextureView {
@@ -308,7 +387,7 @@ impl Painter<'_, '_> {
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         };
-        let canvas = self.textures.get(self.context.render_device(), descriptor);
+        let canvas = self.textures.get(&self.tools.device, descriptor);
         let view = |size| {
             canvas.texture.create_view(&TextureViewDescriptor {
                 base_mip_level: size,
@@ -317,26 +396,6 @@ impl Painter<'_, '_> {
             })
         };
         (0..count).map(view).collect()
-    }
-
-    /// What a shader sees: the camera's numbers, a sampler and `inputs`.
-    fn bind(
-        &self,
-        name: &'static str,
-        layout: &BindGroupLayoutDescriptor,
-        sampler: &Sampler,
-        inputs: &[&TextureView],
-    ) -> Option<BindGroup> {
-        let own = [self.numbers.uniforms().binding()?, sampler.into_binding()];
-        let entries: Vec<BindGroupEntry> = own
-            .into_iter()
-            .chain(inputs.iter().map(|input| input.into_binding()))
-            .zip(0..)
-            .map(|(resource, binding)| BindGroupEntry { binding, resource })
-            .collect();
-        let layout = self.pipelines.get_bind_group_layout(layout);
-        let device = self.context.render_device();
-        Some(device.create_bind_group(name, &layout, &entries))
     }
 
     /// Fills all of `onto`. `camera` is where its numbers are.
@@ -358,20 +417,17 @@ impl Painter<'_, '_> {
         inputs: &[&TextureView],
         onto: RenderPassColorAttachment,
     ) {
-        let group = self.bind(step.name, &step.layout, &self.samplers.bilinear, inputs);
-        let pipeline = self.pipelines.get_render_pipeline(step.pipeline);
-        let (Some(pipeline), Some(group)) = (pipeline, group) else {
+        let Some(ready) = self.tools.ready(step, camera, inputs) else {
             return;
         };
-        let encoder = self.context.command_encoder();
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some(step.name),
-            color_attachments: &[Some(onto)],
-            ..default()
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &group, &[camera]);
-        pass.draw(0..3, 0..1);
+        let mut pass = self
+            .context
+            .begin_tracked_render_pass(RenderPassDescriptor {
+                label: Some(step.name),
+                color_attachments: &[Some(onto)],
+                ..default()
+            });
+        ready.draw(&mut pass);
     }
 
     /// Makes the camera's next picture out of its last one and `others`.
@@ -404,7 +460,8 @@ impl Painter<'_, '_> {
     pub fn calculate(&mut self, name: &'static str, camera: u32, works: &[Work]) {
         let bind = |work: &Work| {
             let Calculation { name, layout, .. } = work.calculation;
-            self.bind(name, layout, &self.samplers.nearest, &work.inputs)
+            let nearest = &self.tools.samplers.nearest;
+            self.tools.bind(name, layout, nearest, &work.inputs)
         };
         let groups: Vec<Option<BindGroup>> = works.iter().map(bind).collect();
         let encoder = self.context.command_encoder();
@@ -414,7 +471,7 @@ impl Painter<'_, '_> {
         });
         for (work, group) in works.iter().zip(&groups) {
             let id = work.calculation.pipeline;
-            let pipeline = self.pipelines.get_compute_pipeline(id);
+            let pipeline = self.tools.pipelines.get_compute_pipeline(id);
             let (Some(pipeline), Some(group)) = (pipeline, group) else {
                 continue;
             };
