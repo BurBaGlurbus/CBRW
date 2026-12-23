@@ -517,8 +517,7 @@ fn only_what_moves_is_smeared() {
     assert!((1.5..3.5).contains(&moved), "{moved}");
 }
 
-/// Prints it. The times only mean something while nobody else uses the graphics card, and once it
-/// runs at its full speed (`nvidia-smi`).
+/// Prints it. The times are a little too long while something else uses the graphics card.
 #[test]
 #[ignore = "needs a graphics card, and time"]
 fn how_long_every_step_takes() {
@@ -542,7 +541,7 @@ fn how_long_every_step_takes() {
             studio.equip(MotionVectorPrepass);
         }
         println!("{name}:");
-        for (part, milliseconds) in studio.time(1500) {
+        for (part, milliseconds) in studio.time(600) {
             println!("  {part}: {milliseconds:.3} ms");
         }
     }
