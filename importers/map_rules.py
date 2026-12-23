@@ -16,6 +16,7 @@ KING_TYPE = 9
 WAITING = 0
 KING_OF_THE_HILL = 2
 LIGHTS_OUT = 7
+HAT_KING = 10
 
 # Number of a tile that `TileManager` does not list.
 UNLISTED = -1
@@ -330,8 +331,8 @@ class MapRules:
                     self._usable.update(self.scene.family(gpid))
 
     def _collect_modes(self):
-        """What only one mode shows or hides: `OnlyShowForGamemode` and the `Dorm`. Objects
-        that are active in the file are there in every mode."""
+        """What only one mode shows or hides: `OnlyShowForGamemode`, the `Dorm` and score boards.
+        Objects that the first two name are there in every mode if they are active in the file."""
         for _, _, f in self._shown_scripts("OnlyShowForGamemode"):
             mode = f.int()
             if mode == KING_TYPE:
@@ -342,6 +343,12 @@ class MapRules:
             self._add_mode_parts(WAITING, f.pointers())
             self._add_mode_parts(LIGHTS_OUT, f.pointers())
             self._add_part("not_in", f.pointer()[1], mode=LIGHTS_OUT)
+        # Boards take themselves away in all other modes. A board of the hats has a second script
+        # that does it (`StandoffScoreboard.Start` `0x12521D0`, `KingScoreboard.Start` `0x1400010`).
+        for script, mode in (("HatScoreboard", HAT_KING), ("KingScoreboard", KING_OF_THE_HILL)):
+            for gpid in self.owners_of(script):
+                if self.part_of(gpid) is None:
+                    self._add_part("only_in", gpid, mode=mode)
         self.is_shown.cache_clear()
         self.part_of.cache_clear()
 
