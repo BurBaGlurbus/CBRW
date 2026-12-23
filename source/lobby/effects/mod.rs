@@ -13,7 +13,7 @@ mod sparks;
 mod steps;
 
 pub use music::{Music, WIN_MUSIC};
-pub use sounds::{CHEERS, DROP, LIGHTS, Speaker};
+pub use sounds::{CHEERS, DROP, Hall, LIGHTS, Speaker};
 pub use sparks::Sparks;
 
 use crate::AppMode;
@@ -29,6 +29,7 @@ pub fn install(app: &mut App) {
     shots::install(app);
     numbers::install(app);
     steps::install(app);
+    app.init_resource::<sounds::Halls>();
     for scene in [AppMode::Dorm, AppMode::Map, AppMode::WinScreen] {
         app.add_systems(OnExit(scene), sounds::fall_silent);
     }

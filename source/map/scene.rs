@@ -11,7 +11,7 @@ use super::{
     screen::{self, Screen, ScreenData},
     shield,
     sky::{self, Skies, Sky, SkyData},
-    water,
+    sounds, water,
 };
 use crate::{
     light::{self, Fog, Lamp, LitMaterial},
@@ -108,6 +108,8 @@ struct SceneData {
     air: AirData,
     #[serde(default)]
     screens: Vec<ScreenData>,
+    #[serde(default)]
+    sounds: Vec<sounds::SoundData>,
 }
 
 struct Batch {
@@ -139,6 +141,7 @@ pub struct LoadedMap {
     air: Air,
     screens: Vec<(Screen, Transform)>,
     level: BuiltLevel,
+    sounds: Vec<sounds::MapSound>,
 }
 
 /// One mesh of a part.
@@ -256,6 +259,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         open_looks,
         grass: grass.transpose()?,
         level: level.build(&corners),
+        sounds: sounds::prepare(scene.sounds),
     })
 }
 
@@ -356,6 +360,7 @@ impl LoadedMap {
             sky.spawn(commands, assets);
         }
         self.level.spawn(commands);
+        sounds::spawn(commands, self.sounds);
     }
 }
 
@@ -550,6 +555,7 @@ pub fn install(app: &mut App) {
     screen::install(app);
     shield::install(app);
     sky::install(app);
+    sounds::install(app);
     water::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(
