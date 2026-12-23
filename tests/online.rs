@@ -187,6 +187,28 @@ fn a_round_begins_with_a_picture_and_a_freeze() {
 }
 
 #[test]
+fn a_late_player_sees_the_map_until_they_have_seen_enough() {
+    let mut game = Game::play(ModeKind::Tag, &[FRIEND, STRANGER]);
+    let late = View::Overview {
+        watch: true,
+        camera: None,
+    };
+    game.app.insert_resource(late.clone());
+    game.run(3.0);
+    assert!(matches!(game.view(), View::Overview { .. }));
+    game.app.world_mut().resource_mut::<View>().skip_overview();
+    game.frame();
+    assert!(game.view().watched().is_some());
+
+    game.app.insert_resource(late);
+    let left = game.round().seconds_left().expect("a clock");
+    game.run(f64::from(left) - 2.2);
+    assert!(matches!(game.view(), View::Overview { .. }));
+    game.run(0.4);
+    assert!(game.view().watched().is_some());
+}
+
+#[test]
 fn the_dead_watch_the_living() {
     let mut game = Game::play(ModeKind::Tag, &[FRIEND, STRANGER]);
     game.set(Position(Vec3::new(300.0, -30.0, 0.0)));

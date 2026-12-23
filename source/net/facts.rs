@@ -92,6 +92,7 @@ impl Default for ModeFacts {
     fn default() -> Self {
         Self {
             marked: Vec::new(),
+            crowned: BTreeSet::new(),
             scores: BTreeMap::new(),
             kills: BTreeMap::new(),
             teams: BTreeMap::new(),
@@ -121,7 +122,11 @@ impl ModeFacts {
             HostPacket::TagPlayer { tagger, tagged } => self.pass(*tagger, *tagged),
             // There is only one bomb at a time.
             HostPacket::SetBomber { to, .. } => self.marked = vec![*to],
-            HostPacket::GiveHat { to, from } => self.pass(*from, *to),
+            HostPacket::GiveHat { to, from } => {
+                self.pass(*from, *to);
+                self.crowned.remove(from);
+                self.crowned.insert(*to);
+            }
             HostPacket::MakeSeeker { player, seeker } => {
                 self.marked.retain(|id| id != player);
                 if *seeker {
@@ -232,6 +237,7 @@ impl ModeFacts {
     /// A player who left takes their mark and their points along.
     pub(super) fn forget(&mut self, player: PlayerId) {
         self.marked.retain(|&id| id != player);
+        self.crowned.remove(&player);
         self.scores.remove(&player);
         self.teams.remove(&player);
     }
@@ -352,6 +358,19 @@ mod tests {
         facts.forget(6);
         assert_eq!(facts.marked, [7]);
         assert!(!facts.hear(&HostPacket::FreezePlayers { frozen: true }));
+    }
+
+    #[test]
+    fn whoever_loses_one_of_two_hats_looks_as_if_without() {
+        let mut facts = ModeFacts::default();
+        for (from, to) in [(0, 5), (0, 6), (6, 5)] {
+            facts.hear(&HostPacket::GiveHat { to, from });
+        }
+        assert_eq!(facts.marked, [5, 5]);
+        assert!(facts.crowned.iter().eq([&5]));
+        facts.hear(&HostPacket::GiveHat { to: 7, from: 5 });
+        assert_eq!(facts.marked, [5, 7]);
+        assert!(facts.crowned.iter().eq([&7]));
     }
 
     #[test]

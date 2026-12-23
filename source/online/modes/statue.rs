@@ -43,7 +43,8 @@ impl Gaze {
     }
 
     /// `RedLightStatue.Update` `0x1450EC0` mixes the two directions, which are opposite, so
-    /// it always turns over the same side.
+    /// it always turns over the same side: the left one as the players see it. (The w of Unity's
+    /// `Euler(0, 180, 0)` is -4.4e-8, and `Lerp` takes the other sign where that is negative.)
     fn rotation(&self) -> Quat {
         let share = if self.needs > 0.0 {
             (self.turned / self.needs).clamp(0.0, 1.0)
@@ -51,7 +52,7 @@ impl Gaze {
             1.0
         };
         let to_players = if self.at_players { share } else { 1.0 - share };
-        Quat::from_xyzw(0.0, -to_players, 0.0, 1.0 - to_players).normalize()
+        Quat::from_xyzw(0.0, to_players, 0.0, 1.0 - to_players).normalize()
     }
 }
 
@@ -114,7 +115,7 @@ mod tests {
         assert!(look(red).distance(Vec3::NEG_Z) < 1e-6);
         red.turned = 0.4;
         let half = look(red);
-        assert!(half.z.abs() < 1e-6 && half.x.abs() > 0.999);
+        assert!(half.z.abs() < 1e-6 && half.x < -0.999);
         red.turned = 9.0;
         assert!(look(red).distance(Vec3::Z) < 1e-6);
         let mut green = Gaze::towards(false, 0.5);

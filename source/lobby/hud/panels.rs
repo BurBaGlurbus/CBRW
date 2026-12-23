@@ -176,7 +176,8 @@ struct Look {
     header_shade: Color,
     lines: Vec<(String, Color)>,
     hint: Option<&'static str>,
-    color: Color,
+    /// Nothing leaves the panel as it is.
+    color: Option<Color>,
 }
 
 impl Look {
@@ -187,10 +188,14 @@ impl Look {
             header_shade: black(0.298),
             lines: vec![(line, Color::WHITE)],
             hint: None,
-            color,
+            color: Some(color),
         }
     }
 }
+
+/// The score of King Of The Hill and Hat King has this colour until the round begins, and for
+/// everybody who does not take part.
+const NO_SCORE: Color = Color::srgb(0.0, 0.5094, 0.0926);
 
 /// Width, height, height of the header and font size of the content.
 fn measures(kind: ModeKind) -> [f32; 4] {
@@ -208,16 +213,27 @@ fn look(round: &Round, map: Option<&MapFacts>) -> Option<Look> {
         ModeKind::KingOfTheHill | ModeKind::HatKing => {
             let living = round.players().filter(|(_, player)| player.alive);
             let living: Vec<_> = living.map(|(id, _)| id).collect();
-            let is_in_danger = round.phase() == ModeState::Playing
-                && round.is_alive()
-                && facts.losers(&living).contains(&me);
-            let score = facts.scores.get(&me).copied().unwrap_or(0);
-            let color = if is_in_danger {
-                Color::srgb(0.755, 0.0, 0.0)
-            } else {
-                Color::srgb(0.0, 0.689, 0.067)
+            let score = facts.scores.get(&me);
+            // After the end it stays as it was (`HatUI.AmBeingEliminated` `0x16FA8C0`,
+            // `KingOfTheHillUI.AmBeingEliminated` `0x1195550`).
+            let color = match (round.phase(), score) {
+                (ModeState::Freeze, _) => Some(NO_SCORE),
+                (ModeState::Playing, Some(_)) => {
+                    let is_in_danger = round.is_alive() && facts.losers(&living).contains(&me);
+                    Some(if is_in_danger {
+                        Color::srgb(0.755, 0.0, 0.0)
+                    } else {
+                        Color::srgb(0.0, 0.689, 0.067)
+                    })
+                }
+                (ModeState::Playing, None) => Some(NO_SCORE),
+                _ => None,
             };
-            Look::new("Score", score.to_string(), color)
+            let score = score.copied().unwrap_or(0);
+            Look {
+                color,
+                ..Look::new("Score", score.to_string(), NO_SCORE)
+            }
         }
         ModeKind::TileDrive => {
             let color = |team: usize| {
@@ -367,7 +383,9 @@ fn show_mode(
         if !panel.looks.is_due(seconds) {
             continue;
         }
-        color.set_if_neq(BackgroundColor(look.color));
+        if let Some(shade) = look.color {
+            color.set_if_neq(BackgroundColor(shade));
+        }
         for (mut caption, parent) in &mut parts.p0() {
             let (text, tint) = &look.header;
             Caption::set(&mut caption, text, *tint);
@@ -382,7 +400,9 @@ fn show_mode(
             let text: String = look.lines.iter().map(|(text, _)| text.as_str()).collect();
             if value.text != text {
                 if !value.text.is_empty() && jumps(kind, &value.text, &text) {
-                    value.scale = 1.5;
+                    // `HatUI` `0x1196390`: from the size of now, so a score that goes on
+                    // rising gets as large as 1.85.
+                    value.scale *= 1.5;
                 }
                 value.text = text;
             }

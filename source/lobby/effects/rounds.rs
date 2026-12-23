@@ -145,7 +145,9 @@ fn keep_on(online: Res<Online>, mut was_dark: Local<bool>, mut speaker: Speaker)
         return;
     };
     let (facts, me) = (round.facts(), round.me());
-    let is_playing = round.phase() == ModeState::Playing && round.is_alive();
+    // Whoever dies with a hat goes on hearing it, because only the living pass theirs on
+    // (`HatUI.SlowUpdate` `0x16F2F50`, `GameModeHat.PlayerDied` `0xFF4E60`).
+    let is_playing = round.phase() == ModeState::Playing;
     let has_hat = round.mode.kind == ModeKind::HatKing && facts.marked.contains(&me);
     speaker.keep(Lasting::Hat, is_playing && has_hat);
     speaker.keep(Lasting::Hill, holds_hill(round));

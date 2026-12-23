@@ -269,13 +269,13 @@ pub(super) fn steer(
     }
 }
 
-/// `IntroUI` and `MapCamera`: the picture ends shortly before the round, and there is none
-/// where nobody waits for a round.
+/// `MapCamera.Update` `0x124F3F0`: the picture ends shortly before the clock does, and there is
+/// none where no clock runs. It is the same clock while a round is played, so whoever joins then
+/// may look at the map until the end.
 fn overview_is_over(round: &Round) -> bool {
-    !round.is_ahead()
-        || round
-            .seconds_left()
-            .is_none_or(|seconds| seconds <= OVERVIEW_END)
+    round
+        .seconds_left()
+        .is_none_or(|seconds| seconds <= OVERVIEW_END)
 }
 
 impl Death {

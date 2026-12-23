@@ -225,13 +225,12 @@ fn move_alerts(
 
 /// `RewardUI.NewReward` `0x1087D40`, with the words of `GameMode.EndRound` `0x105C450`.
 fn spawn_round_over(commands: &mut Commands, hud: Entity, alive: usize) {
-    let red = Color::srgb(1.0, 0.0, 0.0);
-    let result = match alive {
-        0 => "0 players left. Nobody won.".into(),
-        _ => format!("{alive} players left"),
+    let (result, color) = match alive {
+        0 => ("0 players left. Nobody won.".into(), Color::WHITE),
+        _ => (format!("{alive} players left"), Color::srgb(1.0, 0.0, 0.0)),
     };
     let heading = Caption::new("Round Over", 46.0, Color::WHITE).shadowed();
-    let result = Caption::new(result, 36.0, red).shadowed();
+    let result = Caption::new(result, 36.0, color).shadowed();
     let root = (
         ChildOf(hud),
         Group(1.0),
