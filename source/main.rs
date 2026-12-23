@@ -76,7 +76,6 @@ fn main() -> std::io::Result<()> {
             primary_window: Some(Window {
                 title: "Crab Game (CBRW)".into(),
                 resolution: (1920, 1080).into(),
-                desired_maximum_frame_latency: std::num::NonZero::new(3),
                 visible: !lobby::is_hidden(),
                 ..default()
             }),
@@ -112,6 +111,7 @@ fn main() -> std::io::Result<()> {
         world::test_level::test_push.run_if(not(resource_exists::<Online>)),
     );
 
+    settings::delay::install(&mut app);
     shadow::install(&mut app);
     sound::install(&mut app);
     sound::loudspeaker::open(&mut app, lobby::is_hidden());
