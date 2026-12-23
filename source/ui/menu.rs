@@ -9,7 +9,10 @@ use crate::{
     light::{self, LitMaterial, Shine},
     lobby::{MenuStage, Panel, kit::NeedsPointer},
     map::MapPickerState,
-    settings::ui::{SettingsTab, SettingsUiState, open_settings},
+    settings::{
+        textures::follow_setting,
+        ui::{SettingsTab, SettingsUiState, open_settings},
+    },
     sound::{
         MenuAudioHandles, PcmClip, UiSfxCooldown, decode_pcm_chunk, derive_hover_clip, play_btn_sfx,
     },
@@ -23,7 +26,6 @@ use crate::{
 use avian3d::prelude::{Physics, PhysicsTime};
 use bevy::{
     asset::RenderAssetUsages,
-    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     mesh::PrimitiveTopology,
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
@@ -631,12 +633,7 @@ fn load_batch_texture(
         _ => bytes,
     });
     img.texture_descriptor.mip_level_count = width.max(height).ilog2() + 1;
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        anisotropy_clamp: 8,
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        ..ImageSamplerDescriptor::linear()
-    });
+    follow_setting(&mut img);
     images.add(img)
 }
 
