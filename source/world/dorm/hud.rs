@@ -1,6 +1,6 @@
 //! Positions use the reference recording's 1440p canvas, anchored to edges or center.
 use super::*;
-use crate::lobby::kit::{black, white};
+use crate::lobby::kit::black;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 #[derive(Component)]
@@ -205,7 +205,8 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
                     s.spawn((
                         rect(137. - w, 10., w, 21.),
                         ImageNode {
-                            color: white(if selected { 1. } else { 0.5 }),
+                            // Half of white over the colours of the wall, mixed as light.
+                            color: Color::srgba(1., 1., 1., if selected { 1. } else { 0.4 }),
                             ..ImageNode::new(digits[i].clone())
                         },
                     ));
