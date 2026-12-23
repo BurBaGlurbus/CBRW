@@ -38,11 +38,13 @@ const AMBIENT: f32 = 998.0;
 
 /// The original draws up to four lamps for each thing, here so many shine on everything.
 const MOST_LAMPS: usize = 32;
-const ROWS: usize = 3;
+const ROWS: usize = 2;
 /// Unity's vertex lights fall to 1 / 26 at the end of their range.
 const FADING: f32 = 25.0;
 /// What a shader has to know at the corners of a mesh, where it cannot ask Bevy: [`table`].
 pub const LAMPS: Handle<ShaderBuffer> = uuid_handle!("0b6f6a5e-52c1-4a0f-8d1b-5f1c3f1f7a40");
+/// The table of whatever no lamp touches. It has none.
+const NO_LAMPS: Handle<ShaderBuffer> = uuid_handle!("e921c939-821f-4eea-96b5-df723c2e6021");
 const THIN: Handle<Shader> = uuid_handle!("7a1c55c2-3f0e-4d3b-9b39-64f1a0c8d2e7");
 
 /// A surface of the original. What Bevy's material has no name for is in [`Shine`]; of the other
@@ -104,6 +106,12 @@ impl<const IN_HAND: bool> Default for Shine<IN_HAND> {
             height: 0.0,
             lamps: LAMPS,
         }
+    }
+}
+
+impl<const IN_HAND: bool> Shine<IN_HAND> {
+    pub fn hide_from_lamps(&mut self) {
+        self.lamps = NO_LAMPS;
     }
 }
 
@@ -253,37 +261,23 @@ fn show_fog(fogs: Query<&Fog>, mut cameras: Query<&mut DistanceFog>) {
 }
 
 /// A light that the original does not find important enough to compute it at every pixel: all but
-/// the sun (`pixelLightCount` is 0). It shines on the corners of meshes and has no shadows.
+/// the sun (`pixelLightCount` is 0). It shines on the corners of meshes and has no shadows. Unity
+/// tells the shader its place, its colour and its range (`UnityPlayer.dll` `0x609DB0`), so a spot
+/// light shines to all sides like any other. Its cone only decides which things it shines on at all
+/// (`0x60FFF0`), see [`Shine::hide_from_lamps`].
 #[derive(Component, Debug, Clone, Copy, PartialEq)]
 #[require(Transform, Visibility)]
 pub struct Lamp {
     /// As it is written, times the intensity.
     pub color: Vec3,
     pub range: f32,
-    /// `m_SpotAngle`, from edge to edge, for a lamp that only shines ahead.
-    pub degrees: Option<f32>,
 }
 
 impl Lamp {
-    /// Its rows for the shader: where it is and how fast it fades, its colour and the cosine at
-    /// its edge, and the way back to it with one over what the cosine still grows until the light
-    /// is full. That is so at half of the angle.
+    /// Its rows for the shader: where it is and how fast it fades, and its colour.
     fn rows(&self, place: &GlobalTransform) -> [Vec4; ROWS] {
         let fading = FADING / (self.range * self.range).max(1e-6);
-        let (back, edge, growth) = match self.degrees {
-            Some(degrees) => {
-                let half = 0.5 * degrees.to_radians();
-                let edge = half.cos();
-                let growth = 1.0 / ((0.5 * half).cos() - edge).max(1e-6);
-                (place.back().as_vec3(), edge, growth)
-            }
-            None => (Vec3::ZERO, -1.0, 1.0),
-        };
-        [
-            place.translation().extend(fading),
-            self.color.extend(edge),
-            back.extend(growth),
-        ]
+        [place.translation().extend(fading), self.color.extend(0.0)]
     }
 }
 
@@ -314,13 +308,21 @@ fn gather_lamps(
         return;
     }
     if let Some(mut buffers) = buffers {
-        // It can only fail for a handle whose asset is gone.
-        let _ = buffers.insert(
-            &LAMPS,
-            ShaderBuffer::new(table.clone(), RenderAssetUsages::default()),
-        );
+        lay(&mut buffers, &LAMPS, &table);
         *last = table;
     }
+}
+
+fn lay_empty_table(buffers: Option<ResMut<Assets<ShaderBuffer>>>) {
+    if let Some(mut buffers) = buffers {
+        lay(&mut buffers, &NO_LAMPS, &table(std::iter::empty(), 0.0));
+    }
+}
+
+fn lay(buffers: &mut Assets<ShaderBuffer>, place: &Handle<ShaderBuffer>, table: &[[f32; 4]]) {
+    let table = ShaderBuffer::new(table.to_vec(), RenderAssetUsages::default());
+    // It can only fail for a handle whose asset is gone.
+    let _ = buffers.insert(place, table);
 }
 
 /// Modules that other shaders import have to be there before them, and to stay.
@@ -351,7 +353,7 @@ pub fn install(app: &mut App) {
             MaterialPlugin::<LitMaterial>::default(),
             MaterialPlugin::<HandMaterial>::default(),
         ))
-        .add_systems(Startup, gather_lamps)
+        .add_systems(Startup, (gather_lamps, lay_empty_table))
         .add_systems(
             PostUpdate,
             (
@@ -388,17 +390,15 @@ mod tests {
 
     #[test]
     fn a_table_holds_as_many_lamps_as_fit() {
-        let mut lamp = Lamp {
+        let lamp = Lamp {
             color: Vec3::new(0.5, 0.25, 1.0),
             range: 5.0,
-            degrees: None,
         };
         let place = GlobalTransform::from_translation(Vec3::X);
         let rows = lamp.rows(&place);
         let expected = [
             Vec4::new(1.0, 0.0, 0.0, 1.0),
-            Vec4::new(0.5, 0.25, 1.0, -1.0),
-            Vec4::W,
+            Vec4::new(0.5, 0.25, 1.0, 0.0),
         ];
         assert_eq!(rows, expected);
         for (given, kept) in [(0, 0), (3, 3), (MOST_LAMPS + 5, MOST_LAMPS)] {
@@ -406,16 +406,9 @@ mod tests {
             assert_eq!(table.len(), 1 + ROWS * MOST_LAMPS);
             assert_eq!(table[0][..2], [kept as f32, 0.5]);
             assert_eq!(
-                table[ROWS * MOST_LAMPS][3],
+                table[ROWS * MOST_LAMPS][2],
                 if kept == MOST_LAMPS { 1.0 } else { 0.0 }
             );
         }
-
-        // The light of this one ends 60 degrees beside its way, and it is full at 30.
-        lamp.degrees = Some(120.0);
-        let [_, color, back] = lamp.rows(&place);
-        let share = |cosine: f32| (cosine * back.z - color.w) * back.w;
-        assert!(share(60_f32.to_radians().cos()).abs() < 1e-5);
-        assert!((share(30_f32.to_radians().cos()) - 1.0).abs() < 1e-5);
     }
 }

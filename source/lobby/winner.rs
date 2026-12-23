@@ -48,6 +48,10 @@ pub const PLAYGROUND: u32 = 55;
 /// As the round's display: below the chat.
 const LAYER: i32 = 5;
 
+/// The materials of the room around the playground. Of all that the first three cameras see, the
+/// cones of their lamps touch only this and the winner, and the rest stays black ([`light::Lamp`]).
+const ROOM: [&str; 4] = ["Blue", "SandSnow", "Red", "Gold"];
+
 /// Where the winner stands, looking along -z.
 const STAND: Vec3 = Vec3::new(0.5, -2.211, -0.5);
 
@@ -62,14 +66,12 @@ struct Shot {
     pitch: f32,
 }
 
-/// A white spot light without shadows.
+/// A white lamp. The original has a spot light without shadows there, but its edges do not count
+/// ([`light::Lamp`]).
 struct Lamp {
     place: Vec3,
-    way: Vec3,
     intensity: f32,
     range: f32,
-    /// Degrees between its edges.
-    angle: f32,
 }
 
 const SHOTS: [Shot; 3] = [
@@ -79,10 +81,8 @@ const SHOTS: [Shot; 3] = [
         fov: 5.5,
         lamp: Lamp {
             place: Vec3::new(3.0, 5.0, -7.0),
-            way: Vec3::new(-0.25909, -0.69617, 0.66949),
             intensity: 0.5,
             range: 60.88,
-            angle: 10.35,
         },
         pitch: 1.0,
     },
@@ -92,10 +92,8 @@ const SHOTS: [Shot; 3] = [
         fov: 5.5,
         lamp: Lamp {
             place: Vec3::new(-1.0, 8.0, 9.0),
-            way: Vec3::new(0.10316, -0.73538, -0.66976),
             intensity: 0.75,
             range: 60.88,
-            angle: 11.36,
         },
         pitch: 0.96,
     },
@@ -105,10 +103,8 @@ const SHOTS: [Shot; 3] = [
         fov: 2.5,
         lamp: Lamp {
             place: Vec3::new(-4.0, 8.0, -8.0),
-            way: Vec3::new(0.35387, -0.70548, 0.61406),
             intensity: 0.75,
             range: 320.4,
-            angle: 13.3,
         },
         pitch: 0.99,
     },
@@ -343,7 +339,10 @@ fn begin(
         return;
     }
     match ceremony.loader.take().map(JoinHandle::join) {
-        Some(Ok(Ok(playground))) => playground.spawn_unlit(&mut commands, &mut assets),
+        Some(Ok(Ok(mut playground))) => {
+            playground.keep_lamps_to(&ROOM);
+            playground.spawn_unlit(&mut commands, &mut assets);
+        }
         Some(Ok(Err(error))) => error!("The win screen has no background: {error}"),
         _ => error!("The win screen has no background"),
     }
@@ -418,10 +417,8 @@ impl Lamp {
             light::Lamp {
                 color: Vec3::splat(self.intensity),
                 range: self.range,
-                degrees: Some(self.angle),
             },
-            Transform::from_translation(vector(self.place))
-                .with_rotation(look_along(vector(self.way))),
+            Transform::from_translation(vector(self.place)),
         )
     }
 }
@@ -530,6 +527,8 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::{import::ensure_map_imported, paint::read_vectors};
+    use std::fs;
 
     #[test]
     fn every_cue_comes_once() {
@@ -554,21 +553,39 @@ mod tests {
 
     #[test]
     fn every_camera_and_every_lamp_looks_at_the_winner() {
+        // Where the spot lights of the original look, and the degrees between their edges.
+        let cones = [
+            (Vec3::new(-0.25909, -0.69617, 0.66949), 10.35),
+            (Vec3::new(0.10316, -0.73538, -0.66976), 11.36),
+            (Vec3::new(0.35387, -0.70548, 0.61406), 13.3),
+        ];
         // Some part of the body is in the middle of what they see: once it is the head.
         let sees = |place: Vec3, way: Vec3, angle: f32| {
             let mut body = (-18..=17).map(|height| STAND + Vec3::Y * 0.1 * height as f32);
             body.any(|part| way.angle_between(part - place) < 0.25 * angle.to_radians())
         };
-        for Shot {
-            place,
-            turn,
-            fov,
-            lamp,
-            ..
-        } in &SHOTS
-        {
-            assert!(sees(*place, *turn * Vec3::Z, *fov), "{place}");
-            assert!(sees(lamp.place, lamp.way, lamp.angle), "{}", lamp.place);
+        for (shot, (way, angle)) in SHOTS.iter().zip(cones) {
+            let (place, lamp) = (shot.place, shot.lamp.place);
+            assert!(sees(place, shot.turn * Vec3::Z, shot.fov), "{place}");
+            assert!(sees(lamp, way, angle), "{lamp}");
+        }
+    }
+
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn only_the_room_is_far_away_from_the_winner() {
+        let folder = ensure_map_imported(PLAYGROUND).unwrap();
+        let scene = fs::read_to_string(folder.join("scene.json")).unwrap();
+        let scene: serde_json::Value = serde_json::from_str(&scene).unwrap();
+        let corners: Vec<[f32; 8]> = read_vectors(&folder.join("vertices.bin")).unwrap();
+        let mut rest = &corners[..];
+        for batch in scene["batches"].as_array().unwrap() {
+            let (mine, others) = rest.split_at(batch["count"].as_u64().unwrap() as usize);
+            rest = others;
+            let is_far =
+                |[x, y, z, ..]: &[f32; 8]| Vec3::new(*x, *y, *z).distance(vector(STAND)) > 40.0;
+            let name = batch["name"].as_str().unwrap();
+            assert_eq!(mine.iter().all(is_far), ROOM.contains(&name), "{name}");
         }
     }
 

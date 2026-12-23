@@ -43,7 +43,6 @@ const TO_SUN: Vec3 = Vec3::new(0., 0.767, 0.6415);
 const LAMP: Lamp = Lamp {
     color: Vec3::splat(0.2),
     range: 150.,
-    degrees: None,
 };
 const LAMP_PLACE: Vec3 = Vec3::new(1., 5.267_067, 5.5);
 /// The grey of a snowball (its material "White").

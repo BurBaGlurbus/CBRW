@@ -116,7 +116,6 @@ impl Stage<'_, '_, '_> {
                 let lamp = Lamp {
                     color: Vec3::from(light.color) * light.intensity,
                     range: light.range,
-                    degrees: None,
                 };
                 self.commands
                     .spawn((Flash, lamp, Visibility::Hidden, ChildOf(cloud)));

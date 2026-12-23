@@ -2,7 +2,7 @@
 //! graphics card makes of them (`preview.rs`), and for whoever needs a single number. Colours are
 //! as they are written.
 
-use super::{FADING, Fog, Lamp, LitMaterial, Mix};
+use super::{FADING, Fog, LitMaterial, Mix};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
@@ -68,19 +68,6 @@ impl Fog {
 /// How much of a lamp arrives at so many metres, facing it.
 pub fn fades(distance: f32, range: f32) -> f32 {
     1.0 / (1.0 + FADING * (distance / range).powi(2))
-}
-
-impl Lamp {
-    /// How much of its light goes so many degrees beside its way: all of it up to half of its
-    /// angle, and nothing beyond its edge.
-    pub fn reaches(&self, degrees: f32) -> f32 {
-        let Some(own) = self.degrees else {
-            return 1.0;
-        };
-        let edge = (own / 2.0).to_radians().cos();
-        let full = (own / 4.0).to_radians().cos();
-        ((degrees.to_radians().cos() - edge) / (full - edge)).clamp(0.0, 1.0)
-    }
 }
 
 fn fifth(x: f32) -> f32 {
