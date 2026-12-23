@@ -3,8 +3,8 @@
 //! wrong by more than two of 255 steps.
 
 use super::{
-    Fog, HandMaterial, Lamp, LitMaterial, Mix, ambient, finish,
-    formula::{Arriving, Ways, fades, shown, to_light, to_written},
+    Fog, HandMaterial, Lamp, LitMaterial, Mix, ambient,
+    formula::{Arriving, Ways, fades, shown},
     in_hand, lit, sun,
 };
 use crate::{
@@ -17,15 +17,18 @@ use crate::{
 use bevy::{
     app::PluginGroupBuilder,
     asset::RenderAssetUsages,
-    camera::visibility::{NoFrustumCulling, RenderLayers},
-    core_pipeline::tonemapping::Tonemapping,
+    camera::{
+        Hdr, RenderTarget,
+        visibility::{NoFrustumCulling, RenderLayers},
+    },
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::Cascades,
     mesh::VertexAttributeValues,
     prelude::*,
     render::{
         render_resource::{Extent3d, TextureDimension, TextureFormat},
-        view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk},
+        view::screenshot::{Screenshot, ScreenshotCaptured},
     },
 };
 use fps_controller::settings::GameSettings;
@@ -36,6 +39,7 @@ const TOLERANCE: f32 = 2.0 / 255.0;
 const PAUSE: f32 = 1.0;
 const PATIENCE: f32 = 60.0;
 const PICTURE: &str = "target/light.png";
+const SIZE: UVec2 = UVec2::new(1920, 1080);
 
 const COLUMNS: usize = 8;
 const ROWS: usize = 6;
@@ -192,8 +196,7 @@ impl Plate {
         }
     }
 
-    /// The colour in its middle. What is behind it shines through as [`finish`] lets it. `shade`
-    /// is how much of the sun does not arrive.
+    /// The colour in its middle. `shade` is how much of the sun does not arrive.
     fn expected(&self, place: Vec3, shade: f32) -> Vec3 {
         if let Some(other) = &self.other {
             return self.over_what_is_behind(other.shown(self, place));
@@ -226,15 +229,19 @@ impl Plate {
     }
 
     fn over_what_is_behind(&self, written: Vec4) -> Vec3 {
-        let light = finish(written);
-        let behind = to_light(Vec3::splat(self.behind.unwrap_or(0.0)));
-        to_written(light.truncate() + behind * (1.0 - light.w)).min(Vec3::ONE)
+        let behind = Vec3::splat(self.behind.unwrap_or(0.0));
+        (written.truncate() + behind * (1.0 - written.w)).min(Vec3::ONE)
     }
 }
 
 /// The plates with their middles.
 #[derive(Resource)]
 struct Plates(Vec<(Plate, Vec3)>);
+
+/// What the camera sees. It holds colours as they are written, and a window would show them as if
+/// they were light.
+#[derive(Resource)]
+struct Seen(Handle<Image>);
 
 fn surface(color: Vec3, gloss: f32, metallic: f32) -> LitMaterial {
     lit(StandardMaterial {
@@ -474,9 +481,15 @@ fn build(
     mut waters: ResMut<Assets<WaterMaterial>>,
     mut lights: ResMut<Assets<ShieldMaterial>>,
 ) {
+    let seen = Image::new_target_texture(SIZE.x, SIZE.y, TextureFormat::Rgba16Float, None);
+    let seen = images.add(seen);
+    commands.insert_resource(Seen(seen.clone()));
     commands.spawn((
         Camera3d::default(),
-        Tonemapping::Linear,
+        RenderTarget::Image(seen.into()),
+        Hdr,
+        Tonemapping::None,
+        DebandDither::Disabled,
         Projection::from(PerspectiveProjection {
             fov: FIELD_OF_VIEW,
             ..default()
@@ -607,12 +620,12 @@ fn ramp_at(texel: f32) -> f32 {
     100.0 + 0.4 * texel
 }
 
-fn take_picture(mut commands: Commands, time: Res<Time>, mut left: Local<f32>) {
+fn take_picture(mut commands: Commands, seen: Res<Seen>, time: Res<Time>, mut left: Local<f32>) {
     *left += time.delta_secs();
     if *left > PAUSE {
         *left = 0.0;
         commands
-            .spawn(Screenshot::primary_window())
+            .spawn(Screenshot::image(seen.0.clone()))
             .observe(compare);
     }
 }
@@ -676,24 +689,49 @@ fn compare(
     }
     println!("{}", lines.join("\n"));
     println!("The largest error is {:.1} of 255.", worst * 255.0);
-    save_to_disk(PICTURE)(picture);
+    if let Err(error) = save(&picture.image) {
+        warn!("{PICTURE} is missing: {error}");
+    }
     exit.write(match is_right {
         true => AppExit::Success,
         false => AppExit::error(),
     });
 }
 
-/// A square of pixels, line by line. The last step of the picture adds a little noise, so nobody
-/// asks for a single one.
+/// The colour of a pixel as it is written.
+fn written_at(image: &Image, at: UVec2) -> Option<Vec3> {
+    let color = image.get_color_at(at.x, at.y).ok()?;
+    // The numbers stay as they are.
+    Some(color.to_linear().to_vec3().min(Vec3::ONE))
+}
+
+/// A square of pixels, line by line.
 fn pixels_around(image: &Image, at: Vec2, half: i32) -> Option<Vec<Vec3>> {
     let middle = at.floor().as_ivec2();
     let square = (-half..=half).flat_map(|y| (-half..=half).map(move |x| IVec2::new(x, y)));
-    let pixels = square.map(|way| {
-        let at = middle + way;
-        let color = image.get_color_at(at.x as u32, at.y as u32).ok()?;
-        Some(color.to_srgba().to_vec3())
-    });
+    let pixels = square.map(|way| written_at(image, (middle + way).as_uvec2()));
     pixels.collect()
+}
+
+fn save(image: &Image) -> Result {
+    let places = (0..SIZE.y).flat_map(|y| (0..SIZE.x).map(move |x| UVec2::new(x, y)));
+    let pixels = places.flat_map(|at| {
+        let color = written_at(image, at).unwrap_or_default().extend(1.0);
+        color.to_array().map(|part| (part * 255.0).round() as u8)
+    });
+    let picture = Image::new(
+        Extent3d {
+            width: SIZE.x,
+            height: SIZE.y,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels.collect(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    picture.try_into_dynamic()?.save(PICTURE)?;
+    Ok(())
 }
 
 /// How far neighbours of a square with the half width [`EVEN`] differ.

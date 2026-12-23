@@ -1,7 +1,6 @@
 //! What is done with the picture of which camera. The player's settings say so, and which of the
 //! original's cameras it stands for.
 
-use super::MATERIALS_WRITE_LIGHT;
 use crate::ui::{fade::Wait, shaders::Missing};
 use bevy::{
     camera::Hdr,
@@ -37,8 +36,6 @@ pub enum Lens {
 /// What is done with the picture of a camera.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Treatment {
-    /// [`MATERIALS_WRITE_LIGHT`], except in tests.
-    pub holds_light: bool,
     /// Whether the bloom is "Fancy" or "Fast". The original shows the fast one for "Off", too
     /// (`PPController.SetBloom` `0x12D0FF0` only compares with 2).
     pub is_fancy: bool,
@@ -68,7 +65,6 @@ impl Treatment {
     fn of(lens: Lens, settings: &GameSettings) -> Self {
         let is_stage = lens == Lens::Stage;
         Self {
-            holds_light: MATERIALS_WRITE_LIGHT,
             is_fancy: settings.bloom == FANCY,
             has_occlusion: settings.ambient_occlusion,
             is_smeared: settings.motion_blur,

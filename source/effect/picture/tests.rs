@@ -1,7 +1,6 @@
 //! What the graphics card makes out of small pictures and scenes.
 
 use super::{
-    MATERIALS_WRITE_LIGHT,
     reference::{self, Canvas},
     studio::Studio,
     treatment::{Lens, Still, Treatment},
@@ -13,6 +12,10 @@ use bevy::{
     prelude::*,
 };
 use fps_controller::settings::GameSettings;
+use std::{fs, path::PathBuf};
+
+/// Where this module is.
+const HERE: &str = "source/effect/picture";
 
 fn light(written: f32) -> f32 {
     Color::srgb(written, 0.0, 0.0).to_linear().red
@@ -23,14 +26,6 @@ fn shade(light: f32) -> f32 {
     255.0 * Color::linear_rgb(light, 0.0, 0.0).to_srgba().red
 }
 
-/// The materials write as the original's do.
-fn written() -> Treatment {
-    Treatment {
-        holds_light: false,
-        ..default()
-    }
-}
-
 /// The picture that a camera makes out of these greys.
 fn develop(studio: &mut Studio, greys: &[f32]) -> Vec<f32> {
     let picture: Vec<_> = greys.iter().map(|&grey| [grey, grey, grey, 1.0]).collect();
@@ -39,32 +34,101 @@ fn develop(studio: &mut Studio, greys: &[f32]) -> Vec<f32> {
     developed.iter().map(|pixel| pixel[1]).collect()
 }
 
+/// All files of the game's source whose names end like this, with what is in them.
+fn sources(ending: &str) -> Vec<(PathBuf, String)> {
+    let mut folders = vec![PathBuf::from("source")];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("a folder of the source") {
+            let path = entry.expect("a file of the source").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|own| own == ending) {
+                let text = fs::read_to_string(&path).expect("text");
+                found.push((path, text));
+            }
+        }
+    }
+    found
+}
+
+/// What stands in the functions of a shader that give a pixel its colour.
+fn colouring(shader: &str) -> impl Iterator<Item = &str> {
+    let functions = shader.split("@fragment").skip(1);
+    functions.filter_map(|rest| {
+        let (head, body) = rest.split_once('{')?;
+        let mut depth = 1;
+        let end = body.find(|letter| {
+            depth += match letter {
+                '{' => 1,
+                '}' => -1,
+                _ => 0,
+            };
+            depth == 0
+        })?;
+        // A shader of shadows returns nothing.
+        head.contains("->").then(|| &body[..end])
+    })
+}
+
+/// The picture holds colours as they are written, and Bevy's own shaders would put light into it.
+#[test]
+fn everything_in_the_world_ends_with_the_colours_of_the_original() {
+    let mut count = 0;
+    for (path, shader) in sources("wesl") {
+        // The steps work with the whole picture.
+        if path.starts_with(HERE) {
+            continue;
+        }
+        for body in colouring(&shader) {
+            let mut colours = body.split("return ").skip(1).peekable();
+            let is_right = colours.peek().is_some() && colours.all(|it| it.starts_with("finish("));
+            assert!(is_right, "{path:?} has to end with `light::finish`");
+            count += 1;
+        }
+    }
+    assert!(count >= 7, "only {count} shaders");
+
+    let bare = ["Assets", "MeshMaterial3d"].map(|kind| format!("{kind}<StandardMaterial>"));
+    for (path, text) in sources("rs") {
+        let is_bare = bare.iter().any(|kind| text.contains(kind));
+        // The scenes of the tests here have plain colours, which count as written.
+        let is_known = path.starts_with(HERE);
+        assert!(is_known || !is_bare, "{path:?} needs `light::LitMaterial`");
+    }
+}
+
+/// Nobody turns the picture of another camera into light.
+#[test]
+fn every_camera_of_the_world_has_a_treatment() {
+    let known = [HERE, "source/light/preview.rs"];
+    let plain = format!("{}3d::default()", "Camera");
+    for (path, text) in sources("rs") {
+        let is_known = known.iter().any(|known| path.starts_with(known));
+        let is_plain = text.contains(&plain);
+        assert!(is_known || !is_plain, "{path:?} needs `picture::camera`");
+    }
+}
+
 #[test]
 #[ignore = "needs a graphics card"]
 fn dark_colours_leave_as_light() {
     // Below the middle nothing shines.
     let greys: Vec<f32> = (0..128).map(|value| value as f32 / 255.0).collect();
-    let lights: Vec<f32> = greys.iter().map(|&value| light(value)).collect();
-    let mut studio = Studio::new([16, 8], written());
-    for (holds_light, picture) in [(true, &lights), (false, &greys)] {
-        studio.treat(Treatment {
-            holds_light,
-            ..default()
-        });
-        for (before, after) in greys.iter().zip(develop(&mut studio, picture)) {
-            let after = shade(after);
-            assert!(
-                (255.0 * before - after).abs() < 0.3,
-                "{before} became {after}"
-            );
-        }
+    let mut studio = Studio::new([16, 8], Treatment::default());
+    for (before, after) in greys.iter().zip(develop(&mut studio, &greys)) {
+        let after = shade(after);
+        assert!(
+            (255.0 * before - after).abs() < 0.3,
+            "{before} became {after}"
+        );
     }
 }
 
 #[test]
 #[ignore = "needs a graphics card"]
 fn noise_moves_a_colour_by_less_than_the_screen_can_show() {
-    let mut studio = Studio::new([8, 8], written());
+    let mut studio = Studio::new([8, 8], Treatment::default());
     // `sign(n) * (1 - sqrt(1 - |n|))` for n = -1, -0.498, 0.498 and 1.
     for (noise, step) in [(0, -1.0), (64, -0.2915), (191, 0.2915), (255, 1.0)] {
         studio.redecorate(|art, images| art.set_noise(images, noise));
@@ -88,12 +152,12 @@ fn lamps_shine_as_on_the_processor() {
     const DIRT: [u8; 4] = [255, 51, 0, 0];
     let size = UVec2::new(96, 54);
     let picture = Canvas::new(size, lamps);
-    let mut studio = Studio::new(size.to_array(), written());
+    let mut studio = Studio::new(size.to_array(), Treatment::default());
     studio.redecorate(|art, images| art.set_dirt(images, DIRT));
     for is_fancy in [false, true] {
         studio.treat(Treatment {
             is_fancy,
-            ..written()
+            ..default()
         });
         let developed = studio.develop(&picture.to_pixels());
         let glow = reference::bloom(&picture, !is_fancy);
@@ -143,7 +207,7 @@ fn studio(treatment: Treatment) -> Studio {
 fn plain() -> Treatment {
     Treatment {
         has_occlusion: false,
-        ..written()
+        ..default()
     }
 }
 
@@ -215,7 +279,7 @@ fn corners_are_as_dark_as_on_the_processor() {
     let openness = reference::openness(&distances, half_view().x);
     let darkest = openness.pixels.iter().copied().fold(1.0, f32::min);
     assert!(darkest < 0.75, "nothing is darker than {darkest}");
-    let mut studio = Studio::new(SIZE.to_array(), written());
+    let mut studio = Studio::new(SIZE.to_array(), Treatment::default());
     build_the_room(&mut studio, GREY);
     // The first of several samples does not lie in the middle of the pixel.
     for (msaa, has_prepass, tolerance, most) in [
@@ -256,7 +320,7 @@ fn corners_are_as_dark_as_on_the_processor() {
 #[ignore = "needs a graphics card"]
 fn water_is_not_darkened() {
     const WATER: f32 = 0.3;
-    let mut studio = Studio::new(SIZE.to_array(), written());
+    let mut studio = Studio::new(SIZE.to_array(), Treatment::default());
     build_the_room(&mut studio, 0.4);
     // It meets both walls, where the corners would take light away from it.
     let level = Transform::from_xyz(17.0, 0.5, 15.0);
@@ -357,14 +421,8 @@ fn the_background_looks_as_it_is_written() {
         clear_color: ClearColorConfig::Custom(Color::srgb(0.1, 0.4, 0.3)),
         ..default()
     });
-    for holds_light in [false, true] {
-        studio.treat(Treatment {
-            holds_light,
-            ..plain()
-        });
-        for grey in greys(&studio.look()) {
-            assert!((grey - 0.4).abs() < 0.002, "{holds_light}: {grey}");
-        }
+    for grey in greys(&studio.look()) {
+        assert!((grey - 0.4).abs() < 0.002, "{grey}");
     }
 }
 
@@ -522,14 +580,14 @@ fn only_what_moves_is_smeared() {
 #[ignore = "needs a graphics card, and time"]
 fn how_long_every_step_takes() {
     for (name, treatment, msaa) in [
-        ("the game", written(), Msaa::Sample2),
+        ("the game", Treatment::default(), Msaa::Sample2),
         (
             "the menu, with motion blur",
             Treatment {
                 is_smoothed: true,
                 is_focused: true,
                 is_smeared: true,
-                ..written()
+                ..default()
             },
             Msaa::Sample2,
         ),
@@ -562,11 +620,7 @@ fn nothing_vanishes_when_a_setting_changes() {
     studio.place(
         Rectangle::new(100.0, 100.0),
         Transform::from_xyz(0.0, 0.0, -10.0),
-        if MATERIALS_WRITE_LIGHT {
-            light(0.4)
-        } else {
-            0.4
-        },
+        0.4,
     );
     for (anti_aliasing, motion_blur) in [(2, false), (0, true), (1, true), (1, false)] {
         let pictures = studio.watch(12, |studio| {
@@ -590,7 +644,7 @@ fn nothing_vanishes_when_a_setting_changes() {
 #[test]
 #[ignore = "needs a graphics card"]
 fn a_kept_picture_is_shown_until_the_shaders_are_there() {
-    let mut studio = Studio::new([8, 8], written());
+    let mut studio = Studio::new([8, 8], Treatment::default());
     let [old, new] = [0.2, 0.4].map(|grey| [grey; 64]);
     studio.equip(Still::Keeps);
     assert!((shade(develop(&mut studio, &old)[0]) - 51.0).abs() < 0.3);

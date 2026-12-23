@@ -15,5 +15,5 @@ fn darken(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let away = textureLoad(distances, pixel, 0).r * numbers.far - numbers.near;
     let fog = numbers.fog_density * away;
     let share = 1.0 - hidden * exp2(-fog * fog);
-    return vec4<f32>(vec3<f32>(pow(share, numbers.contrast)), 1.0);
+    return vec4<f32>(vec3<f32>(share), 1.0);
 }
