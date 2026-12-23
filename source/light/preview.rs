@@ -66,19 +66,23 @@ const FOG: Fog = Fog {
     color: Vec3::new(0.3, 0.6, 0.9),
     density: 0.012,
 };
-const LAMP: Lamp = Lamp {
-    color: Vec3::new(0.5, 0.3, 0.1),
-    range: 6.0,
-    degrees: None,
-};
-const LAMP_PLACE: Vec3 = Vec3::new(-3.0, -1.0, -8.0);
-/// This one only reaches the plates at the right, and looks straight ahead.
-const SPOT: Lamp = Lamp {
-    color: Vec3::new(0.1, 0.4, 0.2),
-    range: 20.0,
-    degrees: Some(70.0),
-};
-const SPOT_PLACE: Vec3 = Vec3::new(4.0, 0.0, -5.0);
+/// Two lamps and their places.
+const LAMPS: [(Lamp, Vec3); 2] = [
+    (
+        Lamp {
+            color: Vec3::new(0.5, 0.3, 0.1),
+            range: 6.0,
+        },
+        Vec3::new(-3.0, -1.0, -8.0),
+    ),
+    (
+        Lamp {
+            color: Vec3::new(0.1, 0.4, 0.2),
+            range: 20.0,
+        },
+        Vec3::new(4.0, 0.0, -5.0),
+    ),
+];
 
 /// What only the sun sees.
 const SHADE_LAYER: usize = 1;
@@ -203,15 +207,14 @@ impl Plate {
         }
         let normal = self.turn * Vec3::Z;
         let leaning = self.turn * self.lean.extend((1.0 - self.lean.length_squared()).sqrt());
-        let from = |lamp: Lamp, at: Vec3| {
+        let lamps = LAMPS.map(|(lamp, at)| {
             let way = at - place;
             let facing = normal.dot(way.normalize()).max(0.0);
-            let aside = way.angle_between(Vec3::Z).to_degrees();
-            lamp.color * facing * fades(way.length(), lamp.range) * lamp.reaches(aside)
-        };
+            lamp.color * facing * fades(way.length(), lamp.range)
+        });
         let arriving = Arriving {
             ambient: AMBIENT_COLOR,
-            lamps: from(LAMP, LAMP_PLACE) + from(SPOT, SPOT_PLACE),
+            lamps: lamps.into_iter().sum(),
             sun: SUN_COLOR * SUN_INTENSITY * (1.0 - SHADOW * shade),
         };
         let ways = Ways {
@@ -505,8 +508,7 @@ fn build(
     commands.insert_resource(ambient(AMBIENT_COLOR));
     commands.insert_resource(ClearColor(Color::BLACK));
     commands.spawn(FOG);
-    commands.spawn((LAMP, Transform::from_translation(LAMP_PLACE)));
-    commands.spawn((SPOT, Transform::from_translation(SPOT_PLACE)));
+    commands.spawn_batch(LAMPS.map(|(lamp, place)| (lamp, Transform::from_translation(place))));
 
     // The corners of the four squares of a plate meet in its middle, so that nothing between them
     // is guessed there.

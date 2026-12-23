@@ -21,8 +21,8 @@ import CBRW::shadow::sun::sun_shadow;
 @if(SKINNED)
 import bevy_pbr::render::skinning;
 
-// How many lamps there are and how dense the fog is, and then three rows for each lamp (`table`
-// in `mod.rs`).
+// How many lamps there are and how dense the fog is, and then two rows for each lamp (`table` in
+// `mod.rs`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> lamps: array<vec4<f32>>;
 
 // The units of `mod.rs`: a sun of this many lux and an ambient light of this many nits are as bright
@@ -50,16 +50,12 @@ struct Corner {
 // at the corners of a mesh, without shadows. Large walls hardly notice them.
 fn light_of_lamps(place: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
-    let end = 1u + 3u * u32(lamps[0].x);
-    for (var row = 1u; row < end; row += 3u) {
+    let end = 1u + 2u * u32(lamps[0].x);
+    for (var row = 1u; row < end; row += 2u) {
         let way = lamps[row].xyz - place;
         let square = max(dot(way, way), 1e-6);
-        let to_lamp = way * inverseSqrt(square);
-        let facing = max(dot(normal, to_lamp), 0.0);
-        let color = lamps[row + 1u];
-        let back = lamps[row + 2u];
-        let cone = saturate((dot(to_lamp, back.xyz) - color.a) * back.w);
-        sum += color.rgb * facing * cone / (1.0 + square * lamps[row].w);
+        let facing = max(dot(normal, way) * inverseSqrt(square), 0.0);
+        sum += lamps[row + 1u].rgb * facing / (1.0 + square * lamps[row].w);
     }
     // Unity's short way from written colours to light.
     return sum * (sum * (sum * 0.305306011 + 0.682171111) + 0.012522878);

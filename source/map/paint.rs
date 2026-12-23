@@ -296,6 +296,10 @@ impl Look {
         self.cover
     }
 
+    pub fn hide_from_lamps(&mut self) {
+        self.material.extension.hide_from_lamps();
+    }
+
     pub fn add(self, images: &[Handle<Image>], paints: &mut Paints) -> Coat {
         let image = |texture: Option<usize>| texture.map(|texture| images[texture].clone());
         let texture = image(self.texture);
