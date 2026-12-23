@@ -5,8 +5,9 @@
 //! decides who spawns, what is picked up and who is hit, but every player sends their own
 //! position and view direction straight to every other player.
 
+pub(crate) mod budget;
 pub mod client;
-mod clock;
+pub(crate) mod clock;
 pub mod convert;
 pub mod facts;
 pub mod hands;

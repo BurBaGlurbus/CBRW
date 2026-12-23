@@ -3,7 +3,7 @@
 
 /// Something the original repeats with `InvokeRepeating` or a loop that waits.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Repeat {
+pub(crate) struct Repeat {
     period: f64,
     due: f64,
 }
