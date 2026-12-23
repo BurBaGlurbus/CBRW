@@ -8,6 +8,7 @@ use super::{
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
+    sky::{self, Skies, Sky, SkyData},
 };
 use crate::{
     light::{self, Fog, Lamp, LitMaterial},
@@ -92,7 +93,7 @@ struct SceneData {
     category: String,
     spawn: Vec3,
     ambient: Vec3,
-    sky: [f32; 3],
+    sky: Option<SkyData>,
     fog: Option<FogData>,
     lights: Vec<LightData>,
     far_shadows: bool,
@@ -118,8 +119,8 @@ pub struct LoadedMap {
     pub name: String,
     pub category: String,
     pub spawn: Vec3,
-    pub sky: Color,
     ambient: Vec3,
+    sky: Option<Sky>,
     fog: Option<Fog>,
     lights: Vec<LightData>,
     far_shadows: bool,
@@ -171,9 +172,10 @@ struct FadingSun;
 
 #[derive(SystemParam)]
 pub struct MapAssets<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
+    pub meshes: ResMut<'w, Assets<Mesh>>,
     pub paints: Paints<'w>,
-    images: ResMut<'w, Assets<Image>>,
+    pub images: ResMut<'w, Assets<Image>>,
+    pub skies: Skies<'w>,
     grasses: ResMut<'w, Assets<GrassMaterial>>,
 }
 
@@ -231,8 +233,8 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         name: scene.name,
         category: scene.category,
         spawn: scene.spawn,
-        sky: Color::srgb_from_array(scene.sky),
         ambient: scene.ambient,
+        sky: scene.sky.map(Sky::from),
         fog: scene.fog.map(fog),
         lights: scene.lights,
         far_shadows: scene.far_shadows,
@@ -333,6 +335,9 @@ impl LoadedMap {
         commands.insert_resource(light::ambient(self.ambient));
         if let Some(fog) = self.fog {
             commands.spawn((OfMap, fog));
+        }
+        if let Some(sky) = self.sky {
+            sky.spawn(commands, assets);
         }
         self.level.spawn(commands);
     }
@@ -526,6 +531,7 @@ fn fade_shadows(slabs: Query<&Slab>, mut suns: Query<&mut DirectionalLight, With
 pub fn install(app: &mut App) {
     grass::install(app);
     shield::install(app);
+    sky::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(
         Update,

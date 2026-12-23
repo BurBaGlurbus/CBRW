@@ -11,7 +11,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer. Maps of older ones are imported again.
-const FORMAT: u32 = 10;
+const FORMAT: u32 = 11;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct MapEntry {

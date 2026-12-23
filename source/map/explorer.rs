@@ -4,7 +4,7 @@
 use super::{
     import::{MapEntry, ensure_catalog},
     scene::{self, LoadedMap, MapAssets},
-    viewpoint,
+    sky_preview, viewpoint,
 };
 use crate::{
     AppMode,
@@ -161,7 +161,10 @@ pub fn install(app: &mut App) -> io::Result<()> {
             ),
         );
 
-    if std::env::args_os().any(|s| s == "--map-preview") {
+    let has = |flag: &str| std::env::args_os().any(|arg| arg == flag);
+    if has("--sky-preview") {
+        app.add_systems(Update, sky_preview::preview.run_if(in_state(AppMode::Map)));
+    } else if has("--map-preview") {
         app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
         viewpoint::install(app);
     }
@@ -450,7 +453,6 @@ fn load_map_into_world(
     active_map.name.clone_from(&map.name);
     active_map.category.clone_from(&map.category);
     active_map.spawn = map.spawn;
-    let sky = map.sky;
     map.spawn(commands, assets);
 
     // Player + FPS Camera with ManagedGraphicsCamera
@@ -464,10 +466,6 @@ fn load_map_into_world(
         MapEntity,
         Camera3d::default(),
         bevy::core_pipeline::tonemapping::Tonemapping::Linear,
-        Camera {
-            clear_color: ClearColorConfig::Custom(sky),
-            ..default()
-        },
         Projection::from(PerspectiveProjection {
             fov: settings.fov.to_radians(),
             near: settings.near_clip,
