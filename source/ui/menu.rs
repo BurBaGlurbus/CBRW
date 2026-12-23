@@ -1890,6 +1890,7 @@ fn settings_preview(
 fn menu_preview(
     mut stage: Local<u8>,
     mut timer: Local<f32>,
+    mut frames: Local<u32>,
     time: Res<Time>,
     mut commands: Commands,
     mut cam: Single<&mut MenuCameraCtrl>,
@@ -1897,8 +1898,10 @@ fn menu_preview(
     mut exit: MessageWriter<AppExit>,
 ) {
     *timer += time.delta_secs();
+    *frames += 1;
     match *stage {
-        0 if *timer >= 2.5 => {
+        // The first frames are empty until the shaders are ready.
+        0 if *timer >= 2.5 && *frames >= 120 => {
             let _ = fs::remove_file("target/menu.png");
             let _ = fs::remove_file("target/menu-cosmetics.png");
             commands
