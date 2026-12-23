@@ -11,10 +11,11 @@ use super::{
         goods::{rarity_color, specials},
         kit::{
             BLUE, GAP, Group, NeedsPointer, Presses, TAB, WAITING, WINDOW, button, button_colors,
-            close_button, covering, placed, rgb, shown, sized, spawn_shade, spinner, tinted,
+            close_button, covering, placed, rgb, shown, sized, spawn_shade, tinted,
         },
         notice::Notices,
         pause::Pause,
+        waiting::waiting_mark,
     },
     belongings::{self, Belongings},
     shelf::{GAME_TABS, MENU_TABS, Order, Shelf, Tab},
@@ -269,7 +270,7 @@ fn fill(window: &mut ChildSpawnerCommands, page: Page) {
             justify_content: JustifyContent::Center,
             ..room
         },
-        children![spinner(46.0, WAITING)],
+        children![waiting_mark(50.0, WAITING)],
     ));
     spawn_footer(window);
 }
