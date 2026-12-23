@@ -3,8 +3,9 @@
 //! every lobby that the player opens. Everything above the lobby service is the real thing:
 //! the host is a second game without a window, and all of them only exchange packets. With
 //! `--demo-outfits` everybody has clothes of their own, and with `--demo-voices` the guests
-//! talk and the player has a microphone that speaks by itself. For the
-//! [`monkey`](super::monkey) everybody comes and goes as they like.
+//! talk and the player has a microphone that speaks by itself. The guests open crates now and
+//! then, and some get something at the end of a game. For the [`monkey`](super::monkey) everybody
+//! comes and goes as they like.
 
 use super::monkey;
 use crate::map::scene::load_ground;
@@ -23,12 +24,16 @@ use fps_controller::{
             GAME_VERSION, HostKind, Lobbies, LobbyEvent, LobbyInfo, LobbyState, Search, Visibility,
             key,
         },
+        loot::Loot,
         movement::OwnMovement,
         outfit::Worn,
-        packet::{CHANNEL_FROM_HOST, Delivery, HostPacket, PlayerId},
+        packet::{
+            CHANNEL_FROM_HOST, CHANNEL_TO_HOST, ClientPacket, Delivery, HostPacket, PlayerId,
+        },
         round::{Effect, Round},
         tables::{MAPS, MODES, ModeKind, net_map},
-        transport::{Connection, Incoming, Link, MemoryLink, MemoryLobby, PORTRAIT},
+        transport::{Connection, Incoming, Link, MemoryLink, MemoryLobby, PORTRAIT, signed},
+        wire::Blob,
     },
     online::{
         Online, OnlineNews, OnlinePlugin,
@@ -62,6 +67,8 @@ const FRIENDS: [(PlayerId, &str); 3] = [
     (12, "Sandy (example, not real)"),
     (13, "Shelly (example, not real)"),
 ];
+/// The guest whom the player knows from Steam.
+const ACQUAINTANCE: PlayerId = GUESTS[0].0;
 /// Seconds between the arrivals of two guests.
 const ARRIVALS: f64 = 1.5;
 /// How restless players are, in seconds on average: until one of the guests leaves, until
@@ -118,6 +125,12 @@ pub const COLORS: [&str; 12] = [
     "black",
     "golden",
 ];
+
+/// A crate, and what comes out of one instead of every so many remarks.
+const CRATE: i32 = 1000;
+const CRATES: u32 = 4;
+/// Seconds after the end of a game in which Steam gives somebody something.
+const GIFTS: f64 = 8.0;
 
 const REMARKS: [&str; 6] = [
     "hello",
@@ -190,6 +203,25 @@ fn rarely(average: f64) -> f64 {
     }
 }
 
+/// Something out of a drawer of the [`WARDROBE`], and what makes this copy of it special.
+fn draw(dice: &mut fastrand::Rng, (first, count): (i32, i32)) -> (i32, String) {
+    let mut tags = format!("color:{}", COLORS[dice.usize(..COLORS.len())]);
+    if dice.u32(..4) == 0 {
+        tags += &format!(";shiny:{:.2}", dice.f32());
+    }
+    if dice.u32(..4) == 0 {
+        tags += ";brand:crab";
+    }
+    (first + dice.i32(0..count), tags)
+}
+
+/// Something that nobody expects.
+fn surprise() -> (i32, String) {
+    let mut dice = fastrand::Rng::new();
+    let drawer = dice.usize(..WARDROBE.len());
+    draw(&mut dice, WARDROBE[drawer])
+}
+
 /// Gives somebody other clothes. Without the monkey they are the same in every run.
 fn dress(lobby: &MemoryLobby, player: PlayerId) {
     let mut dice = if monkey::is_wanted() {
@@ -200,17 +232,10 @@ fn dress(lobby: &MemoryLobby, player: PlayerId) {
         return;
     };
     let mut items = Vec::new();
-    for (first, count) in WARDROBE {
+    for drawer in WARDROBE {
         // Nobody has something at every place.
         if dice.u32(..3) > 0 {
-            let mut tags = format!("color:{}", COLORS[dice.usize(..COLORS.len())]);
-            if dice.u32(..4) == 0 {
-                tags += &format!(";shiny:{:.2}", dice.f32());
-            }
-            if dice.u32(..4) == 0 {
-                tags += ";brand:crab";
-            }
-            items.push((first + dice.i32(0..count), tags));
+            items.push(draw(&mut dice, drawer));
         }
     }
     let items: Vec<_> = items.iter().map(|(item, tags)| (*item, &**tags)).collect();
@@ -456,6 +481,10 @@ impl Lobbies for Demo {
         FRIENDS.map(|(id, name)| (id, name.into())).into()
     }
 
+    fn knows(&self, player: PlayerId) -> bool {
+        player == ACQUAINTANCE
+    }
+
     fn invite(&mut self, _: PlayerId) -> bool {
         self.visit.is_some()
     }
@@ -539,6 +568,17 @@ impl Link for Demo {
     fn outfits(&mut self) -> Vec<(PlayerId, Option<Vec<Worn>>)> {
         let visit = self.visit.as_mut();
         visit.map(|visit| visit.link.outfits()).unwrap_or_default()
+    }
+
+    fn read_crate(&mut self, owner: PlayerId, list: Vec<u8>) {
+        if let Some(visit) = &mut self.visit {
+            visit.link.read_crate(owner, list);
+        }
+    }
+
+    fn crates(&mut self) -> Vec<(PlayerId, Vec<Loot>)> {
+        let visit = self.visit.as_mut();
+        visit.map(|visit| visit.link.crates()).unwrap_or_default()
     }
 }
 
@@ -797,6 +837,7 @@ struct Guest {
     next_press: f64,
     next_swing: f64,
     portrait_at: f64,
+    gift_at: f64,
     has_left: bool,
 }
 
@@ -893,6 +934,7 @@ impl Guest {
             next_remark: now + 6.0 + 20.0 * fastrand::f64(),
             next_press: now,
             next_swing: now + 3.0,
+            gift_at: f64::INFINITY,
             has_left: false,
         }
     }
@@ -914,7 +956,7 @@ impl Guest {
         let news = self.client.update(now, &mut self.link, &incoming, own);
         self.client.fixed_step(step);
         for item in news {
-            self.follow(item);
+            self.follow(now, item);
         }
         if let Some(mouth) = &mut self.mouth {
             let eyes = self.body.map(|body| body.position);
@@ -924,7 +966,7 @@ impl Guest {
         self.think(now);
     }
 
-    fn follow(&mut self, news: News) {
+    fn follow(&mut self, now: f64, news: News) {
         let me = self.link.me();
         match news {
             News::LoadMap { map, .. } => {
@@ -941,6 +983,9 @@ impl Guest {
                 self.stand(position);
             }
             News::Round(Effect::Died { player, .. }) if player == me => self.body = None,
+            News::Round(Effect::Winner { .. }) if fastrand::bool() => {
+                self.gift_at = now + GIFTS * fastrand::f64();
+            }
             News::Left(_) => self.has_left = true,
             _ => {}
         }
@@ -1013,8 +1058,44 @@ impl Guest {
         }
         if now >= self.next_remark {
             self.next_remark = now + 15.0 + 40.0 * fastrand::f64();
-            let remark = REMARKS[fastrand::usize(..REMARKS.len())];
-            self.client.say(&mut self.link, remark);
+            if fastrand::u32(..CRATES) == 0 {
+                self.open_crate();
+            } else {
+                let remark = REMARKS[fastrand::usize(..REMARKS.len())];
+                self.client.say(&mut self.link, remark);
+            }
         }
+        if now >= self.gift_at {
+            self.gift_at = f64::INFINITY;
+            self.get_gift();
+        }
+    }
+
+    /// What the original tells the others after its player has opened a crate
+    /// (`ClientSend.SendReceivedDrop` `0x1263B00`).
+    fn open_crate(&mut self) {
+        let (item, tags) = surprise();
+        let list = signed(self.link.me(), &[(CRATE, ""), (item, &tags)]);
+        self.tell(&ClientPacket::SerializedDrop { drop: Blob(list) });
+    }
+
+    /// What it tells them about everything else that Steam gives (`ClientSend.ReceivedDrop`
+    /// `0x1262F90`).
+    fn get_gift(&mut self) {
+        let (item_definition, tags) = surprise();
+        let pairs = tags.split(';').filter_map(|tag| tag.split_once(':'));
+        let pairs = pairs.map(|(name, value)| (name.to_owned(), value.to_owned()));
+        self.tell(&ClientPacket::ReceivedDrop {
+            item_definition,
+            attributes: pairs.collect(),
+        });
+    }
+
+    /// This program itself never sends such packets, so its [`Client`] has no way to do so.
+    fn tell(&mut self, packet: &ClientPacket) {
+        let host = self.link.owner();
+        let message = packet.encode();
+        let delivery = packet.delivery();
+        self.link.send(host, CHANNEL_TO_HOST, delivery, &message);
     }
 }
