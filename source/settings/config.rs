@@ -372,6 +372,20 @@ pub struct GameSettings {
     /// Set when Video -> Resolution "Apply" is clicked so resizing only happens on Apply.
     #[serde(skip)]
     pub pending_resolution_apply: bool,
+    #[serde(skip)]
+    pub audience: Audience,
+}
+
+/// Who is at this program. The random player goes through the settings, too, and what it does
+/// there is not what the user wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Audience {
+    #[default]
+    Player,
+    /// Nobody plays: a tour takes pictures. The file of the settings stays as it is.
+    Tour,
+    /// Nobody sees or hears anything either.
+    Nobody,
 }
 
 impl Default for GameSettings {
@@ -412,6 +426,7 @@ impl Default for GameSettings {
             deaf: false,
 
             pending_resolution_apply: false,
+            audience: Audience::Player,
         }
     }
 }
@@ -439,6 +454,9 @@ impl GameSettings {
 
     /// `CurrentSettings.volume` (`0x1053D20`): `volume / 10.0`.
     pub fn master_volume(&self) -> f32 {
+        if self.audience == Audience::Nobody {
+            return 0.0;
+        }
         (self.volume as f32 / 10.0).clamp(0.0, 1.0)
     }
 
@@ -524,8 +542,15 @@ impl GameSettings {
         Self::default()
     }
 
+    /// Where changes are kept.
+    fn file(&self) -> Option<PathBuf> {
+        (self.audience == Audience::Player).then(Self::settings_path)
+    }
+
     pub fn save(&self) {
-        let path = Self::settings_path();
+        let Some(path) = self.file() else {
+            return;
+        };
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -535,8 +560,13 @@ impl GameSettings {
     }
 
     pub fn reset_to_defaults(&mut self) {
-        *self = Self::default();
-        let _ = fs::remove_file(Self::settings_path());
+        *self = Self {
+            audience: self.audience,
+            ..Self::default()
+        };
+        if let Some(path) = self.file() {
+            let _ = fs::remove_file(path);
+        }
     }
 
     pub fn apply_to_fps(&self, fps: &mut FpsSettings) {
@@ -625,7 +655,7 @@ fn apply_video_settings(
             || a == "--fx-preview"
             || a == "--lobby-preview"
     });
-    if preview_mode {
+    if preview_mode || settings.audience != Audience::Player {
         return;
     }
     let Ok(mut win) = windows.single_mut() else {
@@ -870,6 +900,19 @@ mod tests {
         assert_eq!(s.music, 5);
         assert!((s.master_volume() - 0.7).abs() < 1e-6);
         assert!((s.music_volume() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn automatic_runs_keep_nothing_and_make_no_noise() {
+        let mut settings = GameSettings::default();
+        assert!(settings.file().is_some());
+        for audience in [Audience::Tour, Audience::Nobody] {
+            settings.audience = audience;
+            settings.reset_to_defaults();
+            assert_eq!(settings.audience, audience);
+            assert_eq!(settings.file(), None);
+        }
+        assert_eq!(settings.master_volume(), 0.0);
     }
 
     #[test]

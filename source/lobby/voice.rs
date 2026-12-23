@@ -182,7 +182,7 @@ fn listen(
     }
 }
 
-/// A tour presses no keys. This changes nothing in the file of the settings.
+/// A tour presses no keys.
 fn speak_freely(mut settings: ResMut<GameSettings>) {
     settings.mic_setting = MIC_BY_VOICE;
 }

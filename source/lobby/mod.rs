@@ -28,6 +28,7 @@ use crate::{
     AppMode,
     map::explorer::{MapPickerState, PauseMenuState, close_map_picker},
     settings::ui::{SettingsUiState, close_settings},
+    ui::fade::is_preview_run,
 };
 use bevy::{
     input::InputSystems,
@@ -37,7 +38,7 @@ use bevy::{
 };
 use fps_controller::{
     online::{Online, OnlineSystems},
-    settings::GameSettings,
+    settings::{Audience, GameSettings},
 };
 use kit::NeedsPointer;
 use pause::Pause;
@@ -157,8 +158,9 @@ pub fn install(app: &mut App) {
     if preview::is_wanted() || monkey::is_wanted() {
         pace::install(app);
     }
-    if is_hidden() {
-        app.add_systems(Startup, stay_silent);
+    if audience() != Audience::Player {
+        let mut settings = app.world_mut().resource_mut::<GameSettings>();
+        settings.audience = audience();
     }
     let order = (
         WindowInput::Notices,
@@ -191,10 +193,14 @@ pub fn is_hidden() -> bool {
     monkey::is_wanted() || std::env::args_os().any(|arg| arg == "--hidden")
 }
 
-/// Nobody listens to it either. This changes nothing in the file of the settings.
-fn stay_silent(mut settings: ResMut<GameSettings>) {
-    settings.volume = 0;
-    settings.fullscreen = false;
+fn audience() -> Audience {
+    if is_hidden() {
+        Audience::Nobody
+    } else if is_preview_run() {
+        Audience::Tour
+    } else {
+        Audience::Player
+    }
 }
 
 #[cfg(test)]

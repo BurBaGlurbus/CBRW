@@ -135,7 +135,8 @@ impl UiFadeIn {
     }
 }
 
-fn is_preview_run() -> bool {
+/// The program was started for pictures and ends by itself.
+pub fn is_preview_run() -> bool {
     std::env::args_os().any(|s| {
         s == "--dorm-preview"
             || s == "--menu-preview"
