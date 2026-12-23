@@ -9,7 +9,7 @@
 use crate::controller::{FpsCamera, FpsSettings};
 use bevy::{
     audio::{GlobalVolume, Volume},
-    light::{PointLightShadowMap, ShadowFilteringMethod},
+    light::ShadowFilteringMethod,
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
@@ -525,14 +525,6 @@ impl GameSettings {
         }
     }
 
-    pub fn point_shadow_map_size(&self) -> usize {
-        match self.shadow_resolution {
-            0 => 256,
-            1 | 2 => 512,
-            _ => 1024,
-        }
-    }
-
     /// `UpdateShadowDistance` (`0x1053170`): 40 m for each step, so there are no shadows with "Low".
     pub fn shadow_max_distance(&self) -> f32 {
         self.shadow_distance as f32 * 40.0
@@ -642,10 +634,6 @@ impl GameSettings {
     }
 }
 
-/// Marker for fill lights that should never have dynamic shadow maps forced on by settings.
-#[derive(Component)]
-pub struct NoDynamicShadow;
-
 /// Marker on any 3D camera whose field of view and shadow filter should track `GameSettings`
 /// live. What the settings do with its finished picture is in `source/effect/picture`.
 ///
@@ -666,7 +654,7 @@ impl Default for ManagedGraphicsCamera {
 }
 
 /// Plugin that loads `GameSettings`, syncs it to `FpsSettings`, `GlobalVolume`, `Window`,
-/// cameras, and lights, and runs the `Max FPS` frame-rate limiter when VSync is off.
+/// and cameras, and runs the `Max FPS` frame-rate limiter when VSync is off.
 pub struct SettingsPlugin;
 
 impl Plugin for SettingsPlugin {
@@ -747,12 +735,9 @@ fn apply_video_settings(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_graphics_settings(
     mut commands: Commands,
     settings: Res<GameSettings>,
-    mut point_shadow_map: Option<ResMut<PointLightShadowMap>>,
-    mut point_lights: Query<&mut PointLight, Without<NoDynamicShadow>>,
     mut cameras: Query<(
         Entity,
         Ref<ManagedGraphicsCamera>,
@@ -760,23 +745,9 @@ fn apply_graphics_settings(
         Option<&FpsCamera>,
     )>,
 ) {
-    let dirty = settings.is_changed()
-        || cameras.iter().any(|(_, m, _, _)| m.is_added())
-        || point_lights.iter_mut().any(|l| l.is_added());
+    let dirty = settings.is_changed() || cameras.iter().any(|(_, m, _, _)| m.is_added());
     if !dirty {
         return;
-    }
-
-    if let Some(ref mut map) = point_shadow_map {
-        let want = settings.point_shadow_map_size();
-        if map.size != want {
-            map.size = want;
-        }
-    }
-
-    let shadows_on = settings.shadow_quality > 0;
-    for mut light in &mut point_lights {
-        light.shadow_maps_enabled = shadows_on;
     }
 
     for (entity, managed, mut proj, fps_cam) in &mut cameras {

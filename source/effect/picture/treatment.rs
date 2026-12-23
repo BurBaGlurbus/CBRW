@@ -20,8 +20,8 @@ use fps_controller::{online::view::View, settings::GameSettings};
 
 /// Which of the original's cameras it stands for.
 ///
-/// The profile "GamePP" with its bloom, its occlusion and its motion blur is there for the eyes and
-/// the stage: the object "Managers" brings it along from the menu into every scene
+/// The profile "GamePP" with its bloom, its occlusion and its motion blur is there for all of
+/// them but the last: the object "Managers" brings it along from the menu into every scene
 /// (`Object.DontDestroyOnLoad` in its `Awake` `0xDE02B0`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[require(Treatment, Still)]
@@ -32,11 +32,11 @@ pub enum Lens {
     /// The cameras of the menu and the win screen, where the profile "LobbyPP" adds a depth of
     /// field.
     Stage,
+    /// Shows colours as they were drawn. The original has nothing like it, only checks do.
+    Bare,
     /// The camera of the window in which one thing is looked at ("Camera (1)" #296 of `level0`).
     /// It only has the profile "Cinematic", and the player's settings do not reach that.
     Showcase,
-    /// Shows colours as they were drawn. The original has nothing like it, only checks do.
-    Bare,
 }
 
 /// What is done with the picture of a camera.
@@ -249,7 +249,7 @@ pub fn follow(
         let msaa = match eye.lens {
             // The original draws this one into a texture with one sample.
             Lens::Showcase => Msaa::Off,
-            _ => usual,
+            Lens::Eyes | Lens::Stage | Lens::Bare => usual,
         };
         let wants_change = *eye.msaa != msaa || eye.has_motion != treatment.is_smeared;
         let size = eye.camera.physical_target_size().unwrap_or_default();
