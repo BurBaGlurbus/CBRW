@@ -9,6 +9,10 @@
 //! uses by default reads it. While none does, the program reads the mixer itself. So the sounds
 //! go on in time, and the next device does not begin with everything that nobody has heard.
 
+use super::{
+    filters::Edge,
+    listener::{self, Ears, Hearing},
+};
 use bevy::{
     audio::{GlobalVolume, PlaybackMode},
     prelude::*,
@@ -61,10 +65,13 @@ struct Desk {
     is_open: AtomicBool,
     /// A device has asked for them since the last look.
     is_read: AtomicBool,
+    /// Higher tones than this, in Hz, are hardly heard.
+    edge: Edge,
 }
 
 struct Sounds {
     mixed: MixerSource,
+    ears: Ears,
     /// They have been read up to this moment.
     moment: Instant,
 }
@@ -73,14 +80,17 @@ impl Sounds {
     fn mix(&mut self, block: &mut [f32; BLOCK]) {
         // The mixer has nothing to give while nobody plays.
         block.fill_with(|| self.mixed.next().unwrap_or_default());
+        self.ears.hear(block);
     }
 }
 
 impl Desk {
     fn new(rate: NonZeroU32) -> Self {
         let (mixer, mixed) = mixer(STEREO, rate);
+        let edge = listener::clear();
         let sounds = Sounds {
             mixed,
+            ears: Ears::new(edge.clone(), rate),
             moment: Instant::now(),
         };
         Self {
@@ -89,6 +99,7 @@ impl Desk {
             rate,
             is_open: AtomicBool::new(false),
             is_read: AtomicBool::new(false),
+            edge,
         }
     }
 
@@ -407,7 +418,8 @@ pub fn open(app: &mut App, is_silent: bool) {
     } else {
         Loudspeaker::new(usual_rate(), keep_open)
     };
-    app.insert_resource(loudspeaker);
+    app.insert_resource(Hearing(loudspeaker.0.edge.clone()))
+        .insert_resource(loudspeaker);
 }
 
 #[cfg(test)]
