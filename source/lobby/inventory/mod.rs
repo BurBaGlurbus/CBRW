@@ -11,6 +11,7 @@ mod text;
 use bevy::prelude::*;
 
 pub use choice::ChoiceSystems;
+pub use page::spawn_in_pause;
 pub use shelf::Shelf;
 
 pub fn install(app: &mut App) {

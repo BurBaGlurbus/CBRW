@@ -806,6 +806,34 @@ mod tests {
         );
     }
 
+    /// The others see somebody who changes in the lobby in the new clothes.
+    #[test]
+    fn the_host_hears_of_other_clothes_once() {
+        let lobby = MemoryLobby::recorded();
+        let mut host = lobby.join(HOST, "Host");
+        let mut link = lobby.join(ME, "Me");
+        let mut client = Client::new(0.0, &link, false);
+        let map = HostPacket::LoadMap { map: 14, mode: 4 };
+        host.send(ME, CHANNEL_FROM_HOST, map.delivery(), &map.encode());
+        let mut tell = |now| {
+            let incoming = link.receive();
+            client.update(now, &mut link, &incoming, None);
+            let sent = lobby.take_sent().into_iter().filter(|sent| sent.from == ME);
+            let packets = sent.filter_map(|sent| ClientPacket::decode(&sent.bytes).ok());
+            let lists = packets.filter_map(|packet| match packet {
+                ClientPacket::SerializedInventory { inventory } => Some(inventory.0),
+                _ => None,
+            });
+            lists.collect::<Vec<_>>()
+        };
+        tell(0.1);
+        for hat in [205, 216] {
+            lobby.dress(ME, &[(hat, "")]);
+            assert_eq!(tell(0.2), [signed(ME, &[(hat, "")])]);
+            assert!(tell(0.3).is_empty());
+        }
+    }
+
     /// What a player who has just come in notices of packets about items.
     struct Listener {
         host: MemoryLink,

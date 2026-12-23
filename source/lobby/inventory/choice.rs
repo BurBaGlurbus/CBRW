@@ -2,6 +2,7 @@
 
 use super::super::{
     demo,
+    pause::Pause,
     service::{Service, ServiceNews},
 };
 use crate::AppMode;
@@ -58,15 +59,21 @@ fn has_entered_lobby(mut news: MessageReader<ServiceNews>) -> bool {
     news.any(|ServiceNews(event)| matches!(event, LobbyEvent::Entered(_)))
 }
 
-/// Steam signs a list of it, which the others in a lobby can read.
-fn tell(service: Res<Service>, wardrobe: Res<Wardrobe>) {
-    if let Some(service) = service.get() {
+/// Steam signs a list of it, which the others in a lobby can read. They see what this player has
+/// changed there when the page is closed (`UpdateInventoryInGame.OnDisable` `0x17F40F0`).
+fn tell(service: Res<Service>, wardrobe: Res<Wardrobe>, pause: Res<Pause>) {
+    if let Some(service) = service.get()
+        && *pause != Pause::Inventory
+    {
         service.lock().wear(wardrobe.choice());
     }
 }
 
 pub fn install(app: &mut App) {
     let is_new = resource_changed::<Wardrobe>;
+    let has_to_know = is_new
+        .or_eager(resource_changed::<Service>)
+        .or_eager(resource_changed::<Pause>);
     app.init_resource::<Wardrobe>()
         .add_systems(
             OnEnter(AppMode::Menu),
@@ -77,7 +84,7 @@ pub fn install(app: &mut App) {
             (
                 read.run_if(is_real).run_if(has_entered_lobby),
                 save.run_if(is_real).run_if(is_new),
-                tell.run_if(is_new.or_eager(resource_changed::<Service>)),
+                tell.run_if(has_to_know),
             )
                 .chain(),
         );

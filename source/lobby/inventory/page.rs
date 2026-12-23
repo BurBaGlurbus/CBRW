@@ -241,6 +241,12 @@ fn open(mut commands: Commands) {
         .with_children(|window| fill(window, Page::Menu));
 }
 
+/// The same window in place of the pause menu of a lobby, over its dark ground.
+pub fn spawn_in_pause(root: &mut ChildSpawnerCommands) {
+    root.spawn(window(Page::Game))
+        .with_children(|window| fill(window, Page::Game));
+}
+
 /// Everything but the things themselves.
 fn fill(window: &mut ChildSpawnerCommands, page: Page) {
     spawn_tabs(window, page);

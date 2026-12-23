@@ -367,6 +367,7 @@ impl Demo {
             let stacks = ids.into_iter().filter_map(samples::find);
             let worn: Vec<_> = stacks.map(|stack| (stack.item, stack.tags)).collect();
             let worn: Vec<_> = worn.iter().map(|(item, tags)| (*item, &**tags)).collect();
+            info!("The others see {worn:?} on this player");
             visit.lobby.dress(ME, &worn);
         }
     }
@@ -517,7 +518,8 @@ impl Lobbies for Demo {
 
     /// The clothes of `--demo-outfits` stay until this player has chosen some.
     fn wear(&mut self, choice: Choice) {
-        if self.choice.is_some() || !choice.is_empty() {
+        let is_new = self.choice != Some(choice);
+        if is_new && (self.choice.is_some() || !choice.is_empty()) {
             self.choice = Some(choice);
             self.dress();
         }

@@ -596,8 +596,8 @@ const HONOURS: &[Step] = &[
     Picture("winner-dorm"),
 ];
 
-/// The page with the player's things beside the figure of the main menu. The star stands behind the
-/// name of every thing.
+/// The page with the player's things beside the figure of the main menu, and in a lobby. The star
+/// stands behind the name of every thing.
 const BELONGINGS: &[Step] = &[
     Wait(1.0),
     Do(|world| open(world, Panel::Inventory)),
@@ -650,6 +650,43 @@ const BELONGINGS: &[Step] = &[
     }),
     Wait(3.0),
     Picture("things-closed"),
+    Do(|world| {
+        world.write_message(Travel::Join {
+            lobby: demo::LOBBY,
+            agreed: false,
+        });
+    }),
+    Until("the dorm", in_scene),
+    Wait(10.0),
+    Do(|world| *world.resource_mut::<Pause>() = Pause::Menu),
+    Wait(0.5),
+    Picture("things-pause"),
+    Click("Inventory"),
+    Wait(0.8),
+    Picture("things-lobby"),
+    Click("Back"),
+    Wait(0.5),
+    Point("Cool Backpack\u{e004}"),
+    Wait(1.2),
+    Picture("things-lobby-details"),
+    Click("Cool Backpack\u{e004}"),
+    Wait(0.4),
+    Picture("things-lobby-menu"),
+    Click("Equip"),
+    Wait(0.6),
+    Picture("things-lobby-worn"),
+    // The others see it from now on.
+    Click("exit"),
+    Wait(0.5),
+    Picture("things-lobby-closed"),
+    Click("Inventory"),
+    Wait(0.5),
+    Do(|world| escape(world, ButtonState::Pressed)),
+    Wait(0.2),
+    Do(|world| escape(world, ButtonState::Released)),
+    Until("the pause menu", |world| {
+        *world.resource::<Pause>() == Pause::Menu
+    }),
 ];
 
 /// The same when Steam does not answer.
@@ -1113,6 +1150,11 @@ fn find(world: &mut World, what: &str) -> Option<Vec2> {
     let is_it = |text: &Caption| text.spans.iter().any(|(words, _)| words == what);
     let text = texts.iter(world).find(|(text, _)| is_it(text));
     text.map(|(_, place)| place.translation / scale)
+}
+
+/// A key that is only pressed once has to come from the window.
+fn escape(world: &mut World, state: ButtonState) {
+    monkey::hold(world, InputBind::Key(KeyCode::Escape), state);
 }
 
 fn hold(world: &mut World, key: KeyCode, is_held: bool) {
