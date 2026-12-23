@@ -180,7 +180,7 @@ pub fn install(app: &mut App) {
     if preview::is_wanted() || monkey::is_wanted() || pace::is_wanted() {
         pace::install(app);
     }
-    if is_hidden() || is_preview_run() {
+    if is_hidden() || is_preview_run() || pace::is_wanted() {
         let mut settings = app.world_mut().resource_mut::<GameSettings>();
         settings.is_automatic = true;
         end_with_the_first_panic(app);
