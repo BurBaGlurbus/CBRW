@@ -40,15 +40,16 @@ fn gloss(normal: vec3<f32>, to_eye: vec3<f32>) -> vec3<f32> {
 }
 
 // Nothing is seen where one looks straight at the surface, and everything where one looks along
-// it. Whatever is brighter than white only makes the bloom stronger.
+// it. Between the corners the original takes the direction of the surface as it comes, which is
+// shorter than one, so that the large faces of a dome are less clear in their middle. Whatever is
+// brighter than white only makes the bloom stronger.
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let to_eye = normalize(view.world_position - in.world_position.xyz);
-    let normal = normalize(in.world_normal);
-    let aside = clamp(1.0 - dot(normal, to_eye), 0.0, 1.0);
+    let aside = clamp(1.0 - dot(in.world_normal, to_eye), 0.0, 1.0);
     let alpha = aside * aside;
     let picture = textureSample(pattern, pattern_sampler, in.uv + globals.time * SPEED);
     let color = shield.color.rgb * dot(picture.rgb, GREY) + shield.rim.rgb * alpha
-        + gloss(normal, to_eye);
+        + gloss(normalize(in.world_normal), to_eye);
     return finish(vec4<f32>(color * alpha, alpha));
 }

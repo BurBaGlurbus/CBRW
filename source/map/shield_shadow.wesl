@@ -11,7 +11,7 @@ import CBRW::light::holes::is_open;
 @fragment
 fn fragment(in: VertexOutput) {
     let to_eye = normalize(eye.xyz - in.world_position.xyz);
-    let aside = clamp(1.0 - dot(normalize(in.world_normal), to_eye), 0.0, 1.0);
+    let aside = clamp(1.0 - dot(in.world_normal, to_eye), 0.0, 1.0);
     if (is_open(aside * aside, in.position.xy)) {
         discard;
     }

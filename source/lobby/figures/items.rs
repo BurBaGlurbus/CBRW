@@ -8,7 +8,7 @@ use super::{
     outline::{Lines, closed},
 };
 use crate::lobby::is_online;
-use bevy::{camera::visibility::NoFrustumCulling, light::NotShadowCaster, prelude::*};
+use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 use fps_controller::online::{
     combat::Snowball,
     modes::crab_attacks::{FireBall, Mark, Ring},
@@ -58,14 +58,9 @@ fn show_attacks(
     let flying = snowballs.iter().map(|entity| (entity, &things.snowball));
     let burning = fire_balls.iter().map(|entity| (entity, &things.fire_ball));
     let growing = rings.iter().map(|entity| (entity, &things.ring));
-    for (entity, parts) in flying.chain(burning).chain(growing) {
+    let lying = marks.iter().map(|entity| (entity, &things.mark));
+    for (entity, parts) in flying.chain(burning).chain(growing).chain(lying) {
         models.hang(parts, &mut commands, entity);
-        commands.entity(entity).try_insert(Shown);
-    }
-    for entity in &marks {
-        for mesh in models.hang(&things.mark, &mut commands, entity) {
-            commands.entity(mesh).insert(NotShadowCaster);
-        }
         commands.entity(entity).try_insert(Shown);
     }
 }
