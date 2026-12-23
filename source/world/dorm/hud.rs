@@ -1,5 +1,6 @@
 //! Positions use the reference recording's 1440p canvas, anchored to edges or center.
 use super::*;
+use crate::lobby::kit::black;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 #[derive(Component)]
@@ -78,13 +79,16 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
         [238, 395, 40, 49],
     ]
     .map(|r| glyph(&mut images, &face, r));
+    // Behind an item it is half as bright, and the lower quarter of that box fades away.
+    let shade = |row: i32| {
+        let strength = ((63.5 - row as f32) / 16.).min(1.);
+        (black(0.502 * strength).alpha() * 255.).round() as u8
+    };
     let fade = rgba(
         &mut images,
         1,
         64,
-        (0..64)
-            .flat_map(|i| [0, 0, 0, ((63 - i) * 12).min(137) as u8])
-            .collect(),
+        (0..64).flat_map(|row| [0, 0, 0, shade(row)]).collect(),
     );
 
     commands
@@ -201,7 +205,8 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
                     s.spawn((
                         rect(137. - w, 10., w, 21.),
                         ImageNode {
-                            color: Color::srgba(1., 1., 1., if selected { 1. } else { 0.48 }),
+                            // Half of white over the colours of the wall, mixed as light.
+                            color: Color::srgba(1., 1., 1., if selected { 1. } else { 0.4 }),
                             ..ImageNode::new(digits[i].clone())
                         },
                     ));

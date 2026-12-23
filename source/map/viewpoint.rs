@@ -18,12 +18,17 @@ impl Viewpoint {
     fn read(text: &str) -> Option<Self> {
         let numbers: Option<Vec<f32>> = text.split(',').map(|part| part.parse().ok()).collect();
         let [x, y, z, yaw, pitch, fov] = numbers?.try_into().ok()?;
-        let turn = Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0);
         Some(Self {
-            place: Transform::from_xyz(x, y, z).with_rotation(turn),
+            place: place([x, y, z], yaw, pitch),
             fov: fov.to_radians(),
         })
     }
+}
+
+/// Where a camera stands and how it looks, with the angles of `--from`.
+pub fn place(at: [f32; 3], yaw: f32, pitch: f32) -> Transform {
+    let turn = Quat::from_euler(EulerRot::YXZ, yaw.to_radians(), pitch.to_radians(), 0.0);
+    Transform::from_translation(at.into()).with_rotation(turn)
 }
 
 fn stand_there(
