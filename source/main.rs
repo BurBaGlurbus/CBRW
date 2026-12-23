@@ -95,6 +95,7 @@ fn main() -> std::io::Result<()> {
         ui::writing::install(&mut app);
         ui::fade::install(&mut app);
         ui::hover::install(&mut app);
+        ui::list::install(&mut app);
         ui::menu::install(&mut app)?;
         world::dorm::install(&mut app)?;
         settings::ui::install(&mut app);

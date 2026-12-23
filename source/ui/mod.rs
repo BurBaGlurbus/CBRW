@@ -4,6 +4,7 @@ pub mod caption;
 pub mod copies;
 pub mod fade;
 pub mod hover;
+pub mod list;
 pub mod menu;
 pub mod shaders;
 mod snow;

@@ -513,6 +513,23 @@ pub(super) struct Stamp {
 }
 
 impl Layout<'_> {
+    /// Where each line begins, how high it stands, and how long it is.
+    pub fn rows(&self) -> Vec<[f32; 3]> {
+        let rows = self.letters.chunk_by(|(_, one), (_, next)| one.y == next.y);
+        let rows = rows.map(|row| {
+            let (_, start) = &row[0];
+            let last = row.iter().rfind(|(letter, _)| !letter.is_space);
+            let end = last.map_or(start.x, |(letter, place)| place.x + letter.advance);
+            [start.x, start.y, end - start.x]
+        });
+        rows.collect()
+    }
+
+    /// The size of its letters, which can be smaller than somebody has asked for.
+    pub fn letter_size(&self) -> f32 {
+        self.letter_size
+    }
+
     /// All letters that come from the pictures of the fonts.
     pub fn stamps(&self, fonts: &Fonts) -> Vec<Stamp> {
         let stamp = |(letter, start): &(Letter, Vec2)| {

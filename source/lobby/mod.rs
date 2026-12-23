@@ -2,7 +2,7 @@
 //! map to map, and everything that lies over the picture during a round. The rules and the
 //! messages are in the library (`net` and `online`).
 
-mod art;
+pub mod art;
 mod browser;
 mod chat;
 mod demo;
