@@ -31,7 +31,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 
 /// Pictures that the main menu uses as well: its name and size there, and ours.
 const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [

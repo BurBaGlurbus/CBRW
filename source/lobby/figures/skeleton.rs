@@ -8,6 +8,11 @@ use super::{
 use bevy::prelude::*;
 use fps_controller::net::convert::{rotation, vector};
 
+/// Every motion opens the mouth a little, although none of them says anything about it: Unity
+/// puts a human jaw to the middle of its muscle then. Without a motion it is at 87 degrees.
+/// [SA0 #603]
+const SLACK_JAW: f32 = 100.02;
+
 pub struct Skeleton<'a> {
     figure: &'a Figure,
     /// Every node as its parent sees it.
@@ -50,6 +55,14 @@ impl<'a> Skeleton<'a> {
         self.places[hips].rotation = back * rotation(stand.hips.rotation);
         for bone in 1..BONES {
             self.places[avatar.node(bone)].rotation = rotation(stand.turns[bone]);
+        }
+        self.open_mouth(SLACK_JAW);
+    }
+
+    /// Turns the lower jaw, in degrees about its x axis.
+    pub fn open_mouth(&mut self, angle: f32) {
+        if let Some(jaw) = self.figure.node("Jaw_lower") {
+            self.places[jaw].rotation = rotation(Quat::from_rotation_x(angle.to_radians()));
         }
     }
 

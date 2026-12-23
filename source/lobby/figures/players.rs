@@ -6,6 +6,7 @@ use super::{
     Backstage,
     eyes::Eyes,
     held::Hold,
+    jaw::Jaw,
     models::{Joint, Models, Part, Puppet, Workshop},
     moves::{Moves, Senses},
     outline::{Line, Lines},
@@ -56,6 +57,7 @@ pub struct Doll {
     moves: Moves,
     hold: Hold,
     eyes: Eyes,
+    jaw: Jaw,
     clothes: Clothes,
     team: Option<usize>,
     /// What the player is known to wear.
@@ -82,6 +84,7 @@ impl Doll {
             moves: Moves::default(),
             hold: Hold::new(models),
             eyes: Eyes::new(SIGHT, WIDEST_GLANCE),
+            jaw: Jaw::default(),
             clothes,
             team: None,
             outfit: None,
@@ -352,6 +355,11 @@ fn pose_dolls(
         doll.hold.follow(player.item, models, &mut commands, entity);
         doll.hold
             .step(seconds, player.body.pitch, models, &mut skeleton);
+        let now = time.elapsed_secs_f64();
+        let jaw = doll.jaw.step(seconds, now, online.voice(), model.0);
+        if let Some(angle) = jaw.filter(|_| round.rules().proximity_chat) {
+            skeleton.open_mouth(angle);
+        }
 
         let others = faces.iter().filter(|(id, _)| **id != model.0);
         let others = others.map(|(id, (place, _))| (*id, *place));

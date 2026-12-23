@@ -12,7 +12,7 @@ from import_fx import append_clip
 from unity_assets import BankLoader, Fields
 from unity_fonts import draw_font, read_font
 
-FORMAT = 5
+FORMAT = 6
 
 COMMON = "sharedassets0.assets"
 GAME = "sharedassets2.assets"
@@ -31,6 +31,7 @@ PICTURES = [
     (COMMON, 261, "Circle", "disc"),
     (COMMON, 368, "TickIcon", "tick"),
     (COMMON, 173, "MicIcon", "microphone"),
+    (COMMON, 191, "MicIconOff", "no_microphone"),
     (COMMON, 144, "GradientBottLong", "fade_down"),
     (COMMON, 393, "GradientLeft", "fade_left"),
     (COMMON, 339, "Jeff_icon", "player"),

@@ -1,4 +1,5 @@
-//! The crosshair, health, the clock, the player counters and the coloured edges of the screen.
+//! The crosshair, health, the own microphone, the clock, the player counters and the coloured
+//! edges of the screen.
 
 use super::{Every, approach, from_middle, from_right};
 use crate::{
@@ -28,6 +29,8 @@ const HEALTH: Color = rgb(0x40FF00);
 const RING: f32 = 85.0;
 /// `HollowCircle`: the ring is 51 of the 500 pixels wide.
 const RING_WIDTH: f32 = RING * 51.0 / 500.0;
+/// Width and height of the places for the ring and the microphone.
+const CORNER: f32 = 100.0;
 
 /// The edges of the screen are red after a hit and as long as little health is left
 /// (`VignetteController` `0xCD97A0`).
@@ -55,6 +58,14 @@ struct Health(f32);
 
 #[derive(Component)]
 struct HealthNumber;
+
+/// `MicIcon`: the place of the microphone, which a lobby without voice chat does not have.
+#[derive(Component)]
+struct MicrophonePlace(Every);
+
+/// Shows that somebody hears this player right now.
+#[derive(Component)]
+struct Microphone;
 
 #[derive(Component)]
 struct Clock {
@@ -89,7 +100,7 @@ pub fn spawn(hud: &mut ChildSpawnerCommands) {
     let gold = glass(rgb(0xFFE82A), 0.263);
     hud.spawn((HatGlow, edges(gold), Visibility::Hidden));
     spawn_crosshair(hud);
-    spawn_health(hud);
+    spawn_corner(hud);
     spawn_counters(hud);
 }
 
@@ -122,16 +133,39 @@ fn spawn_crosshair(hud: &mut ChildSpawnerCommands) {
     ));
 }
 
-/// The original has a microphone to the right of it. This program has no voice chat.
-fn spawn_health(hud: &mut ChildSpawnerCommands) {
-    let place = Node {
+/// `BottomRight/Tab0`: health and to the right of it the microphone.
+fn spawn_corner(hud: &mut ChildSpawnerCommands) {
+    let row = Node {
         top: auto(),
         bottom: unit(20.0),
+        justify_content: JustifyContent::FlexEnd,
+        ..from_right(20.0, 0.0, 2.0 * CORNER, CORNER)
+    };
+    hud.spawn((Pickable::IGNORE, row)).with_children(|row| {
+        spawn_health(row);
+        // It is there at first, too, until the script looks for the first time.
+        row.spawn((
+            MicrophonePlace(Every::after(0.5)),
+            Pickable::IGNORE,
+            sized(CORNER, CORNER),
+            children![(
+                Microphone,
+                Picture("microphone"),
+                Pickable::IGNORE,
+                sized(CORNER, CORNER),
+            )],
+        ));
+    });
+}
+
+fn spawn_health(row: &mut ChildSpawnerCommands) {
+    let place = Node {
+        position_type: PositionType::Relative,
         justify_content: JustifyContent::Center,
-        ..from_right(20.0, 0.0, 100.0, 100.0)
+        ..sized(CORNER, CORNER)
     };
     let ring = placed(7.5, 7.5, RING, RING);
-    hud.spawn((Pickable::IGNORE, place)).with_children(|place| {
+    row.spawn((Pickable::IGNORE, place)).with_children(|place| {
         place.spawn((
             Picture("thin_ring"),
             Pickable::IGNORE,
@@ -257,6 +291,29 @@ fn show_health(
     }
 }
 
+/// `MicIcon.SlowUpdate` `0x1711DA0`. It does not show that the key is held, only that
+/// somebody is near enough to hear it.
+fn show_microphone(
+    time: Res<Time<Real>>,
+    online: Res<Online>,
+    mut places: Query<(&mut MicrophonePlace, &mut Node)>,
+    mut icons: Query<&mut Visibility, With<Microphone>>,
+) {
+    let own = online.round().and_then(Round::own);
+    let is_heard = own.is_some_and(|own| own.alive) && online.voice().is_on_air();
+    for (mut place, mut node) in &mut places {
+        if !place.0.is_due(time.delta_secs()) {
+            continue;
+        }
+        if !online.client().rules().proximity_chat {
+            node.display = Display::None;
+        }
+        for mut icon in &mut icons {
+            icon.set_if_neq(shown(is_heard));
+        }
+    }
+}
+
 fn show_pain(
     time: Res<Time<Real>>,
     online: Res<Online>,
@@ -368,6 +425,7 @@ pub fn install(app: &mut App) {
         (
             show_ready_bar,
             show_health,
+            show_microphone,
             show_pain,
             show_hat_glow,
             turn_clock,

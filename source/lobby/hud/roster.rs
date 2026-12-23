@@ -58,19 +58,21 @@ struct Rows;
 #[derive(Component)]
 struct Count;
 
-/// What the host can do to a player.
+/// What somebody can do to another player. Only the host can send them away.
 #[derive(Component, Debug, Clone, Copy)]
 enum Action {
     Manage(PlayerId),
     Kick(PlayerId),
     Ban(PlayerId),
+    /// Only this player does not hear them any more, or hears them again.
+    Mute(PlayerId),
     /// A click beside the small window.
     Dismiss,
 }
 
-/// The small window for one player.
+/// The small window for one player, and its upper left corner.
 #[derive(Component)]
-struct Manager;
+struct Manager(Vec2);
 
 /// One line of the list.
 struct Row {
@@ -206,7 +208,7 @@ fn spawn_content(window: &mut ChildSpawnerCommands) {
 }
 
 /// `PlayerListing`.
-fn spawn_row(list: &mut ChildSpawnerCommands, row: &Row, can_manage: bool) {
+fn spawn_row(list: &mut ChildSpawnerCommands, row: &Row, is_other: bool) {
     let shade = if row.is_grey {
         rgb(0x808080)
     } else {
@@ -225,7 +227,8 @@ fn spawn_row(list: &mut ChildSpawnerCommands, row: &Row, can_manage: bool) {
             line.spawn((placed(495.0, 0.0, 195.0, 30.0), children![score]));
             let ping = text(&row.ping, 30.0);
             line.spawn((placed(700.0, 0.0, 122.0, 30.0), children![ping]));
-            if can_manage {
+            // The original offers it for oneself as well, where it does nothing.
+            if is_other {
                 line.spawn((
                     Action::Manage(row.player),
                     Picture("more"),
@@ -256,8 +259,7 @@ fn show(
                 .despawn_related::<Children>()
                 .with_children(|list| {
                     for row in &rows {
-                        let is_other = row.player != online.me();
-                        spawn_row(list, row, online.is_host() && is_other);
+                        spawn_row(list, row, row.player != online.me());
                     }
                 });
         }
@@ -277,10 +279,10 @@ fn act(
     mut online: ResMut<Online>,
     window: Single<&Window, With<PrimaryWindow>>,
     rosters: Query<Entity, With<Roster>>,
-    managers: Query<Entity, With<Manager>>,
+    managers: Query<(Entity, &Manager)>,
 ) {
     for action in presses.read() {
-        for manager in &managers {
+        for (manager, _) in &managers {
             commands.entity(manager).despawn();
         }
         match action {
@@ -288,9 +290,17 @@ fn act(
                 let units = 1080.0 / window.height();
                 let pointer = window.cursor_position().unwrap_or_default() * units;
                 let edge = Vec2::new(window.width() * units, 1080.0) - Vec2::from(MANAGER);
-                let name = online.link().name(player);
                 for roster in &rosters {
-                    spawn_manager(&mut commands, roster, player, &name, pointer.min(edge));
+                    let corner = pointer.min(edge);
+                    spawn_manager(&mut commands, roster, &online, player, corner);
+                }
+            }
+            Action::Mute(player) => {
+                let voice = online.voice_mut();
+                voice.mute(player, !voice.is_muted(player));
+                // The window stays and offers the opposite.
+                for (roster, (_, manager)) in rosters.iter().zip(&managers) {
+                    spawn_manager(&mut commands, roster, &online, player, manager.0);
                 }
             }
             Action::Kick(player) => {
@@ -308,17 +318,21 @@ fn act(
     }
 }
 
-/// `ManagePlayerListing`. The original can also mute a player here, which this program does
-/// not need without voice chat.
+/// `ManagePlayerListing`.
 fn spawn_manager(
     commands: &mut Commands,
     roster: Entity,
+    online: &Online,
     player: PlayerId,
-    name: &str,
     corner: Vec2,
 ) {
     let [width, height] = MANAGER;
-    let around = (Manager, ChildOf(roster), Action::Dismiss, covering());
+    let around = (
+        Manager(corner),
+        ChildOf(roster),
+        Action::Dismiss,
+        covering(),
+    );
     commands.spawn(around).with_children(|around| {
         let place = Node {
             flex_direction: FlexDirection::Column,
@@ -326,7 +340,7 @@ fn spawn_manager(
             ..placed(corner.x, corner.y, width, height)
         };
         let title = Caption::new("Manage Player", 24.0, Color::WHITE).face(Face::Italic);
-        let name = Caption::new(name, 22.0, Color::WHITE)
+        let name = Caption::new(online.link().name(player), 22.0, Color::WHITE)
             .face(Face::Regular)
             .side(Side::Middle)
             .fitting(150.0, 14.0);
@@ -339,12 +353,16 @@ fn spawn_manager(
                     children![title],
                 ));
                 window.spawn((centered(150.0, 28.0), Pickable::IGNORE, children![name]));
-                for (action, text, color) in [
-                    (Action::Kick(player), "Kick", rgb(0xE28E00)),
-                    (Action::Ban(player), "Ban", rgb(0xD90B00)),
-                ] {
+                let mut offer = |action, text, color| {
                     window.spawn(button(action, text, [150.0, 32.0], 22.0, color));
+                };
+                if online.is_host() {
+                    offer(Action::Kick(player), "Kick", rgb(0xE28E00));
+                    offer(Action::Ban(player), "Ban", rgb(0xD90B00));
                 }
+                let is_muted = online.voice().is_muted(player);
+                let text = if is_muted { "Unmute" } else { "Mute" };
+                offer(Action::Mute(player), text, rgb(0x1779FF));
             });
     });
 }

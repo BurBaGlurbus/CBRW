@@ -9,6 +9,7 @@ mod hand;
 mod held;
 mod human;
 mod items;
+mod jaw;
 mod models;
 mod moves;
 mod names;

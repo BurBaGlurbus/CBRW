@@ -340,14 +340,12 @@ fn spawn_row(rows: &mut ChildSpawnerCommands, lobby: &LobbyInfo) {
             },
             children![count.side(Side::Right).fitting(72.5, 18.0)],
         ));
-        row.spawn((
-            Picture("microphone"),
-            ImageNode {
-                color: white(if lobby.voice_chat { 1.0 } else { 0.25 }),
-                ..default()
-            },
-            placed(170.0, 7.0, 35.0, 35.0),
-        ));
+        let microphone = if lobby.voice_chat {
+            "microphone"
+        } else {
+            "no_microphone"
+        };
+        row.spawn((Picture(microphone), placed(170.0, 7.0, 35.0, 35.0)));
         let (state, color) = match lobby.state {
             LobbyState::Waiting => ("Lobby", WAITING_LOBBY),
             LobbyState::Playing => ("Playing", PLAYING_LOBBY),
