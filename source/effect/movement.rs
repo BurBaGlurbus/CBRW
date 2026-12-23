@@ -257,7 +257,7 @@ fn play(
         if volume <= 0. {
             commands.entity(id).despawn();
         } else if let Some(mut sink) = sink {
-            // Bevy only applies the master volume when a sound begins.
+            // The master volume is only applied when a sound begins.
             sink.set_volume(Volume::Linear(volume) * master);
         }
     }

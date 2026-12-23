@@ -43,14 +43,15 @@ impl UiSfxCooldown {
     }
 }
 
-/// Seconds that a sound may wait until it begins.
-const PATIENCE: f32 = 10.0;
+/// Seconds that a sound may wait until it begins. Later it would not fit any more.
+const PATIENCE: f32 = 1.0;
 
 /// How long a sound has been waiting to begin.
 #[derive(Component)]
 struct Waiting(f32);
 
-/// A sound goes at its end. Without a sound device none ever begins, and they would pile up.
+/// A sound goes at its end. Before the sound device is open none ever begins, and they would
+/// pile up.
 fn drop_unplayed(
     mut commands: Commands,
     time: Res<Time<Real>>,
@@ -217,7 +218,7 @@ mod tests {
 
     #[test]
     fn sounds_do_not_pile_up_without_a_sound_device() {
-        let step = Duration::from_secs(4);
+        let step = Duration::from_secs_f32(0.4 * PATIENCE);
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .insert_resource(TimeUpdateStrategy::ManualDuration(step))

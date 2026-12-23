@@ -6,7 +6,8 @@
 //! the original changes over to the new device by itself.
 //!
 //! Here all sounds go into a mixer that belongs to the program, and the device that the system
-//! uses by default reads it. When that is another one, the sounds go on where they were.
+//! uses by default reads it. While none does, the program reads the mixer itself. So the sounds
+//! go on in time, and the next device does not begin with everything that nobody has heard.
 
 use bevy::{
     audio::{GlobalVolume, PlaybackMode},
@@ -26,7 +27,7 @@ use std::{
     io::{self, BufWriter, Write},
     num::{NonZeroU16, NonZeroU32},
     sync::{
-        Arc, Mutex, PoisonError, Weak,
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -35,28 +36,52 @@ use std::{
 
 const MONO: NonZeroU16 = NonZeroU16::new(1).unwrap();
 const STEREO: NonZeroU16 = NonZeroU16::new(2).unwrap();
-/// Samples per second if there is no device that prefers others.
+/// Samples per second of the mixer.
 const RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
+/// The other rate that sound devices usually have.
+const OTHER_RATE: NonZeroU32 = NonZeroU32::new(44_100).unwrap();
 /// So many samples are mixed at once (2.7 ms).
 const BLOCK: usize = 256;
 /// How often somebody looks whether the device still works and is the right one.
 const LOOK_AROUND: Duration = Duration::from_secs(1);
 /// A device that has not asked for sound for so long has died without saying so.
 const STILL: Duration = Duration::from_secs(3);
+/// How often the program reads the mixer while no device does.
+const TURN: Duration = Duration::from_millis(5);
+/// The most that is made up for at once. A computer that has slept leaves hours behind.
+const LONGEST_GAP: Duration = Duration::from_secs(10);
 
 /// Everything that is played right now.
 struct Desk {
     mixer: Mixer,
-    sounds: Mutex<MixerSource>,
+    sounds: Mutex<Sounds>,
     rate: NonZeroU32,
+    /// Somebody reads the sounds from now on, a device or the program itself.
     is_open: AtomicBool,
-    /// Since the last look.
+    /// A device has asked for them since the last look.
     is_read: AtomicBool,
+}
+
+struct Sounds {
+    mixed: MixerSource,
+    /// They have been read up to this moment.
+    moment: Instant,
+}
+
+impl Sounds {
+    fn mix(&mut self, block: &mut [f32; BLOCK]) {
+        // The mixer has nothing to give while nobody plays.
+        block.fill_with(|| self.mixed.next().unwrap_or_default());
+    }
 }
 
 impl Desk {
     fn new(rate: NonZeroU32) -> Self {
-        let (mixer, sounds) = mixer(STEREO, rate);
+        let (mixer, mixed) = mixer(STEREO, rate);
+        let sounds = Sounds {
+            mixed,
+            moment: Instant::now(),
+        };
         Self {
             mixer,
             sounds: Mutex::new(sounds),
@@ -66,11 +91,31 @@ impl Desk {
         }
     }
 
+    fn sounds(&self) -> MutexGuard<'_, Sounds> {
+        self.sounds.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next block for a device.
     fn read(&self, block: &mut [f32; BLOCK]) {
         self.is_read.store(true, Ordering::Relaxed);
-        let mut sounds = self.sounds.lock().unwrap_or_else(PoisonError::into_inner);
-        // The mixer has nothing to give while nobody plays.
-        block.fill_with(|| sounds.next().unwrap_or_default());
+        let mut sounds = self.sounds();
+        sounds.moment = Instant::now();
+        sounds.mix(block);
+    }
+
+    /// Everything that a device would have asked for by now.
+    fn catch_up(&self, now: Instant, mut take: impl FnMut(&[f32; BLOCK])) {
+        let length = Duration::from_secs_f64(0.5 * BLOCK as f64 / f64::from(self.rate.get()));
+        let mut block = [0.0; BLOCK];
+        let mut sounds = self.sounds();
+        if now.saturating_duration_since(sounds.moment) > LONGEST_GAP {
+            sounds.moment = now - LONGEST_GAP;
+        }
+        while sounds.moment < now {
+            sounds.mix(&mut block);
+            take(&block);
+            sounds.moment += length;
+        }
     }
 }
 
@@ -165,6 +210,8 @@ impl Device {
         let mut stream = stream.open_sink_or_fallback()?;
         stream.log_on_drop(false);
         let channels = stream.config().channel_count();
+        // To open it has taken a while.
+        desk.catch_up(Instant::now(), |_| ());
         stream.mixer().add(Tap::new(desk, channels));
         info!("Sound: playing on \"{name}\", {channels} channels");
         Ok(Self {
@@ -191,23 +238,33 @@ impl Device {
 fn keep_open(desk: &Weak<Desk>) {
     let mut device: Option<Device> = None;
     let mut is_known_to_fail = false;
+    let mut looked: Option<Instant> = None;
     while let Some(desk) = desk.upgrade() {
-        device.take_if(|device| device.is_useless(&desk));
-        if device.is_none() {
-            device = match Device::open(&desk) {
-                Ok(device) => Some(device),
-                Err(error) => {
-                    if !is_known_to_fail {
-                        warn!("Sound: there is no loudspeaker: {error}");
+        if looked.is_none_or(|looked| looked.elapsed() >= LOOK_AROUND) {
+            device.take_if(|device| device.is_useless(&desk));
+            if device.is_none() {
+                device = match Device::open(&desk) {
+                    Ok(device) => Some(device),
+                    Err(error) => {
+                        if !is_known_to_fail {
+                            warn!("Sound: there is no loudspeaker: {error}");
+                        }
+                        None
                     }
-                    None
-                }
-            };
-            is_known_to_fail = device.is_none();
-            desk.is_open.store(device.is_some(), Ordering::Relaxed);
+                };
+                is_known_to_fail = device.is_none();
+            }
+            desk.is_open.store(true, Ordering::Relaxed);
+            looked = Some(Instant::now());
         }
+        let rest = if device.is_some() {
+            LOOK_AROUND
+        } else {
+            desk.catch_up(Instant::now(), |_| ());
+            TURN
+        };
         drop(desk);
-        thread::sleep(LOOK_AROUND);
+        thread::sleep(rest);
     }
 }
 
@@ -226,29 +283,24 @@ fn begin_recording(path: &str, rate: u32) -> io::Result<BufWriter<File>> {
 /// Takes the sounds as fast as a device would, and nobody hears them. `--record-sound` keeps
 /// them in `target/sound.wav`.
 fn pretend(desk: &Weak<Desk>) {
-    let begin = Instant::now();
-    let mut played = Duration::ZERO;
-    let mut block = [0.0; BLOCK];
     let mut recording = std::env::args_os()
         .any(|arg| arg == "--record-sound")
         .then(|| begin_recording("target/sound.wav", RATE.get()));
     while let Some(desk) = desk.upgrade() {
         desk.is_open.store(true, Ordering::Relaxed);
-        while played < begin.elapsed() {
-            desk.read(&mut block);
-            played += Duration::from_secs_f64(0.5 * BLOCK as f64 / f64::from(desk.rate.get()));
+        desk.catch_up(Instant::now(), |block| {
             if let Some(Ok(file)) = &mut recording {
                 let bytes = block.map(f32::to_le_bytes);
                 if let Err(error) = file.write_all(bytes.as_flattened()) {
                     recording = Some(Err(error));
                 }
             }
-        }
+        });
         if let Some(Err(error)) = recording.take_if(|recording| recording.is_err()) {
             warn!("Sound: the recording has failed: {error}");
         }
         drop(desk);
-        thread::sleep(Duration::from_millis(5));
+        thread::sleep(TURN);
     }
 }
 
@@ -268,11 +320,21 @@ impl Loudspeaker {
     }
 }
 
-/// Nothing has to be converted twice if the mixer has the rate of the device.
+/// Nothing has to be converted twice if the mixer has the rate of the device. But the mixer
+/// keeps it for as long as the program runs, and a headset whose microphone is open only has
+/// that of a telephone. With 96 kHz and more, `rodio` would count beyond 32 bits for a sound
+/// with another speed, and then look for its place in it for many seconds.
+fn rate_for(device: Option<u32>) -> NonZeroU32 {
+    if device == Some(OTHER_RATE.get()) {
+        OTHER_RATE
+    } else {
+        RATE
+    }
+}
+
 fn usual_rate() -> NonZeroU32 {
     let format = default_device().and_then(|device| device.default_output_config().ok());
-    let rate = format.and_then(|format| NonZeroU32::new(format.sample_rate()));
-    rate.unwrap_or(RATE)
+    rate_for(format.map(|format| format.sample_rate()))
 }
 
 /// Bevy's `play_queued_audio_system`, for all that the sounds of this program ask for.
@@ -291,15 +353,16 @@ fn begin<T: Asset + Decodable>(
         let Some(clip) = clips.get(&player.0) else {
             continue;
         };
-        // The mixer looks at once how many channels there are. An empty player has one, and then
-        // the first 512 samples of a sound with two would be played at half the speed, as with
-        // `Player::connect_new`.
+        // The mixer looks at once how many channels there are, and how fast they are to be read.
+        // An empty player has one, and then the first 512 samples of a sound with two would be
+        // played at half the speed, as with `Player::connect_new`. A speed that is given to the
+        // player comes too late for them as well.
         let (player, sound) = Player::new();
-        player.set_speed(settings.speed);
+        let clip = clip.decoder().speed(settings.speed);
         if matches!(settings.mode, PlaybackMode::Loop) {
-            player.append(clip.decoder().repeat_infinite());
+            player.append(clip.repeat_infinite());
         } else {
-            player.append(clip.decoder());
+            player.append(clip);
         }
         let mut sink = AudioSink::new(player);
         sink.set_volume(settings.volume * master.volume);
@@ -364,6 +427,75 @@ mod tests {
         let mut tap = Tap::new(&desk, STEREO);
         drop(desk);
         assert_eq!(tap.next(), None);
+    }
+
+    /// Otherwise everything that has waited would begin at once.
+    #[test]
+    fn what_nobody_hears_is_over_in_time() {
+        let desk = Desk::new(RATE);
+        let begin = desk.sounds().moment;
+        let read = |seconds: f32| {
+            let mut samples: Vec<f32> = Vec::new();
+            let now = begin + Duration::from_secs_f32(seconds);
+            desk.catch_up(now, |block| samples.extend(block));
+            samples
+        };
+        desk.mixer.add(slope(RATE.get() as usize));
+        // Every look takes up where the last one has ended.
+        let mut sound = read(0.003);
+        for look in 1..200 {
+            sound.extend(read(0.003 + 0.0051 * look as f32));
+        }
+        let seconds = sound.len() as f32 / 2.0 / RATE.get() as f32;
+        assert!((1.017..1.021).contains(&seconds), "{seconds}");
+        let end = 2 * RATE.get() as usize;
+        assert!((0..end).all(|place| sound[place] == place as f32));
+        assert!(sound[end..].iter().all(|sample| *sample == 0.0));
+        assert!(read(1.0).is_empty(), "that has been read before");
+
+        // The computer has slept for a day.
+        let rest = read(86_400.0).len() as f32 / 2.0 / RATE.get() as f32;
+        assert!((rest - LONGEST_GAP.as_secs_f32()).abs() < 0.003, "{rest}");
+        // From now on a device reads again.
+        desk.read(&mut [0.0; BLOCK]);
+        assert!(desk.is_read.load(Ordering::Relaxed));
+        assert!(desk.sounds().moment < begin + Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn the_mixer_only_has_rates_that_can_be_counted_with() {
+        assert_eq!(rate_for(Some(44_100)), OTHER_RATE);
+        for device in [None, Some(8_000), Some(16_000), Some(48_000), Some(192_000)] {
+            assert_eq!(rate_for(device), RATE);
+        }
+        // Clips have at most 48 kHz, and nothing is played faster than this.
+        const FASTEST: f64 = 1.8;
+        for rate in [RATE, OTHER_RATE] {
+            assert!(f64::from(rate.get()) * FASTEST * 48_000.0 < f64::from(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn a_faster_sound_is_faster_from_the_beginning() {
+        for mode in [PlaybackSettings::DESPAWN, PlaybackSettings::LOOP] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+            install(&mut app);
+            add_source::<PcmClip>(&mut app);
+            let desk = Arc::new(Desk::new(RATE));
+            desk.is_open.store(true, Ordering::Relaxed);
+            app.insert_resource(Loudspeaker(desk.clone()));
+            let mut clips = app.world_mut().resource_mut::<Assets<PcmClip>>();
+            let clip = clips.add(PcmClip(slope(8 * BLOCK)));
+            app.world_mut()
+                .spawn((AudioPlayer(clip), mode.with_speed(2.0)));
+            app.update();
+            let sound = Tap::new(&desk, STEREO).take(6 * BLOCK);
+            for (place, sample) in sound.enumerate() {
+                // Every second pair of samples.
+                assert_eq!(sample, (2 * place - place % 2) as f32, "{place}");
+            }
+        }
     }
 
     #[test]
