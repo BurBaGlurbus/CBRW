@@ -11,7 +11,10 @@ mod noise;
 pub use cloud::Cloud;
 pub use draw::square;
 
-use crate::map::paint::{Coat, Cover, Surface};
+use crate::{
+    light::Lamp,
+    map::paint::{Coat, Cover, Surface},
+};
 use avian3d::prelude::{Gravity, SpatialQuery, SpatialQueryFilter};
 use bevy::{
     asset::AssetEventSystems,
@@ -24,12 +27,10 @@ use data::{Effect, Trail};
 use draw::Eye;
 use fps_controller::{
     controller::{MAP_BIT, MovementEvents},
-    settings::{ManagedGraphicsCamera, NoDynamicShadow},
+    settings::ManagedGraphicsCamera,
 };
 use std::{collections::VecDeque, sync::Arc};
 
-/// Lumens of a point light with Unity's intensity 1, as for the lights of maps.
-const LUMENS: f32 = 180_000.0;
 /// Seconds after which the renderer knows all materials.
 const REHEARSAL: f32 = 2.0;
 
@@ -112,14 +113,13 @@ impl Stage<'_, '_, '_> {
                     .insert((NotShadowCaster, NotShadowReceiver));
             }
             if let Some(light) = &system.light {
-                let [red, green, blue] = light.color;
-                let light = PointLight {
-                    color: Color::srgb(red, green, blue),
-                    intensity: light.intensity * LUMENS,
-                    ..default()
+                let lamp = Lamp {
+                    color: Vec3::from(light.color) * light.intensity,
+                    range: light.range,
+                    degrees: None,
                 };
-                let hidden = (Visibility::Hidden, NoDynamicShadow);
-                self.commands.spawn((Flash, light, hidden, ChildOf(cloud)));
+                self.commands
+                    .spawn((Flash, lamp, Visibility::Hidden, ChildOf(cloud)));
             }
         }
     }
@@ -302,7 +302,7 @@ fn draw(
 
 fn shine(
     clouds: Query<(&Cloud, &GlobalTransform)>,
-    mut lights: Query<(&ChildOf, &mut PointLight, &mut Transform, &mut Visibility), With<Flash>>,
+    mut lights: Query<(&ChildOf, &mut Lamp, &mut Transform, &mut Visibility), With<Flash>>,
 ) {
     for (of, mut light, mut transform, mut visibility) in &mut lights {
         let Ok((cloud, emitter)) = clouds.get(of.parent()) else {
@@ -356,8 +356,7 @@ pub fn install(app: &mut App) {
                     .before(AssetEventSystems),
             ),
         )
-        // In the same frame Bevy still adds a component to each light that has moved, and stops
-        // the game if the light is gone by then (`update_point_light_bounding_spheres`).
+        // After everything that still looks at an effect in its last frame.
         .add_systems(Last, finish);
 }
 

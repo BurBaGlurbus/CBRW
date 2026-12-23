@@ -5,6 +5,7 @@
 
 use crate::{
     AppMode,
+    effect::picture::{self, Lens},
     lobby::{MenuStage, Panel, kit::NeedsPointer},
     map::MapPickerState,
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
@@ -25,7 +26,6 @@ use bevy::{
     light::{NotShadowCaster, NotShadowReceiver},
     mesh::{Indices, PrimitiveTopology},
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
-    post_process::dof::{DepthOfField, DepthOfFieldMode},
     prelude::*,
     render::{
         render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
@@ -866,7 +866,7 @@ fn spawn_menu(
     let cam_ctrl = MenuCameraCtrl::new();
     commands.spawn((
         MenuEntity,
-        Camera3d::default(),
+        picture::camera(Lens::Stage),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb(0.184, 0.661, 1.0)),
             ..default()
@@ -879,23 +879,7 @@ fn spawn_menu(
         }),
         Transform::from_translation(cam_ctrl.menu_pos).with_rotation(cam_ctrl.menu_rot),
         cam_ctrl,
-        DepthOfField {
-            mode: DepthOfFieldMode::Gaussian,
-            focal_distance: 12.8, // LobbyPP sa0#1093 focusDistance = 12.8 m
-            // Match Unity PostProcessing v2 CoC scale f^2/(H*N) = 0.046^2/(0.024*0.5) = 0.17633
-            // at 60 deg FOV where Bevy derives f = sensor_height / (2 * tan(30 deg)).
-            sensor_height: 0.0531,
-            aperture_f_stops: 0.226,
-            max_circle_of_confusion_diameter: 18.0,
-            max_depth: 50.0,
-        },
-        ManagedGraphicsCamera {
-            bloom_intensity: 0.15,
-            apply_fov: false,
-            allow_ao: false, // LobbyPP (sa0#902) does not run SSAO
-        },
-        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
-        Msaa::Off,
+        ManagedGraphicsCamera { apply_fov: false },
     ));
 
     // 5. Snow ParticleSystem (#1684): static GPU-animated billboard Mesh (1 draw call, zero CPU uploads).

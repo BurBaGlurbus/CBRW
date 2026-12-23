@@ -1,9 +1,10 @@
-//! Movement visual effects, smoke bursts, surface-aware audio cues, and the particle systems of
-//! online play.
+//! Movement visual effects, smoke bursts, surface-aware audio cues, the particle systems of
+//! online play, and what happens to the finished picture.
 
 pub mod curve;
 pub mod movement;
 pub mod particles;
+pub mod picture;
 
 pub use movement::{Bank as MovementBank, Grass, game_data, preview};
 
@@ -12,5 +13,6 @@ use std::io;
 
 pub fn install(app: &mut App) -> io::Result<()> {
     particles::install(app);
+    picture::install(app);
     movement::install(app)
 }

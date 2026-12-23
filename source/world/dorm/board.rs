@@ -2,9 +2,12 @@
 //! with the name of every player, green for those who pressed the ready button.
 
 use super::DormEntity;
-use crate::ui::{
-    caption::{Caption, Face, Side},
-    writing::Writing,
+use crate::{
+    light::{LitMaterial, lit},
+    ui::{
+        caption::{Caption, Face, Side},
+        writing::Writing,
+    },
 };
 use bevy::{
     light::{NotShadowCaster, NotShadowReceiver},
@@ -57,8 +60,8 @@ impl Board {
 #[derive(Resource)]
 pub(super) struct Looks {
     sheet: Handle<Mesh>,
-    ready: Handle<StandardMaterial>,
-    not_ready: Handle<StandardMaterial>,
+    ready: Handle<LitMaterial>,
+    not_ready: Handle<LitMaterial>,
 }
 
 #[derive(Component)]
@@ -90,14 +93,14 @@ fn name(text: &str) -> Caption {
 pub(super) fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
     let mut paint = |color| {
-        materials.add(StandardMaterial {
+        materials.add(lit(StandardMaterial {
             base_color: color,
             unlit: true,
             ..default()
-        })
+        }))
     };
     commands.insert_resource(Looks {
         sheet: meshes.add(Rectangle::from_size(BOX)),
@@ -123,7 +126,7 @@ pub(super) fn show(
         Entity,
         &PlayerBox,
         &mut Transform,
-        &mut MeshMaterial3d<StandardMaterial>,
+        &mut MeshMaterial3d<LitMaterial>,
     )>,
     mut names: Query<&mut Writing, Without<Countdown>>,
 ) {

@@ -4,9 +4,11 @@
 use super::{
     import::{MapEntry, ensure_catalog},
     scene::{self, LoadedMap, MapAssets},
+    sky_preview, viewpoint,
 };
 use crate::{
     AppMode,
+    effect::picture::{self, Lens},
     lobby::{is_online, kit::NeedsKeys},
     settings::ui::{SettingsTab, SettingsUiState, close_settings, open_settings},
     sound::{MenuAudioHandles, UiSfxCooldown, play_btn_sfx, play_scroll_sfx},
@@ -160,8 +162,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
             ),
         );
 
-    if std::env::args_os().any(|s| s == "--map-preview") {
+    let has = |flag: &str| std::env::args_os().any(|arg| arg == flag);
+    if has("--sky-preview") {
+        app.add_systems(Update, sky_preview::preview.run_if(in_state(AppMode::Map)));
+    } else if has("--map-preview") {
         app.add_systems(Update, map_preview.run_if(in_state(AppMode::Map)));
+        viewpoint::install(app);
     }
     Ok(())
 }
@@ -448,7 +454,6 @@ fn load_map_into_world(
     active_map.name.clone_from(&map.name);
     active_map.category.clone_from(&map.category);
     active_map.spawn = map.spawn;
-    let sky = map.sky;
     map.spawn(commands, assets);
 
     // Player + FPS Camera with ManagedGraphicsCamera
@@ -460,12 +465,7 @@ fn load_map_into_world(
         .id();
     commands.spawn((
         MapEntity,
-        Camera3d::default(),
-        bevy::core_pipeline::tonemapping::Tonemapping::Linear,
-        Camera {
-            clear_color: ClearColorConfig::Custom(sky),
-            ..default()
-        },
+        picture::camera(Lens::Eyes),
         Projection::from(PerspectiveProjection {
             fov: settings.fov.to_radians(),
             near: settings.near_clip,
@@ -474,12 +474,7 @@ fn load_map_into_world(
         }),
         Transform::from_translation(active_map.spawn),
         FpsCamera::new(player),
-        ManagedGraphicsCamera {
-            bloom_intensity: 0.14,
-            apply_fov: true,
-            allow_ao: true,
-        },
-        Msaa::Off,
+        ManagedGraphicsCamera::default(),
     ));
 }
 

@@ -8,17 +8,8 @@
 
 use crate::controller::{FpsCamera, FpsSettings};
 use bevy::{
-    anti_alias::fxaa::{Fxaa, Sensitivity},
     audio::{GlobalVolume, Volume},
-    light::{
-        CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
-        PointLightShadowMap, ShadowFilteringMethod,
-    },
-    pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel},
-    post_process::{
-        bloom::{Bloom, BloomPrefilter},
-        motion_blur::MotionBlur,
-    },
+    light::{PointLightShadowMap, ShadowFilteringMethod},
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
     window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
@@ -519,13 +510,18 @@ impl GameSettings {
         format!("{w} x {h} @ {hz}Hz")
     }
 
-    /// Shadow map pixel size matching Unity `ShadowResolution` (`0..=3`).
-    pub fn dir_shadow_map_size(&self) -> usize {
-        match self.shadow_resolution {
-            0 => 512,
-            1 => 1024,
-            2 => 2048,
-            _ => 4096,
+    /// How many texels each picture of the sun's shadows is wide when the longer side of the game's
+    /// picture has this many pixels (Unity 2020.3, `UnityPlayer.dll` `0x5A3000`). Each step of the
+    /// setting below "Very High" halves it, and several cascades share one picture.
+    pub fn sun_shadow_size(&self, longest_side: u32) -> usize {
+        const TEXELS_FOR_A_PIXEL: f64 = 3.8;
+        let wanted = (f64::from(longest_side) * TEXELS_FOR_A_PIXEL) as usize;
+        let size = wanted.next_power_of_two() >> (3 - self.shadow_resolution.min(3));
+        let size = size.clamp(32, 4096);
+        if self.shadow_cascade_count() > 1 {
+            size / 2
+        } else {
+            size
         }
     }
 
@@ -537,17 +533,12 @@ impl GameSettings {
         }
     }
 
-    /// Shadow distance in meters (`0=Low, 1=Medium, 2=High, 3=Very High`).
+    /// `UpdateShadowDistance` (`0x1053170`): 40 m for each step, so there are no shadows with "Low".
     pub fn shadow_max_distance(&self) -> f32 {
-        match self.shadow_distance {
-            0 => 30.0,
-            1 => 65.0,
-            2 => 120.0,
-            _ => 240.0,
-        }
+        self.shadow_distance as f32 * 40.0
     }
 
-    /// `UpdateShadowCascades` (`0x1053080`): `param * 2` (clamped to `1..=4` for Bevy).
+    /// `UpdateShadowCascades` (`0x1053080`): `param * 2`, and no cascades are one picture.
     pub fn shadow_cascade_count(&self) -> usize {
         match self.shadow_cascades {
             0 => 1,
@@ -655,8 +646,8 @@ impl GameSettings {
 #[derive(Component)]
 pub struct NoDynamicShadow;
 
-/// Marker on any 3D camera whose `Bloom`, `MotionBlur`, `SSAO`, `Fxaa`, and shadow filter
-/// should track `GameSettings` live.
+/// Marker on any 3D camera whose field of view and shadow filter should track `GameSettings`
+/// live. What the settings do with its finished picture is in `source/effect/picture`.
 ///
 /// Each of them has fog, which only shows where a scene gives it a colour. Bevy draws
 /// everything with other shaders as soon as there is fog, and leaves it out until they are
@@ -664,21 +655,13 @@ pub struct NoDynamicShadow;
 #[derive(Component)]
 #[require(DistanceFog { color: Color::NONE, ..default() })]
 pub struct ManagedGraphicsCamera {
-    /// Base bloom intensity for `Fancy` mode (`Fast` uses half).
-    pub bloom_intensity: f32,
     /// Whether `GameSettings.fov` overrides this camera's perspective projection FOV.
     pub apply_fov: bool,
-    /// Whether this scene uses Ambient Occlusion (`LobbyPP` `sa0#902` omits AO; `GamePP` enables it).
-    pub allow_ao: bool,
 }
 
 impl Default for ManagedGraphicsCamera {
     fn default() -> Self {
-        Self {
-            bloom_intensity: 0.15,
-            apply_fov: true,
-            allow_ao: true,
-        }
+        Self { apply_fov: true }
     }
 }
 
@@ -768,12 +751,7 @@ fn apply_video_settings(
 fn apply_graphics_settings(
     mut commands: Commands,
     settings: Res<GameSettings>,
-    mut dir_shadow_map: Option<ResMut<DirectionalLightShadowMap>>,
     mut point_shadow_map: Option<ResMut<PointLightShadowMap>>,
-    mut dir_lights: Query<
-        (&mut DirectionalLight, Option<&mut CascadeShadowConfig>),
-        Without<NoDynamicShadow>,
-    >,
     mut point_lights: Query<&mut PointLight, Without<NoDynamicShadow>>,
     mut cameras: Query<(
         Entity,
@@ -784,18 +762,11 @@ fn apply_graphics_settings(
 ) {
     let dirty = settings.is_changed()
         || cameras.iter().any(|(_, m, _, _)| m.is_added())
-        || dir_lights.iter_mut().any(|(l, _)| l.is_added())
         || point_lights.iter_mut().any(|l| l.is_added());
     if !dirty {
         return;
     }
 
-    if let Some(ref mut map) = dir_shadow_map {
-        let want = settings.dir_shadow_map_size();
-        if map.size != want {
-            map.size = want;
-        }
-    }
     if let Some(ref mut map) = point_shadow_map {
         let want = settings.point_shadow_map_size();
         if map.size != want {
@@ -804,28 +775,9 @@ fn apply_graphics_settings(
     }
 
     let shadows_on = settings.shadow_quality > 0;
-    let cascades: CascadeShadowConfig = CascadeShadowConfigBuilder {
-        num_cascades: settings.shadow_cascade_count(),
-        maximum_distance: settings.shadow_max_distance(),
-        ..default()
-    }
-    .into();
-    for (mut light, cfg) in &mut dir_lights {
-        light.shadow_maps_enabled = shadows_on;
-        if let Some(mut cfg) = cfg {
-            *cfg = cascades.clone();
-        }
-    }
     for mut light in &mut point_lights {
         light.shadow_maps_enabled = shadows_on;
     }
-
-    // Hardware 2x2 PCF matches Unity DX11's soft shadow filter without Bevy's expensive
-    // 9-tap software Gaussian filter; reserve Gaussian for Very High shadow resolution.
-    let filter = match (settings.shadow_quality, settings.shadow_resolution) {
-        (2, 3) => ShadowFilteringMethod::Gaussian,
-        _ => ShadowFilteringMethod::Hardware2x2,
-    };
 
     for (entity, managed, mut proj, fps_cam) in &mut cameras {
         if managed.apply_fov || fps_cam.is_some() {
@@ -833,89 +785,10 @@ fn apply_graphics_settings(
                 p.fov = (settings.fov as f32).to_radians();
             }
         }
-        let mut e = commands.entity(entity);
-        e.insert(filter);
-
-        // Anti-aliasing: Off removes Fxaa; x2/x4/x8 scales Fxaa sensitivity.
-        match settings.anti_aliasing {
-            0 => {
-                e.remove::<Fxaa>();
-            }
-            1 => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::Medium,
-                    edge_threshold_min: Sensitivity::Medium,
-                });
-            }
-            2 => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::High,
-                    edge_threshold_min: Sensitivity::High,
-                });
-            }
-            _ => {
-                e.insert(Fxaa {
-                    enabled: true,
-                    edge_threshold: Sensitivity::Ultra,
-                    edge_threshold_min: Sensitivity::Ultra,
-                });
-            }
-        }
-
-        // Bloom: PPController.SetBloom (0x12D0FF0) -> Off / Fast / Fancy
-        match settings.bloom {
-            0 => {
-                e.remove::<Bloom>();
-            }
-            1 => {
-                e.insert(Bloom {
-                    intensity: managed.bloom_intensity * 0.55,
-                    low_frequency_boost: 0.35,
-                    max_mip_dimension: 128,
-                    prefilter: BloomPrefilter {
-                        threshold: 1.0,
-                        threshold_softness: 0.5,
-                    },
-                    ..Bloom::OLD_SCHOOL
-                });
-            }
-            _ => {
-                e.insert(Bloom {
-                    intensity: managed.bloom_intensity,
-                    low_frequency_boost: 0.5,
-                    max_mip_dimension: 256,
-                    prefilter: BloomPrefilter {
-                        threshold: 1.0,
-                        threshold_softness: 0.5,
-                    },
-                    ..Bloom::OLD_SCHOOL
-                });
-            }
-        }
-
-        // Motion Blur: PPController.SetMotionBlur (0x12D1110)
-        if settings.motion_blur {
-            e.insert(MotionBlur {
-                shutter_angle: 0.5,
-                samples: 2,
-            });
-        } else {
-            e.remove::<MotionBlur>();
-        }
-
-        // Ambient Occlusion: PPController.SetAO (0x12D0FB0)
-        // Only enable on cameras whose Unity PostProcessProfile includes AO (`GamePP`), using
-        // `Low` GTAO quality to match Unity PostProcessing v2's lightweight downsampled AO.
-        if settings.ambient_occlusion && managed.allow_ao {
-            e.insert(ScreenSpaceAmbientOcclusion {
-                quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Low,
-                ..default()
-            });
-        } else {
-            e.remove::<ScreenSpaceAmbientOcclusion>();
-        }
+        // Only Bevy's own materials ask for it. The others have the filter of the original.
+        commands
+            .entity(entity)
+            .insert(ShadowFilteringMethod::Hardware2x2);
     }
 }
 
@@ -978,6 +851,32 @@ mod tests {
         assert_eq!(s.music, 5);
         assert!((s.master_volume() - 0.7).abs() < 1e-6);
         assert!((s.music_volume() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pictures_of_shadows_are_as_large_as_in_the_original() {
+        let with = |shadow_resolution, shadow_cascades| GameSettings {
+            shadow_resolution,
+            shadow_cascades,
+            ..default()
+        };
+        let sizes = |side| [0, 1, 2, 3].map(|step| with(step, 0).sun_shadow_size(side));
+        assert_eq!(sizes(1920), [1024, 2048, 4096, 4096]);
+        assert_eq!(sizes(1280), [1024, 2048, 4096, 4096]);
+        assert_eq!(sizes(2560), [2048, 4096, 4096, 4096]);
+        assert_eq!(sizes(0), [32; 4]);
+        // Two cascades share a picture of 4096 texels.
+        assert_eq!(with(2, 1).sun_shadow_size(1920), 2048);
+        assert_eq!(with(2, 2).sun_shadow_size(1920), 2048);
+
+        let distances = [0, 1, 2, 3].map(|shadow_distance| {
+            let settings = GameSettings {
+                shadow_distance,
+                ..default()
+            };
+            settings.shadow_max_distance()
+        });
+        assert_eq!(distances, [0.0, 40.0, 80.0, 120.0]);
     }
 
     #[test]

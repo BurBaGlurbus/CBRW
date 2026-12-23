@@ -4,8 +4,10 @@ import bevy_pbr::render::{
     skinning,
     view_transformations::{direction_world_to_view, position_view_to_clip, position_world_to_view},
 };
+import CBRW::light::finish::finish;
 
 struct Outline {
+    // As it is written. The opacity is a mark and not an opacity.
     color: vec4<f32>,
     // Metres on each side for every metre of distance.
     width: f32,
@@ -40,5 +42,6 @@ fn vertex(packed: Vertex) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fragment() -> @location(0) vec4<f32> {
-    return outline.color;
+    let line = finish(vec4<f32>(outline.color.rgb, 1.0));
+    return vec4<f32>(line.rgb, outline.color.a);
 }

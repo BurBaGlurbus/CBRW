@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     AppMode,
+    light::{LitMaterial, lit},
     ui::{
         caption::{Caption, Face},
         writing::{Writing, WritingSystems},
@@ -98,7 +99,7 @@ fn hang(
     facts: Res<MapFacts>,
     parts: Res<Parts>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
     for sign in &facts.signs {
         let mut entity = commands.spawn((OfMap, Visibility::default()));
@@ -128,12 +129,11 @@ fn hang(
                 });
             }
             SignKind::TurnColor => {
-                let paint = StandardMaterial {
+                let paint = lit(StandardMaterial {
                     base_color: HARMLESS,
                     unlit: true,
-                    fog_enabled: false,
                     ..default()
-                };
+                });
                 entity.insert((
                     TurnColor,
                     Mesh3d(meshes.add(Rectangle::from_size(sign.size))),
@@ -228,8 +228,8 @@ fn write_lines(
 
 fn show_turn_color(
     mut news: MessageReader<OnlineNews>,
-    mut covers: Query<(&mut Visibility, &MeshMaterial3d<StandardMaterial>), With<TurnColor>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut covers: Query<(&mut Visibility, &MeshMaterial3d<LitMaterial>), With<TurnColor>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
     for OnlineNews(item) in news.read() {
         let News::Round(Effect::Mode(HostPacket::ButtonState { state })) = item else {
@@ -248,7 +248,7 @@ fn show_turn_color(
                 None => Visibility::Hidden,
             };
             if let (Some(color), Some(mut material)) = (color, materials.get_mut(&material.0)) {
-                material.base_color = color;
+                material.base.base_color = color;
             }
         }
     }

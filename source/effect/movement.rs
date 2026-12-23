@@ -2,11 +2,15 @@ use super::{
     curve::{Key, value_at},
     particles::Rehearsal,
 };
-use crate::sound::{PcmClip, decode_pcm_chunk};
+use crate::{
+    light::{LitMaterial, lit},
+    sound::{PcmClip, decode_pcm_chunk},
+};
 use avian3d::prelude::Position;
 use bevy::{
     asset::RenderAssetUsages,
     audio::{GlobalVolume, Volume},
+    light::{NotShadowCaster, NotShadowReceiver},
     mesh::PrimitiveTopology,
     prelude::*,
 };
@@ -108,7 +112,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
 pub struct Bank {
     clips: [Handle<PcmClip>; 9],
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: Handle<LitMaterial>,
 }
 
 impl Bank {
@@ -133,7 +137,7 @@ fn prepare(
     src: Res<Imported>,
     mut audio: ResMut<Assets<PcmClip>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<LitMaterial>>,
 ) {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -144,7 +148,12 @@ fn prepare(
     commands.insert_resource(Bank {
         clips: src.clips.clone().map(|clip| audio.add(clip)),
         mesh: meshes.add(mesh),
-        material: materials.add(Color::WHITE),
+        // "Smoke" of the prefab "PlayerStep".
+        material: materials.add(lit(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.5,
+            ..default()
+        })),
     });
     commands.remove_resource::<Imported>();
 }
@@ -156,6 +165,7 @@ fn rehearse(mut commands: Commands, bank: Res<Bank>, cameras: Query<(), Added<Fp
             Rehearsal::default(),
             Mesh3d(bank.mesh.clone()),
             MeshMaterial3d(bank.material.clone()),
+            NotShadowCaster,
             Transform::from_scale(Vec3::splat(1e-6)),
         ));
     }
@@ -189,6 +199,7 @@ fn burst(commands: &mut Commands, bank: &Bank, at: Vec3) {
         commands.spawn((
             Mesh3d(bank.mesh.clone()),
             MeshMaterial3d(bank.material.clone()),
+            (NotShadowCaster, NotShadowReceiver),
             Transform::from_translation(origin)
                 .with_rotation(Quat::from_rotation_y(angle))
                 .with_scale(Vec3::splat(size * size_at(0.))),
@@ -336,7 +347,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<PcmClip>>()
             .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<LitMaterial>>()
             .insert_resource(src)
             .insert_resource(Time::<()>::default())
             .add_message::<Footstep>()

@@ -197,6 +197,10 @@ class MapRules:
             if self.is_shown(gpid):
                 yield pid, gpid, fields
 
+    def owners_of(self, name):
+        """The objects that are there at the start and have a script with this name."""
+        return [gpid for _, gpid, _ in self._shown_scripts(name)]
+
     def _collect_winner(self):
         """The figure of the win screen dances and wears the clothes of the winner, so the game
         draws it with the figures of all players. `WinManager` lists four texts before it."""

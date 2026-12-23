@@ -6,21 +6,15 @@ use super::{
     Backstage, ItemModel,
     models::{Item, Joint, Models, NodeMotion, Workshop},
 };
-use crate::{effect::particles::Show, lobby::is_online};
+use crate::{
+    effect::particles::Show,
+    light::{HandMaterial, LitMaterial, in_hand},
+    lobby::is_online,
+};
 use avian3d::prelude::LinearVelocity;
 use bevy::{
-    asset::embedded_asset,
-    camera::visibility::NoFrustumCulling,
-    ecs::system::SystemParam,
-    input::mouse::AccumulatedMouseMotion,
-    light::NotShadowCaster,
-    mesh::MeshVertexBufferLayoutRef,
-    pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline},
-    prelude::*,
-    render::render_resource::{
-        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-    },
-    shader::{ShaderDefVal, ShaderRef},
+    camera::visibility::NoFrustumCulling, ecs::system::SystemParam,
+    input::mouse::AccumulatedMouseMotion, light::NotShadowCaster, prelude::*,
 };
 use fps_controller::{
     controller::{FpsCamera, FpsController, FpsLook, MovementEvents, Stance},
@@ -65,7 +59,7 @@ const KICK_TURN_SECONDS: f32 = 0.07;
 /// `Gun.ShootGun` `0x11408E0`: metres back and degrees up for a kick of 1.
 const KICK_BACK: f32 = 0.5;
 const KICK_UP: f32 = 20.0;
-/// What the items' own camera sees: half of its angle, as in `hand.wesl`.
+/// What the items' own camera sees: half of its angle, as in `light/standard.wesl`.
 const HALF_ANGLE: f32 = 30.0;
 /// Where a bomb burns (its object "Fire").
 pub const WICK: Vec3 = Vec3::new(0.0, 0.598, 0.0);
@@ -73,45 +67,6 @@ pub const WICK: Vec3 = Vec3::new(0.0, 0.598, 0.0);
 /// seconds to rest.
 const SWING_SHARE: f32 = 0.75;
 const SWING_REST: f32 = 0.25;
-
-/// Draws something as the second camera of the original does, which only sees items: always
-/// from the same angle, and in front of all walls.
-#[derive(Asset, AsBindGroup, TypePath, Debug, Clone, Default)]
-struct InHand {}
-
-impl MaterialExtension for InHand {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://CBRW/lobby/figures/hand.wesl".into()
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
-
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    /// The passes before this one have not seen the item: their normals and corners belong
-    /// to the wall behind it.
-    fn specialize(
-        _: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        let foreign = ["LOAD_PREPASS_NORMALS", "SCREEN_SPACE_AMBIENT_OCCLUSION"];
-        let foreign = foreign.map(ShaderDefVal::from);
-        let of_vertices = &mut descriptor.vertex.shader_defs;
-        of_vertices.retain(|part| !foreign.contains(part));
-        if let Some(fragment) = &mut descriptor.fragment {
-            fragment.shader_defs.retain(|part| !foreign.contains(part));
-        }
-        Ok(())
-    }
-}
-
-type HandMaterial = ExtendedMaterial<StandardMaterial, InHand>;
 
 /// `GunComponent.viewModelRecoil`: how far a shot throws the gun back and up.
 fn kick(gun: i32) -> Vec2 {
@@ -255,7 +210,7 @@ impl Swing {
 #[derive(SystemParam)]
 struct Shelf<'w, 's> {
     commands: Commands<'w, 's>,
-    usual: Res<'w, Assets<StandardMaterial>>,
+    usual: Res<'w, Assets<LitMaterial>>,
     own: ResMut<'w, Assets<HandMaterial>>,
 }
 
@@ -276,13 +231,10 @@ impl Shelf<'_, '_> {
 
     fn hang(&mut self, item: &Item, models: &Models, on: Entity) {
         for (mesh, material) in models.looks(&item.parts) {
-            let Some(base) = self.usual.get(material).cloned() else {
+            let Some(material) = self.usual.get(material).map(in_hand) else {
                 continue;
             };
-            let material = self.own.add(ExtendedMaterial {
-                base,
-                extension: InHand {},
-            });
+            let material = self.own.add(material);
             self.commands.spawn((
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
@@ -451,9 +403,7 @@ fn seen_as_item(item: &Transform, middle: Vec3, zoom: f32) -> Transform {
 pub struct CarryItem;
 
 pub fn install(app: &mut App) {
-    embedded_asset!(app, "source", "hand.wesl");
-    app.add_plugins(MaterialPlugin::<HandMaterial>::default())
-        .add_systems(Update, rehearse.run_if(is_online))
+    app.add_systems(Update, rehearse.run_if(is_online))
         .add_systems(
             PostUpdate,
             (carry, hold_fire)

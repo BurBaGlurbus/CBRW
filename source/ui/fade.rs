@@ -59,8 +59,8 @@ enum FadePhase {
 pub struct Unfinished(pub bool);
 
 /// The wait for a new scene behind the closed curtain.
-#[derive(Debug, Default)]
-struct Wait {
+#[derive(Clone, Debug, Default)]
+pub struct Wait {
     complete_frames: u32,
     seconds: f32,
 }
@@ -68,7 +68,7 @@ struct Wait {
 impl Wait {
     /// One more frame has passed, in which so many shaders were missing. Returns whether the
     /// curtain may open.
-    fn ends(&mut self, seconds: f32, missing: usize) -> bool {
+    pub fn ends(&mut self, seconds: f32, missing: usize) -> bool {
         self.seconds += seconds;
         self.complete_frames = match missing {
             0 => self.complete_frames + 1,

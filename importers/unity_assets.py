@@ -1,6 +1,5 @@
 """Reading Crab Game's Unity files: places, materials, textures, meshes and the fields of
 scripts. Shared by the importers."""
-import json
 import math
 import os
 import struct
@@ -125,6 +124,31 @@ def plain_material(name, rgb, alpha=1.0, glow=0.0):
     )
 
 
+# Shaders that light does not reach, how they cover what is behind them, and whether they know
+# the colour of the material. A `veil` lets through what the square of its opacity leaves.
+UNLIT = {
+    "TextMeshPro/Sprite": ("blend", True),
+    "Sprites/Default": ("blend", True),
+    "Legacy Shaders/Particles/Alpha Blended Premultiply": ("veil", False),
+    "Mobile/Particles/Additive": ("add", False),
+}
+SPECULAR_SETUP = "Standard (Specular setup)"
+
+
+def cover_of(keywords, floats):
+    """How "Standard" covers what is behind a surface: `_SrcBlend` and `_DstBlend` say how it is
+    mixed (one and nothing for whatever is solid), and the keywords what the shader makes of the
+    opacity. `glass` keeps its reflections where it lets everything through."""
+    if int(floats.get("_DstBlend", 0.0)) == 0:
+        return "mask" if "_ALPHATEST_ON" in keywords else "opaque"
+    return "glass" if "_ALPHAPREMULTIPLY_ON" in keywords else "blend"
+
+
+def tiled(uvs, tiling):
+    """The places in a texture, as `_MainTex_ST` lays it on a surface."""
+    return uvs * tiling[:2] + tiling[2:]
+
+
 class Assets:
     """Materials, textures and meshes of all files, each converted once."""
 
@@ -134,97 +158,116 @@ class Assets:
 
     @cache
     def texture(self, bank_key, path_id):
+        """Name, width and height of a texture with its four channels."""
+        return self._stored(bank_key, path_id, "RGBA", ".rgba")
+
+    @cache
+    def shades(self, bank_key, path_id):
+        """The same for a texture of which a shader only wants the green."""
+        return self._stored(bank_key, path_id, "G", ".green")
+
+    def _stored(self, bank_key, path_id, channels, ending):
         obj = self.loader.objects(bank_key).get(path_id)
         if obj is None or obj.type.name != "Texture2D":
             return None
         bank_tag = Path(bank_key).stem.replace(" ", "_")
         tex_id = f"{bank_tag}_{path_id}"
-        tex_file = self.tex_root / f"{tex_id}.rgba"
-        meta_file = self.tex_root / f"{tex_id}.json"
-        if tex_file.exists() and meta_file.exists():
-            info = json.loads(meta_file.read_text())
-            return [tex_id, info["w"], info["h"]]
+        tex_file = self.tex_root / f"{tex_id}{ending}"
+        texture = obj.read()
+        size = [texture.m_Width, texture.m_Height]
+        # Files of older importers can be smaller than the texture.
+        if tex_file.exists() and tex_file.stat().st_size == len(channels) * size[0] * size[1]:
+            return [tex_id, *size]
         try:
-            pixels = obj.read().image.convert("RGBA").transpose(Image.FLIP_TOP_BOTTOM)
+            pixels = texture.image.convert("RGBA").transpose(Image.FLIP_TOP_BOTTOM)
         except Exception:
             return None
-        # Cap individual map textures at 1024px to keep multi-map exploration snappy
-        if max(pixels.size) > 1024:
-            scale = 1024 / max(pixels.size)
-            pixels = pixels.resize(
-                (max(1, int(pixels.width * scale)), max(1, int(pixels.height * scale))),
-                Image.Resampling.BILINEAR,
-            )
-        w, h = pixels.size
+        if channels != "RGBA":
+            pixels = pixels.getchannel(channels)
         # Two importers can meet at a texture that their maps share.
-        for file, content in [
-            (tex_file, pixels.tobytes()),
-            (meta_file, json.dumps({"w": w, "h": h}).encode()),
-        ]:
-            tmp = file.with_suffix(f"{file.suffix}.{os.getpid()}.tmp")
-            tmp.write_bytes(content)
-            tmp.replace(file)
-        return [tex_id, w, h]
+        tmp = tex_file.with_suffix(f"{ending}.{os.getpid()}.tmp")
+        tmp.write_bytes(pixels.tobytes())
+        tmp.replace(tex_file)
+        return [tex_id, *size]
+
+    @cache
+    def is_sprite(self, bank_key, path_id):
+        """Whether a texture has no smaller copies. Those textures do not repeat either."""
+        obj = self.loader.objects(bank_key).get(path_id)
+        return obj is not None and obj.type.name == "Texture2D" and obj.read().m_MipCount == 1
+
+    @cache
+    def shader(self, bank_key, file_id, path_id):
+        """The name of a shader."""
+        _, shader = self.loader.get_obj(bank_key, file_id, path_id)
+        return shader and shader.read_typetree()["m_ParsedForm"]["m_Name"]
 
     @cache
     def material(self, bank_key, file_id, path_id):
+        """What the shader of a material asks for, and how its textures lie on a surface: how
+        often they repeat to the right and upwards, and where they begin."""
         mkey, obj = self.loader.get_obj(bank_key, file_id, path_id)
         if obj is None or obj.type.name != "Material":
-            return plain_material("Default", [0.8, 0.8, 0.8]), [1.0, 1.0]
+            return plain_material("Default", [0.8, 0.8, 0.8]), [1.0, 1.0, 0.0, 0.0]
         tt = obj.read_typetree()
         keywords = set(tt.get("m_ShaderKeywords", "").split())
         settings = tt["m_SavedProperties"]
         colors = dict(settings["m_Colors"])
         floats = dict(settings["m_Floats"])
         tex_envs = dict(settings["m_TexEnvs"])
-        c = colors.get("_Color", {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0})
-        color = [float(c["r"]), float(c["g"]), float(c["b"]), float(c.get("a", 1.0))]
         if "_Globalopacity" in floats and "_Maincolor" in colors:
             return self.wall_of_light(mkey, obj.peek_name(), colors, tex_envs["_Maintexture"])
         if "_DeepColor" in colors and "_ShallowColor" in colors:
-            return self.liquid(obj.peek_name(), colors["_DeepColor"]), [1.0, 1.0]
-        if "_EMISSION" in keywords and "_EmissionColor" in colors:
-            ec = colors["_EmissionColor"]
-            glow = [float(ec["r"]), float(ec["g"]), float(ec["b"])]
-        else:
-            glow = [0.0, 0.0, 0.0]
+            return self.liquid(mkey, obj.peek_name(), colors, floats, tex_envs["_FoamTexture"])
+        shader = self.shader(mkey, tt["m_Shader"]["m_FileID"], tt["m_Shader"]["m_PathID"])
 
-        mode = int(round(float(floats.get("_Mode", 0.0))))
-        if "_ALPHABLEND_ON" in keywords or "_ALPHAPREMULTIPLY_ON" in keywords or mode >= 2 or color[3] < 0.98:
-            alpha_mode = "blend"
-        elif "_ALPHATEST_ON" in keywords or mode == 1:
-            alpha_mode = "mask"
-        else:
-            alpha_mode = "opaque"
+        def color(name, usual):
+            return [float(colors[name][key]) for key in "rgba"] if name in colors else usual
 
-        main_env = tex_envs.get("_MainTex", {})
-        scale = main_env.get("m_Scale", {"x": 1.0, "y": 1.0})
-        uv_scale = [float(scale.get("x", 1.0)), float(scale.get("y", 1.0))]
+        def picture(slot, read=self.texture):
+            pointer = tex_envs.get(slot, {}).get("m_Texture", {})
+            if not pointer.get("m_PathID"):
+                return None
+            key, texture = self.loader.get_obj(mkey, pointer["m_FileID"], pointer["m_PathID"])
+            return read(key, texture.path_id) if texture is not None else None
 
-        tex = None
-        norm = None
-        for slot, target in [("_MainTex", "tex"), ("_BumpMap", "norm")]:
-            ptr = tex_envs.get(slot, {}).get("m_Texture", {})
-            if ptr.get("m_PathID"):
-                tkey, tobj = self.loader.get_obj(mkey, ptr["m_FileID"], ptr["m_PathID"])
-                if tobj is not None:
-                    res = self.texture(tkey, tobj.path_id)
-                    if target == "tex":
-                        tex = res
-                    else:
-                        norm = res
+        main = tex_envs.get("_MainTex", dict(m_Scale=dict(x=1.0, y=1.0), m_Offset=dict(x=0.0, y=0.0)))
+        tiling = [float(main[part][key]) for part in ("m_Scale", "m_Offset") for key in "xy"]
+        material = plain_material(obj.peek_name() or f"Mat_{path_id}", [1.0] * 3) | dict(
+            color=color("_Color", [1.0] * 4), texture=picture("_MainTex")
+        )
+        if picture("_MainTex", self.is_sprite):
+            material["is_sprite"] = True
+        if shader in UNLIT:
+            mode, has_color = UNLIT[shader]
+            material |= dict(unlit=True, alpha_mode=mode)
+            if not has_color:
+                material["color"] = [1.0] * 4
+            return material, tiling
 
-        return dict(
-            name=obj.peek_name() or f"Mat_{path_id}",
-            color=color,
-            glow=glow,
+        material |= dict(
+            glow=color("_EmissionColor", [0.0] * 4)[:3] if "_EMISSION" in keywords else [0.0] * 3,
             gloss=float(floats.get("_Glossiness", 0.0)),
             metallic=float(floats.get("_Metallic", 0.0)),
             bump=float(floats.get("_BumpScale", 1.0)),
-            alpha_mode=alpha_mode,
-            texture=tex,
-            normal=norm,
-        ), uv_scale
+            alpha_mode=cover_of(keywords, floats),
+            normal=picture("_BumpMap") if "_NORMALMAP" in keywords else None,
+        )
+        # What only few materials have.
+        if shader == SPECULAR_SETUP:
+            material["specular"] = color("_SpecColor", [0.2] * 4)[:3]
+        elif "_METALLICGLOSSMAP" in keywords and (sheen := picture("_MetallicGlossMap")):
+            material |= dict(sheen=sheen, gloss=float(floats.get("_GlossMapScale", 1.0)))
+        if "_SPECULARHIGHLIGHTS_OFF" in keywords:
+            material["is_dull"] = True
+        for slot, is_on, name, strength in [
+            ("_OcclusionMap", True, "occlusion", "_OcclusionStrength"),
+            ("_ParallaxMap", "_PARALLAXMAP" in keywords, "height", "_Parallax"),
+        ]:
+            strength = float(floats.get(strength, 0.0))
+            if is_on and strength != 0.0 and (map_ := picture(slot, self.shades)):
+                material[name] = [map_, strength]
+        return material, tiling
 
     def wall_of_light(self, bank_key, name, colors, pattern):
         """The shader "AdultLink/HoloShield", which `source/map/shield.wesl` repeats: a colour
@@ -238,13 +281,45 @@ class Assets:
         material = plain_material(name, main) | dict(
             alpha_mode="blend", edge=edge, texture=self.texture(key, picture.path_id)
         )
-        return material, [float(scale["x"]), float(scale["y"])]
+        return material, [float(scale["x"]), float(scale["y"]), 0.0, 0.0]
 
-    @staticmethod
-    def liquid(name, color):
-        """Water and lava of the "Stylized/Water" shader, which light does not darken much.
-        Its colours for shallow and for far places are left out."""
-        return plain_material(name, [min(float(color[key]), 1.0) for key in "rgb"], glow=0.25)
+    def liquid(self, bank_key, name, colors, floats, foam):
+        """The shader "Stylized/Water", which `source/map/water.wesl` repeats. The game's four
+        materials with it leave out its sparkles, its light from below and its bending of what is
+        behind, and what they reflect is black."""
+        color = lambda slot: [float(colors[slot][key]) for key in "rgb"]
+
+        def wave(slot):
+            """How much further it is with each metre to the right and to the back, and with each
+            second, and how high it goes. The places count the other way round to the back."""
+            way, length = math.pi * floats[f"{slot}Direction"], floats[f"{slot}Wavelength"]
+            steps = (math.cos(way), -math.sin(way))
+            return [math.pi * step / length for step in steps] + [
+                float(floats[f"{slot}{what}"]) for what in ("Speed", "Amplitude")
+            ]
+
+        numbers = {
+            "depth_density": "_DepthDensity",
+            "distance_density": "_DistanceDensity",
+            "foam": "_FoamContribution",
+            "edge_depth": "_EdgeFoamDepth",
+            "foam_size": "_FoamScale",
+            "foam_speed": "_FoamSpeed",
+            "foam_shift": "_FoamNoiseScale",
+        }
+        liquid = {name: float(floats[slot]) for name, slot in numbers.items()} | dict(
+            deep=color("_DeepColor"),
+            far=color("_FarColor"),
+            shallow=color("_ShallowColor"),
+            edge=color("_EdgeFoamColor"),
+            waves=[wave("_Wave1"), wave("_Wave2")],
+        )
+        pointer = foam["m_Texture"]
+        key, picture = self.loader.get_obj(bank_key, pointer["m_FileID"], pointer["m_PathID"])
+        material = plain_material(name, liquid["deep"]) | dict(
+            unlit=True, liquid=liquid, texture=picture and self.texture(key, picture.path_id)
+        )
+        return material, [1.0, 1.0, 0.0, 0.0]
 
     @cache
     def geometry(self, bank_key, file_id, path_id):
@@ -506,6 +581,7 @@ SCRIPTS = {
     124: "Shaker",
     134: "RedLightStatue",
     148: "ItemGun",
+    185: "OverrideShadowSettings",
     195: "ScrollingGroundCollider",
     231: "Dorm",
     232: "WaterSplash",
@@ -519,6 +595,7 @@ SCRIPTS = {
     457: "Money",
     477: "BouncePlayer",
     489: "SnowballPile",
+    493: "GeometryGrassPainter",
     501: "PlayerManager",
     521: "RotationObject",
     574: "DeathFromAboveVoxelRenderer",

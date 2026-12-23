@@ -2,7 +2,7 @@
 //! chosen, and the colours of a team.
 
 use super::models::{Figure, Garment, Models, Part, Place, Puppet, Shape};
-use crate::map::paint::{Coat, GAMMA, roughness};
+use crate::{light::LitMaterial, map::paint::Coat};
 use bevy::{camera::visibility::NoFrustumCulling, prelude::*};
 use fps_controller::net::outfit::{Look, Worn};
 
@@ -14,9 +14,6 @@ const HAT: &str = "HatRend  (1)";
 const CROWN: &str = "Crown2";
 /// How much of the height of a hat lifts the crown.
 const CROWN_SHARE: f32 = 0.75;
-
-/// How bright white things usually are, as it is written. A glow is added to that.
-const USUAL_LIGHT: f32 = 0.7;
 
 /// How far hair and hat move what is on the head.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -70,23 +67,19 @@ fn choose<'a>(models: &'a Models, worn: &[Worn]) -> [Option<(&'a Garment, Look)>
 }
 
 /// Where the materials with the colours of players are kept.
-pub type Dyes = Assets<StandardMaterial>;
+pub type Dyes = Assets<LitMaterial>;
 
 /// A material in the colours of a player's own copy (`ApplyProperties` `0xFA6120`).
-fn dyed(usual: &StandardMaterial, look: Look) -> StandardMaterial {
+fn dyed(usual: &LitMaterial, look: Look) -> LitMaterial {
     let mut material = usual.clone();
     if let Some([red, green, blue]) = look.color {
-        material.base_color = Color::srgb(red, green, blue);
+        material.base.base_color = Color::srgb(red, green, blue);
     }
     if let Some(gloss) = look.gloss {
-        material.perceptual_roughness = roughness(gloss);
+        material.base.perceptual_roughness = 1.0 - gloss;
     }
-    if let Some(glow) = look.glow {
-        // The original adds colours as they are written.
-        let color = Vec3::from_array(material.base_color.to_srgba().to_f32_array_no_alpha());
-        let dark = color * USUAL_LIGHT;
-        let light = (dark + Vec3::from_array(glow)).powf(GAMMA) - dark.powf(GAMMA);
-        material.emissive = LinearRgba::from_vec3(light);
+    if let Some([red, green, blue]) = look.glow {
+        material.base.emissive = LinearRgba::rgb(red, green, blue);
     }
     material
 }
@@ -170,10 +163,8 @@ impl Clothes {
             return sweater.put_on(&mut mesh);
         };
         if let (Some(own), Some(team)) = (dyes.get(own), dyes.get(team)) {
-            let material = StandardMaterial {
-                base_color_texture: team.base_color_texture.clone(),
-                ..own.clone()
-            };
+            let mut material = own.clone();
+            material.base.base_color_texture = team.base.base_color_texture.clone();
             mesh.insert(MeshMaterial3d(dyes.add(material)));
         }
     }
@@ -232,6 +223,7 @@ fn put_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::light::lit;
 
     fn garment(place: Place, hat_place: Vec3, sinks: f32, stays: bool, height: f32) -> Garment {
         Garment {
@@ -270,23 +262,21 @@ mod tests {
 
     #[test]
     fn a_glow_is_added_to_the_colour() {
-        let usual = StandardMaterial {
+        let usual = lit(StandardMaterial {
             perceptual_roughness: 0.5,
             ..default()
-        };
+        });
         let look = Look {
             color: Some([1.0, 0.0, 0.0]),
             gloss: None,
             glow: Some([0.0, 0.5, 0.0]),
             has_brand: false,
         };
-        let material = dyed(&usual, look);
+        let material = dyed(&usual, look).base;
         assert_eq!(material.base_color, Color::srgb(1.0, 0.0, 0.0));
         assert_eq!(material.perceptual_roughness, 0.5);
-        let LinearRgba { red, green, .. } = material.emissive;
-        assert_eq!(red, 0.0);
-        // Nothing but the glow is green.
-        assert!((green - 0.5_f32.powf(GAMMA)).abs() < 1e-6, "{green}");
-        assert_eq!(dyed(&usual, Look::default()).emissive, usual.emissive);
+        assert_eq!(material.emissive, LinearRgba::rgb(0.0, 0.5, 0.0));
+        let usual_glow = dyed(&usual, Look::default()).base.emissive;
+        assert_eq!(usual_glow, usual.base.emissive);
     }
 }
