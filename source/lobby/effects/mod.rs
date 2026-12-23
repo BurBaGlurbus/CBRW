@@ -13,6 +13,8 @@ mod sparks;
 mod steps;
 
 pub use music::{Music, WIN_MUSIC};
+#[cfg(test)]
+pub use sounds::Halls;
 pub use sounds::{CHEERS, DROP, Hall, LIGHTS, Speaker};
 pub use sparks::Sparks;
 
