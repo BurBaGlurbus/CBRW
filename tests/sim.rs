@@ -134,8 +134,9 @@ fn feel_numbers() {
         }
     }
     println!("jump apex +{:.2} m, airtime {:.2} s", apex - y0, air);
-    assert!((3.25..=3.35).contains(&(apex - y0)));
-    assert!((0.78..=0.84).contains(&air));
+    // 3.48 m in a recording of the original and in its physics engine.
+    assert!((3.43..=3.53).contains(&(apex - y0)));
+    assert!((0.82..=0.88).contains(&air));
 
     // Sprint then crouch into a slide.
     press(&mut app, KeyCode::KeyW);
@@ -400,8 +401,8 @@ fn jump_across_render_rates() {
             }
         }
         println!("{fps} Hz apex {peak:.3} airtime {landing:?}");
-        assert!((3.24..3.36).contains(&peak));
-        assert!((0.76..0.89).contains(&landing.unwrap()));
+        assert!((3.42..3.54).contains(&peak));
+        assert!((0.80..0.93).contains(&landing.unwrap()));
     }
 }
 
@@ -501,7 +502,7 @@ fn floor_seams_do_not_pop_player() {
     assert!(vy < 0.1, "trimesh floor kicked vy={vy:.4} m/s");
     assert_eq!(bumps, 0, "trimesh floor had {bumps} bump ticks");
 
-    // 2. Flush adjacent cuboids (2 m tiles) -> FloorSeamHooks kills seam launches.
+    // 2. Flush adjacent cuboids (2 m tiles) -> the smoothed seams launch nobody.
     let (lift, vy, bumps, _) = run_floor_test(
         "flush adjacent cuboids (2m tiles)",
         |app| {
@@ -747,6 +748,24 @@ impl Scene {
         self.solid(RigidBody::Static, high - low, place);
     }
 
+    /// The same as a block, but out of triangles, as most of the maps are.
+    fn mesh(&mut self, low: Vec3, high: Vec3) {
+        let corner = |i| Vec3::select(BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0), high, low);
+        let sides = [
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+        ];
+        let triangles = sides.map(|[a, b, c, d]| [[a, b, c], [a, c, d]]).concat();
+        let mesh = build_solid_trimesh((0..8).map(corner).collect(), triangles).unwrap();
+        let place = Transform::from_rotation(self.turn);
+        let world = self.app.world_mut();
+        world.spawn((place, RigidBody::Static, mesh));
+    }
+
     /// Rises from z = 0 towards -z.
     fn ramp(&mut self, degrees: f32, length: f32) {
         let tilt = Quat::from_rotation_x(degrees.to_radians());
@@ -825,10 +844,17 @@ fn farthest(mut is_good: impl FnMut(f32) -> bool) -> f32 {
     distance(good)
 }
 
+/// Puts an obstacle between two corners into the scene.
+type Obstacle = fn(&mut Scene, Vec3, Vec3);
+
 /// Runs for 2 s against a step that is 3 m away: how far, and how high over the step at most?
-fn against_a_step(turn: f32, height: f32, keys: &[KeyCode]) -> (f32, f32) {
+fn against_a_step(turn: f32, height: f32, keys: &[KeyCode], step: Obstacle) -> (f32, f32) {
     let mut scene = Scene::turned(turn, Vec3::new(0.0, 1.95, 0.0));
-    scene.block(Vec3::new(-20.0, 0.0, -43.0), Vec3::new(20.0, height, -3.0));
+    step(
+        &mut scene,
+        Vec3::new(-20.0, 0.0, -43.0),
+        Vec3::new(20.0, height, -3.0),
+    );
     scene.run(0.5);
     scene.hold(keys);
     let way = scene.run(2.0);
@@ -930,9 +956,13 @@ fn over_a_gap(width: f32, keys: &[KeyCode]) -> (f32, f32) {
 }
 
 /// Sprints against a wall: how fast along it, and how far from it?
-fn along_a_wall(degrees: f32) -> (f32, f32) {
+fn along_a_wall(degrees: f32, wall: Obstacle) -> (f32, f32) {
     let mut scene = Scene::new(Vec3::new(0.0, 1.95, 2.0));
-    scene.block(Vec3::new(-90.0, 0.0, -4.0), Vec3::new(90.0, 12.0, -3.0));
+    wall(
+        &mut scene,
+        Vec3::new(-90.0, 0.0, -4.0),
+        Vec3::new(90.0, 12.0, -3.0),
+    );
     scene.look(degrees);
     scene.run(0.5);
     scene.hold(SPRINT);
@@ -1120,32 +1150,34 @@ fn the_body_meets_the_world() {
     row("crouches: middle over the ground", y, 1.092, 1.092, 0.001);
 
     let (height, airtime) = standing_jump();
-    row("jump from standing: height", height, 3.296, 3.480, 0.01);
-    row("jump from standing: airtime", airtime, 0.82, 0.86, 0.015);
+    row("jump from standing: height", height, 3.480, 3.480, 0.01);
+    row("jump from standing: airtime", airtime, 0.86, 0.86, 0.015);
     row("walks and jumps onto 3.2 m", jumps_onto(3.2), 1.0, 1.0, 0.0);
-    row("walks and jumps onto 3.4 m", jumps_onto(3.4), 0.0, 1.0, 0.0);
+    row("walks and jumps onto 3.4 m", jumps_onto(3.4), 1.0, 1.0, 0.0);
     row("walks and jumps onto 3.6 m", jumps_onto(3.6), 0.0, 0.0, 0.0);
 
     // 3 m away. Whoever is stopped gets as far as the radius allows.
-    let step = |turn, height, keys| against_a_step(turn, height, keys).0;
-    row("walks up a step of 0.02 m", step(0.0, 0.02, WALK), 13.21, 2.4, 0.1);
+    let step = |turn, height, keys| against_a_step(turn, height, keys, Scene::block).0;
+    row("walks up a step of 0.02 m", step(0.0, 0.02, WALK), 2.4, 2.4, 0.01);
     row("walks up a step of 0.05 m", step(0.0, 0.05, WALK), 2.4, 2.4, 0.01);
     row("walks up a step of 0.1 m", step(0.0, 0.1, WALK), 2.4, 2.4, 0.01);
     row("walks up a step of 0.2 m", step(0.0, 0.2, WALK), 2.4, 2.4, 0.01);
     row("walks up a step of 0.4 m", step(0.0, 0.4, WALK), 2.4, 2.4, 0.01);
     row("walks up a step of 0.6 m", step(0.0, 0.6, WALK), 2.4, 2.4, 0.01);
     row("... with a flat side in front", step(9.0, 0.2, WALK), 2.407, 2.407, 0.01);
-    let (way, over) = against_a_step(0.0, 0.2, SPRINT);
+    let way = against_a_step(0.0, 0.2, WALK, Scene::mesh).0;
+    row("... made of triangles", way, 2.4, 2.4, 0.01);
+    let (way, over) = against_a_step(0.0, 0.2, SPRINT, Scene::block);
     row("sprints up a step of 0.2 m", way, 2.4, 2.4, 0.01);
     row("... highest over it", over, -0.2, -0.2, 0.01);
 
     row("stands beyond an edge, corner", beyond_an_edge(0.0), 0.58, 0.58, 0.021);
     row("stands beyond an edge, flat side", beyond_an_edge(9.0), 0.58, 0.58, 0.021);
-    row("walks off an edge, 5 cm down", falls_after(WALK), 1.342, 1.325, 0.03);
+    row("walks off an edge, 5 cm down", falls_after(WALK), 1.325, 1.325, 0.03);
     row("sprints off an edge, 5 cm down", falls_after(SPRINT), 2.12, 2.12, 0.03);
 
     for (degrees, here, original) in [
-        (15.0, 1.989, 1.991),
+        (15.0, 1.991, 1.991),
         (35.0, 1.901, 1.901),
         (44.0, 1.784, 1.784),
     ] {
@@ -1156,38 +1188,42 @@ fn the_body_meets_the_world() {
     }
     let (over, slid) = on_a_slope(46.0);
     row("stands on 46 degrees: middle over it", over, 1.752, 1.752, 0.003);
-    row("... slides in 2 s", slid, 9.06, 9.01, 0.2);
+    row("... slides in 2 s", slid, 9.01, 9.01, 0.05);
     let (over, slid) = on_a_slope(60.0);
     row("stands on 60 degrees: middle over it", over, 1.470, 1.470, 0.003);
-    row("... slides in 2 s", slid, 4.86, 4.60, 0.2);
-    row("walks up 15 degrees", up_a_slope(15.0, WALK), 7.01, 6.83, 0.1);
-    row("walks up 35 degrees", up_a_slope(35.0, WALK), 15.12, 14.50, 0.1);
-    row("walks up 44 degrees", up_a_slope(44.0, WALK), 19.72, 18.84, 0.1);
-    row("walks up 46 degrees", up_a_slope(46.0, WALK), 2.78, 2.48, 0.2);
+    row("... slides in 2 s", slid, 4.60, 4.60, 0.05);
+    row("walks up 15 degrees", up_a_slope(15.0, WALK), 6.89, 6.83, 0.1);
+    row("walks up 35 degrees", up_a_slope(35.0, WALK), 14.58, 14.50, 0.1);
+    row("walks up 44 degrees", up_a_slope(44.0, WALK), 18.98, 18.84, 0.1);
+    row("walks up 46 degrees", up_a_slope(46.0, WALK), 2.85, 2.48, 0.2);
 
-    row("walks over a ramp of 15", over_a_ramp(15.0, WALK), 0.190, 0.201, 0.05);
-    row("sprints over a ramp of 15", over_a_ramp(15.0, SPRINT), 0.502, 0.432, 0.1);
-    row("walks over a ramp of 35", over_a_ramp(35.0, WALK), 0.703, 0.604, 0.05);
-    row("sprints over a ramp of 35", over_a_ramp(35.0, SPRINT), 1.863, 1.777, 0.1);
+    row("walks over a ramp of 15", over_a_ramp(15.0, WALK), 0.101, 0.201, 0.05);
+    row("sprints over a ramp of 15", over_a_ramp(15.0, SPRINT), 0.477, 0.432, 0.1);
+    row("walks over a ramp of 35", over_a_ramp(35.0, WALK), 0.633, 0.604, 0.05);
+    row("sprints over a ramp of 35", over_a_ramp(35.0, SPRINT), 1.882, 1.777, 0.1);
 
     let (depth, _) = over_a_gap(0.6, WALK);
     row("walks over a gap of 0.6 m: depth", depth, -0.0025, -0.0025, 0.004);
+    // The original gets stuck at the far edge, which is level with this one. Here such floors are
+    // smooth on purpose (`player/seams.rs`).
     let (depth, way) = over_a_gap(1.1, WALK);
     row("walks over a gap of 1.1 m: depth", depth, -0.0025, -0.0025, 0.004);
-    row("... way", way, 20.14, 8.5, 0.1);
+    row("... way", way, 20.06, 8.5, 0.1);
     row("walks over a gap of 2 m: depth", over_a_gap(2.0, WALK).0, -5.0, -5.0, 0.01);
 
     for (degrees, speed) in [(0.0, 0.0), (45.0, 8.839), (80.0, 12.944)] {
-        let (along, distance) = along_a_wall(degrees);
-        let what = format!("sprints at a wall, {degrees} degrees: speed");
-        row(&what, along, speed, speed, 0.02);
-        row("... distance", distance, 0.6, 0.6, 0.004);
+        for (wall, made_of) in [(Scene::block as Obstacle, "a box"), (Scene::mesh, "triangles")] {
+            let (along, distance) = along_a_wall(degrees, wall);
+            let what = format!("sprints at a wall of {made_of}, {degrees} degrees: speed");
+            row(&what, along, speed, speed, 0.02);
+            row("... distance", distance, 0.6, 0.6, 0.001);
+        }
     }
     row("a wall ends beside the middle", past_a_wall(9.0), 0.1, 0.1, 0.021);
 
     row("jumps below 5 m", jump_below(5.0, 6.0, -10.0), 1.1975, 1.197, 0.005);
     let past = 0.02 + farthest(|distance| jump_below(4.5, 5.5, distance) < 3.0);
-    row("jumps past a slab from", past, 0.76, 0.74, 0.021);
+    row("jumps past a slab from", past, 0.74, 0.74, 0.021);
     row("crouches below 2.2 m", fits_below(2.2, true), 1.0, 1.0, 0.0);
     row("crouches below 2.1 m", fits_below(2.1, true), 0.0, 0.0, 0.0);
     row("walks below 3.85 m", fits_below(3.85, false), 1.0, 1.0, 0.0);
@@ -1203,12 +1239,12 @@ fn the_body_meets_the_world() {
     row("climbs 10 m: seconds", seconds, 1.48, 1.48, 0.011);
     row("... highest", height, 13.70, 13.70, 0.03);
 
-    row("stands on a head, beside its middle", on_a_head(), 1.18, 1.2, 0.021);
+    row("stands on a head, beside its middle", on_a_head(), 1.2, 1.2, 0.021);
     // Two round bodies exactly head-on: whether and when it slips past is chance, but it has to
     // stop first and must not get through.
     row("walks at somebody", against_somebody(0.0), 5.75, 1.8, 4.0);
-    row("... 0.1 m beside", against_somebody(0.1), 9.55, 9.63, 0.1);
-    row("... 0.6 m beside", against_somebody(0.6), 12.47, 12.53, 0.1);
+    row("... 0.1 m beside", against_somebody(0.1), 9.63, 9.63, 0.1);
+    row("... 0.6 m beside", against_somebody(0.6), 12.53, 12.53, 0.1);
     row("rides a lift up", on_a_lift(2.0), 1.9025, 1.9025, 0.002);
     row("rides a lift down", on_a_lift(-6.0), 1.9025, 1.9025, 0.002);
     let (speed, height) = hit_by_a_hammer(20.0);

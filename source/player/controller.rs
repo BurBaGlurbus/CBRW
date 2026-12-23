@@ -10,7 +10,7 @@
 //! | `PlayerMovement.Update`                | `Update`: [`movement_update`]                 |
 //! | `Invoke(..)` timers                    | `Update`: [`tick_invokes`] (frame time)       |
 //! | `PlayerInput.FixedUpdate` -> `Movement`| `FixedUpdate`: [`movement_tick`]              |
-//! | physics step                           | Avian, `FixedPostUpdate`                      |
+//! | physics step                           | Avian and `contacts.rs`, `FixedPostUpdate`    |
 //! | `OnTrigger*` / `OnCollision*`          | `FixedPostUpdate` after the step: [`physics_callbacks`] |
 //! | camera `LateUpdate`                    | `PostUpdate`: [`camera_follow`]               |
 //!
@@ -26,35 +26,32 @@ use std::f32::consts::PI;
 
 use avian3d::prelude::*;
 use bevy::{
-    ecs::{
-        entity::EntityHashSet,
-        system::{SystemParam, lifetimeless::Read},
-    },
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
     window::{CursorGrabMode, CursorOptions},
 };
 
 use super::body::Hull;
+use super::contacts::{ContactsPlugin, Part, Touches};
 use crate::shake::{ShakePreset, Shaker};
 
 /// TimeManager "Fixed Timestep" = 0.02.
 pub const FIXED_HZ: f64 = 50.0;
-const DT: f32 = 1.0 / FIXED_HZ as f32;
+pub(super) const DT: f32 = 1.0 / FIXED_HZ as f32;
 
 pub struct FpsControllerPlugin;
 
 impl Plugin for FpsControllerPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Time::<Fixed>::from_hz(FIXED_HZ))
-            // Contacts are looked for in every step. A standing player would otherwise keep
-            // those of the first one, before `FloorSeamHooks` has seen where a push goes: a
-            // leaning one of them swallowed 87 of 300 pushes on level ground.
+            // Contacts are looked for in every step. Avian would otherwise keep those of a player
+            // who stands still, and `contacts.rs` needs new ones each time.
             .insert_resource(NarrowPhaseConfig {
                 recycle_distance: 0.0,
                 ..default()
             })
             .init_resource::<FpsSettings>()
+            .add_plugins(ContactsPlugin)
             .add_message::<Footstep>()
             .add_message::<Landed>()
             .add_message::<Jumped>()
@@ -561,7 +558,7 @@ pub struct FpsController {
     events: Vec<ControllerEvent>,
     collider_dirty: bool,
     /// Colliders touched after the last step (for OnCollisionEnter).
-    touching: EntityHashSet,
+    touching: HashSet<(Part, Entity)>,
     /// BobOnce request for the camera.
     bob_request: Option<Vec3>,
     /// Camera shakes to start.
@@ -616,7 +613,7 @@ impl Default for FpsController {
             now: 0.0,
             events: Vec::new(),
             collider_dirty: false,
-            touching: EntityHashSet::default(),
+            touching: HashSet::new(),
             bob_request: None,
             shake_requests: Vec::new(),
             invokes: Invokes::default(),
@@ -732,7 +729,6 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
             Restitution::ZERO.with_combine_rule(CoefficientCombine::Min),
             // Rigidbody: interpolate, continuous speculative, sleepThreshold 0.
             SpeculativeCcd::default(),
-            ActiveCollisionHooks::MODIFY_CONTACTS,
             PLAYERS,
             TransformInterpolation,
             SleepingDisabled,
@@ -741,6 +737,7 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
             GravityScale(0.0),
         ),
         controller,
+        Touches::default(),
         FpsInput::default(),
         FpsLook::default(),
         tuning,
@@ -748,7 +745,7 @@ pub fn player_bundle(tuning: FpsTuning, position: Vec3) -> impl Bundle {
 }
 
 // ---------------------------------------------------------------------------
-// World trimesh welding & floor-seam ghost-collision elimination
+// The meshes of the world
 // ---------------------------------------------------------------------------
 
 /// Welds coincident vertices (0.1 mm tolerance), removes degenerate triangles,
@@ -815,137 +812,9 @@ pub fn build_solid_trimesh(vertices: Vec<Vec3>, indices: Vec<[u32; 3]>) -> Optio
         .ok()
 }
 
-/// Avian `PhysicsPlugins` configured with [`FloorSeamHooks`] so flush seams
-/// between adjacent floor boxes/meshes never kick the player upward like
-/// invisible rocks.
+/// The physics of the game. What a player touches is up to [`super::contacts`].
 pub fn physics_plugins() -> impl PluginGroup {
-    PhysicsPlugins::default().with_collision_hooks::<FloorSeamHooks>()
-}
-
-/// Narrow-phase contact hook that eliminates ghost upward edge normals when the
-/// player slides across flush seams between adjacent static floor colliders
-/// (e.g., tiled `BoxCollider` floors or box-to-trimesh junctions), while leaving
-/// real slopes, curbs, stairs, and walls completely untouched.
-#[derive(SystemParam)]
-pub struct FloorSeamHooks<'w, 's> {
-    players: Query<
-        'w,
-        's,
-        (
-            Read<Position>,
-            Read<LinearVelocity>,
-            Read<FpsController>,
-            Read<FpsTuning>,
-        ),
-    >,
-    statics: Query<
-        'w,
-        's,
-        (Read<Collider>, Read<Position>, Read<Rotation>),
-        (With<RigidBody>, Without<Sensor>, Without<FpsController>),
-    >,
-}
-
-impl CollisionHooks for FloorSeamHooks<'_, '_> {
-    fn modify_contacts(&self, contacts: &mut ContactPair, _commands: &mut Commands) -> bool {
-        let (player_data, other_entity, flip) = if let Ok(p) = self.players.get(contacts.collider1)
-        {
-            (p, contacts.collider2, -1.0_f32)
-        } else if let Ok(p) = self.players.get(contacts.collider2) {
-            (p, contacts.collider1, 1.0_f32)
-        } else {
-            return true;
-        };
-
-        let (player_pos, player_vel, ctrl, tuning) = player_data;
-        if ctrl.noclip || (!ctrl.grounded && player_vel.0.y.abs() > 2.5) {
-            return true;
-        }
-        let Ok((other_col, other_pos, other_rot)) = self.statics.get(other_entity) else {
-            return true;
-        };
-
-        let s = tuning.scale(ctrl.stance);
-        let foot_bottom_y = player_pos.0.y + tuning.foot_sphere_y * s.y
-            - tuning.foot_sphere_radius * s.max_element();
-        let vel_xz = Vec2::new(player_vel.0.x, player_vel.0.z);
-        if vel_xz.length_squared() < 0.04 {
-            return true;
-        }
-
-        for manifold in &mut contacts.manifolds {
-            let outward = manifold.normal * flip;
-            // Already flat floor or downward ceiling normal — nothing to fix.
-            if outward.y >= 0.999_999 || outward.y < -0.1 {
-                continue;
-            }
-            let horiz = Vec2::new(outward.x, outward.z);
-            let hlen = horiz.length();
-            if hlen < 1e-4 {
-                continue;
-            }
-            // Only inspect edge normals opposing horizontal movement.
-            if horiz.dot(vel_xz) >= 0.0 {
-                continue;
-            }
-            // Use the lowest contact point on this manifold; project midpoint onto the static surface.
-            let Some(pt) = manifold.points.iter().min_by(|a, b| {
-                a.point
-                    .y
-                    .partial_cmp(&b.point.y)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }) else {
-                continue;
-            };
-            let on_static = pt.point + outward * (0.5 * pt.penetration);
-            if on_static.y > foot_bottom_y + 0.10 {
-                continue;
-            }
-            // Probe straight down 2.5 cm inside the static collider past the seam edge.
-            let inward_xz = -(horiz / hlen) * 0.025;
-            let probe_origin = Vec3::new(
-                on_static.x + inward_xz.x,
-                foot_bottom_y + 0.18,
-                on_static.z + inward_xz.y,
-            );
-            let Some((toi, face_normal)) = other_col.cast_ray(
-                other_pos.0,
-                *other_rot,
-                probe_origin,
-                Vec3::NEG_Y,
-                0.26,
-                true,
-            ) else {
-                continue;
-            };
-            // If toi <= 0.005, probe started inside a real wall/tall obstacle — keep untouched!
-            if toi <= 0.005 {
-                continue;
-            }
-            let hit_y = probe_origin.y - toi;
-            // Must be a flush top surface (within 2.5 cm of foot bottom) and genuinely flatter
-            // and walkable than the tilted seam edge normal (real ramps match their own face_normal).
-            // Use 1e-6 tolerance because cos(theta) is quadratic near 0 deg (1.8 deg is 0.9995).
-            if (hit_y - foot_bottom_y).abs() <= 0.025
-                && face_normal.y > 0.707
-                && face_normal.y > outward.y + 1e-6
-            {
-                let new_outward = face_normal.normalize_or(Vec3::Y);
-                manifold.normal = new_outward * flip;
-                let new_normal_speed = player_vel.0.dot(new_outward);
-                for p in &mut manifold.points {
-                    // Preserve real vertical separation so a speculative edge contact
-                    // never injects a bogus upward push once rotated to the flat top normal.
-                    let vert_pen = hit_y - foot_bottom_y;
-                    p.penetration = p.penetration.min(vert_pen);
-                    p.base_penetration = p.penetration;
-                    p.normal_speed = new_normal_speed;
-                    p.warm_start_normal_impulse = 0.0;
-                }
-            }
-        }
-        true
-    }
+    PhysicsPlugins::default()
 }
 
 // ---------------------------------------------------------------------------
@@ -1290,12 +1159,18 @@ fn sync_collider(
 
 /// What PhysX does with the body at the start of its step, in its order: queued
 /// impulses and forces, gravity (if `useGravity`), then linear damping
-/// `v *= 1 - drag * dt`. Avian then only solves contacts and moves the body.
+/// `v *= 1 - drag * dt`. Only the contacts (`contacts.rs`) and the way are left then.
 fn integrate_forces(
     gravity: Res<Gravity>,
-    mut players: Query<(&mut LinearVelocity, &mut FpsController, &FpsTuning)>,
+    mut players: Query<(
+        &mut LinearVelocity,
+        &mut FpsController,
+        &mut Touches,
+        &FpsTuning,
+    )>,
 ) {
-    for (mut vel, mut c, t) in &mut players {
+    for (mut vel, mut c, mut touches, t) in &mut players {
+        touches.expect(vel.0);
         if c.noclip {
             c.impulse = Vec3::ZERO;
             c.force = Vec3::ZERO;
@@ -1897,11 +1772,9 @@ fn stick_to_slope(
 fn physics_callbacks(
     time: Res<Time>,
     spatial: SpatialQuery,
-    collisions: Collisions,
     water: Query<(), With<Water>>,
     ladders: Query<&GlobalTransform, With<Ladder>>,
     surfaces: Query<&Surface>,
-    sensors: Query<(), With<Sensor>>,
     other_players: Query<(), With<PlayerLayer>>,
     mut landed: MessageWriter<Landed>,
     mut players: Query<(
@@ -1909,13 +1782,14 @@ fn physics_callbacks(
         &Position,
         &Collider,
         &LinearVelocity,
+        &Touches,
         &mut FpsController,
         &FpsInput,
         &FpsLook,
         &FpsTuning,
     )>,
 ) {
-    for (entity, pos, collider, lin, mut c, input, look, t) in &mut players {
+    for (entity, pos, collider, lin, touches, mut c, input, look, t) in &mut players {
         let vel = lin.0;
         let c = &mut *c;
         c.now = time.elapsed_secs_f64();
@@ -1946,27 +1820,15 @@ fn physics_callbacks(
 
         // --- Collisions --------------------------------------------------------
         // Both callbacks only look at objects on the whatIsGround layers.
-        let mut now_touching = EntityHashSet::default();
-        for pair in collisions.collisions_with(entity) {
-            if !pair.is_touching() || pair.manifolds.is_empty() {
-                continue;
-            }
-            let other = if pair.collider1 == entity {
-                pair.collider2
-            } else {
-                pair.collider1
-            };
-            if sensors.contains(other) {
-                continue;
-            }
-            now_touching.insert(other);
-            // Manifold normals point from collider1 to collider2; flip so they
-            // point out of the other surface, towards the player.
-            let flip = if pair.collider1 == entity { -1.0 } else { 1.0 };
+        let mut now_touching = HashSet::new();
+        for contacts in touches.all.chunk_by(|a, b| a.pair == b.pair) {
+            let pair = contacts[0].pair;
+            let (_, other) = pair;
+            now_touching.insert(pair);
 
-            if !c.touching.contains(&other) {
+            if !c.touching.contains(&pair) {
                 // OnCollisionEnter (uses the first contact only).
-                let n = pair.manifolds[0].normal * flip;
+                let n = contacts[0].normal;
                 let slope = angle(Vec3::Y, n);
                 if slope < t.max_ground_angle {
                     if !c.grounded {
@@ -2008,35 +1870,33 @@ fn physics_callbacks(
             }
 
             // OnCollisionStay: every contact point.
-            for manifold in &pair.manifolds {
-                let mut n = manifold.normal * flip;
+            for contact in contacts {
+                let mut n = contact.normal;
                 n.y = n.y.abs();
                 let a = angle(Vec3::Y, n);
-                for point in &manifold.points {
-                    if a < t.max_ground_angle {
-                        if point.point.y <= pos.y {
-                            c.on_slope = a > 1.0;
-                            c.normal = n;
-                            c.grounded = true;
-                            c.ground_entity = Some(other);
-                            c.grounded_init = false;
-                            c.grounded_ticks = 0;
-                            if crouching
-                                && Vec2::new(vel.x, vel.z).length() > t.slide_speed_threshold
-                                && c.stance != Stance::Sliding
-                            {
-                                start_slide(vel, c, forward, t);
-                            }
-                        }
-                    } else if a < 89.0 && a > t.max_ground_angle {
-                        if crouching && c.last_vel_y.abs() > 4.0 && c.stance != Stance::Sliding {
+                if a < t.max_ground_angle {
+                    if contact.point.y <= pos.y {
+                        c.on_slope = a > 1.0;
+                        c.normal = n;
+                        c.grounded = true;
+                        c.ground_entity = Some(other);
+                        c.grounded_init = false;
+                        c.grounded_ticks = 0;
+                        if crouching
+                            && Vec2::new(vel.x, vel.z).length() > t.slide_speed_threshold
+                            && c.stance != Stance::Sliding
+                        {
                             start_slide(vel, c, forward, t);
                         }
-                        c.normal = n;
-                        c.on_steep = true;
-                        c.steep_init = false;
-                        c.steep_ticks = 0;
                     }
+                } else if a < 89.0 && a > t.max_ground_angle {
+                    if crouching && c.last_vel_y.abs() > 4.0 && c.stance != Stance::Sliding {
+                        start_slide(vel, c, forward, t);
+                    }
+                    c.normal = n;
+                    c.on_steep = true;
+                    c.steep_init = false;
+                    c.steep_ticks = 0;
                 }
             }
         }

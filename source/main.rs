@@ -1,7 +1,7 @@
 //! CBRW — Crab Game Rust/Bevy Rewrite entrypoint.
 //!
 //! Architecture overview (`source/`):
-//! - `player/`   — First-person physics controller, body shape, noclip, camera shake
+//! - `player/`   — First-person physics controller, body and contacts, noclip, camera shake
 //! - `settings/` — 5-tab Crab Game settings (data/sync + interactive UI)
 //! - `sound/`    — Loudspeaker, shared PCM clip decoding, UI click SFX, menu soundtrack handles
 //! - `effect/`   — Movement smoke particles & footstep/slide/fall audio cues

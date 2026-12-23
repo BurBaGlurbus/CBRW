@@ -40,6 +40,71 @@ impl Hull {
         let y = self.half_height * end;
         self.rim.iter().map(|c| Vec3::new(c.x, y, c.y)).collect()
     }
+
+    /// How far it reaches in a direction, which is the same in the opposite one.
+    pub fn extent(&self, direction: Vec3) -> f32 {
+        let flat = direction.xz();
+        let round = self.rim.iter().map(|c| c.dot(flat)).fold(0.0, f32::max);
+        round + self.half_height * direction.y.abs()
+    }
+
+    /// The directions out of all its sides.
+    pub fn sides(&self) -> impl Iterator<Item = Vec3> + '_ {
+        let around = (0..SIDES).map(|side| self.out(side));
+        around.chain([Vec3::Y, Vec3::NEG_Y])
+    }
+
+    /// The directions of its edges. Those on opposite sides are parallel.
+    pub fn edges(&self) -> impl Iterator<Item = Vec3> + '_ {
+        let around = (0..SIDES / 2).map(|side| {
+            let along = self.rim[side + 1] - self.rim[side];
+            Vec3::new(along.x, 0.0, along.y)
+        });
+        around.chain([Vec3::Y])
+    }
+
+    /// The side that looks most into a direction. PhysX compares them before the mesh gets its
+    /// size (0x13A50F0). Somebody who stands is taller than wide, so that is one of the ends even
+    /// if the direction is up to 58 degrees away from them.
+    pub fn side_towards(&self, direction: Vec3) -> Side {
+        let size = Vec3::new(self.rim[0].x * 2.0, self.half_height, self.rim[0].x * 2.0);
+        let direction = direction * size;
+        let looks = |side: usize| self.out(side).dot(direction);
+        let best = (0..SIDES).max_by(|a, b| looks(*a).total_cmp(&looks(*b)));
+        match best {
+            Some(side) if looks(side) > direction.y.abs() => Side {
+                corners: self.corners_of(side),
+                out: self.out(side),
+            },
+            _ => Side {
+                corners: self.ring(direction.y.signum()),
+                out: Vec3::Y * direction.y.signum(),
+            },
+        }
+    }
+
+    /// The direction out of a flat side.
+    fn out(&self, side: usize) -> Vec3 {
+        let along = self.rim[(side + 1) % SIDES] - self.rim[side];
+        Vec3::new(along.y, 0.0, -along.x).normalize_or_zero()
+    }
+
+    fn corners_of(&self, side: usize) -> Vec<Vec3> {
+        let (a, b) = (self.rim[side], self.rim[(side + 1) % SIDES]);
+        let half = self.half_height;
+        [(a, -half), (b, -half), (b, half), (a, half)]
+            .map(|(corner, y)| Vec3::new(corner.x, y, corner.y))
+            .to_vec()
+    }
+}
+
+/// A flat side of the prism.
+#[derive(Clone, Debug)]
+pub struct Side {
+    /// One after the other.
+    pub corners: Vec<Vec3>,
+    /// The direction out of it.
+    pub out: Vec3,
 }
 
 #[cfg(test)]
