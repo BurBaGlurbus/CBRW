@@ -153,6 +153,13 @@ impl Client {
                 ..self.rules
             });
         }
+        // The original does not listen to the host for this number either.
+        if let Some(max_players) = link.member_limit() {
+            self.set_rules(LobbyRules {
+                max_players,
+                ..self.rules
+            });
+        }
         if let (Some(round), Some(own)) = (&mut self.round, own) {
             round.place_own_body(own.movement);
         }
@@ -502,9 +509,10 @@ impl Client {
                 max_players,
             }) => {
                 self.knows_rules = true;
+                let told = usize::try_from(max_players).unwrap_or_default();
                 return self.set_rules(LobbyRules {
                     proximity_chat: proximity_chat != 0,
-                    max_players: usize::try_from(max_players).unwrap_or_default(),
+                    max_players: link.member_limit().unwrap_or(told),
                 });
             }
             Event::Host(HostPacket::RedLight { red, seconds }) => {
@@ -767,6 +775,32 @@ mod tests {
             ),
             "{about_death:?}"
         );
+    }
+
+    #[test]
+    fn steam_knows_best_how_many_may_come() {
+        let lobby = MemoryLobby::new();
+        let mut host = lobby.join(HOST, "Host");
+        let mut link = lobby.join(ME, "Me");
+        let mut client = Client::new(0.0, &link, false);
+        let mut limit = |told: Option<i32>| {
+            if let Some(max_players) = told {
+                let packet = HostPacket::LobbySettings {
+                    proximity_chat: 1,
+                    max_players,
+                };
+                host.send(ME, CHANNEL_FROM_HOST, packet.delivery(), &packet.encode());
+            }
+            let incoming = link.receive();
+            client.update(0.0, &mut link, &incoming, None);
+            client.rules().max_players
+        };
+        assert_eq!(limit(None), 40);
+        assert_eq!(limit(Some(12)), 12);
+        // An original host says it only once, and that can get lost.
+        lobby.limit_members(15);
+        assert_eq!(limit(None), 15);
+        assert_eq!(limit(Some(-3)), 15);
     }
 
     #[test]

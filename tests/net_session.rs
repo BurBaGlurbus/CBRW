@@ -255,6 +255,14 @@ fn a_silent_host_is_asked_for_the_map_again() {
     let mut scene = Scene::new();
     scene.run(9.5);
     assert_eq!(scene.count(&ClientPacket::RequestLoadMap), 3);
+    // One that names a map of its own has heard the question.
+    scene.host_says(&HostPacket::LoadMap { map: 62, mode: 4 });
+    assert_eq!(scene.run(44.0), []);
+    assert_eq!(scene.session.stage(), Stage::WaitingForMap);
+    // Each of the fifteen can be late by a frame.
+    assert_eq!(scene.run(5.0), [Event::Left(Leaving::NoAnswer)]);
+    assert_eq!(scene.count(&ClientPacket::RequestLoadMap), 15);
+    assert_eq!(scene.run(20.0), []);
 }
 
 #[test]

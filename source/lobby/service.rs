@@ -55,6 +55,10 @@ impl Link for Shared {
         self.lock().set_lobby_data(key, value);
     }
 
+    fn member_limit(&self) -> Option<usize> {
+        self.lock().member_limit()
+    }
+
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {
         self.lock().send(to, channel, delivery, message);
     }

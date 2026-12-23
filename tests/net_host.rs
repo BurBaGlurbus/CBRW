@@ -649,6 +649,11 @@ fn a_kicked_player_can_come_back_but_a_banned_one_cannot() {
     assert_eq!(game.seat(1).round().players().count(), 3);
     // They could still talk to the others, so the host's own player ignores them.
     assert!(!game.seat(1).client.session().is_member(4));
+    // Nobody tells them why nothing happens.
+    game.run(34.0);
+    let gives_up = News::Left(Leaving::NoAnswer);
+    assert!(game.seat(4).took_place(|news| *news == gives_up));
+    assert_eq!(game.seat(1).round().players().count(), 3);
 }
 
 /// An original host says it only once, and never again if that gets lost.

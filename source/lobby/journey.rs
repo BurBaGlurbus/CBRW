@@ -476,8 +476,9 @@ fn follow(
             // Every win screen has one winner.
             News::Round(Effect::Winner { .. }) if *mode.get() == AppMode::WinScreen => {}
             News::Round(Effect::Winner { .. }) => {
-                // It can also come while a map is loaded.
+                // It can also come while a map is loaded, or before the host has named one.
                 journey.turn_to(None);
+                journey.is_joining = false;
                 journey.goal = Some(AppMode::WinScreen);
             }
             News::Left(why) => {
@@ -505,6 +506,7 @@ fn report(news: &News, trip: Option<&Trip>) {
         News::MemberJoined(player) => info!("Player {} is in the lobby", short(*player)),
         News::MemberLeft(player) => info!("Player {} has left the lobby", short(*player)),
         News::Round(Effect::Spawned { .. }) => info!("This player stands in the map"),
+        News::Round(Effect::Watching) => info!("This player watches the round"),
         News::Round(Effect::Winner { .. }) => info!("The game is over"),
         News::Waiting(_) | News::Round(_) => {}
     }

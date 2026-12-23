@@ -36,7 +36,8 @@ const ENTER_PATIENCE: f64 = 4.0;
 /// at its own next request, fades out and builds the map.
 const HOST_ARRIVAL: f64 = 2.0;
 /// So many requests in a row stay without an answer only when the host does not know this
-/// player, for example after a ban (`ServerHandle.PlayerRequestEnterGame` `0xBEB2C0`).
+/// player, for example after a ban (`ServerHandle.PlayerRequestEnterGame` `0xBEB2C0`), or when
+/// nothing reaches it at all.
 const MOST_UNANSWERED: u32 = 15;
 /// `GameManager.RequestSpawn` `0xE2B0F0`.
 const SPAWN_REQUEST: f64 = 5.0;
@@ -150,7 +151,7 @@ pub struct Session {
     admitted_at: Option<f64>,
     /// The host opened it for everybody while this computer was still loading.
     unasked: bool,
-    /// Requests to enter that the host has not answered.
+    /// Requests for the map, or to enter it, that the host has not answered.
     unanswered: u32,
     /// The host's last answer was that it still loads the map itself.
     host_loads: bool,
@@ -473,7 +474,12 @@ impl Session {
             Stage::WaitingForMap if self.map_request.is_due(self.now) => {
                 let connection = link.connection(self.host);
                 info!("The host has not named a map yet. Connection: {connection:?}.");
-                self.send(link, &ClientPacket::RequestLoadMap);
+                if self.unanswered >= MOST_UNANSWERED {
+                    self.leave(Leaving::NoAnswer, events);
+                } else {
+                    self.unanswered += 1;
+                    self.send(link, &ClientPacket::RequestLoadMap);
+                }
             }
             Stage::WaitingToEnter
                 if self.loading_starts.is_none() && self.enter_request.is_due(self.now) =>
@@ -539,6 +545,8 @@ impl Session {
             HostPacket::LoadMap { map, mode } => {
                 // For numbers that do not exist the original stops here, too, and plays on.
                 if net_map(map).is_none() || net_mode(mode).is_none() {
+                    // It is an answer all the same. The next map may be one that exists.
+                    self.unanswered = 0;
                     return self.wonder(number, &format!("no map {map} or no mode {mode}"));
                 }
                 // A host that is asked twice answers twice (`ClientHandle.LoadMap` `0xD3E920`).

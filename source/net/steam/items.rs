@@ -174,8 +174,8 @@ impl Lists {
         }
     }
 
-    /// This player comes into a lobby or leaves it. The clothes may have been changed with the
-    /// original in the meantime.
+    /// This player comes into a lobby. The clothes may have been changed with the original in the
+    /// meantime.
     pub fn start_again(&mut self) {
         self.unread.clear();
         self.read.clear();

@@ -49,6 +49,9 @@ pub trait Link: Send + Sync {
     /// Changes a lobby setting. Only the owner can.
     fn set_lobby_data(&mut self, key: &str, value: &str);
 
+    /// How many players may be in the lobby. `None` as long as that is not known.
+    fn member_limit(&self) -> Option<usize>;
+
     /// Sends one message. A message to this player arrives in the next
     /// [`receive`](Self::receive), because the host is also a player. Failures are not
     /// reported here; Steam learns of them later and [`connection`](Self::connection)
@@ -91,6 +94,7 @@ pub struct MemoryLobby(Arc<Mutex<LobbyState>>);
 #[derive(Default)]
 struct LobbyState {
     members: Vec<PlayerId>,
+    member_limit: Option<usize>,
     names: HashMap<PlayerId, String>,
     data: HashMap<String, String>,
     departures: HashMap<PlayerId, u32>,
@@ -243,6 +247,11 @@ impl MemoryLobby {
         self.state().data.insert(key.to_owned(), value.to_owned());
     }
 
+    /// Says how many players may be in the lobby. Nobody is turned away here if there are more.
+    pub fn limit_members(&self, limit: usize) {
+        self.state().member_limit = Some(limit);
+    }
+
     /// Breaks or repairs the direct connection between two players.
     pub fn block(&self, a: PlayerId, b: PlayerId, blocked: bool) {
         let mut lobby = self.state();
@@ -322,6 +331,10 @@ impl Link for MemoryLink {
         if self.owner() == self.me {
             self.lobby.set_data(key, value);
         }
+    }
+
+    fn member_limit(&self) -> Option<usize> {
+        self.lobby.state().member_limit
     }
 
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {

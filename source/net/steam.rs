@@ -592,6 +592,11 @@ impl Link for Steam {
         }
     }
 
+    fn member_limit(&self) -> Option<usize> {
+        let lobby = self.lobby.as_ref()?;
+        self.client.matchmaking().lobby_member_limit(lobby.id)
+    }
+
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {
         if to == self.me {
             self.to_self.push_back(Incoming {

@@ -216,8 +216,9 @@ fn dress(lobby: &MemoryLobby, player: PlayerId) {
 }
 
 /// The way to the others is as long as `--demo-ping` says, in milliseconds there and back.
-fn open_lobby() -> MemoryLobby {
+fn open_lobby(places: usize) -> MemoryLobby {
     let lobby = MemoryLobby::new();
+    lobby.limit_members(places);
     let ping = if monkey::is_wanted() {
         Some(fastrand::usize(10..250))
     } else {
@@ -254,7 +255,6 @@ impl Drop for Crowd {
 /// The player is in one of the lobbies.
 struct Visit {
     number: u64,
-    size: u32,
     link: MemoryLink,
     lobby: MemoryLobby,
     has_entered: bool,
@@ -265,8 +265,9 @@ impl Visit {
     /// What the list says about this lobby.
     fn info(&self) -> LobbyInfo {
         let players = self.link.members().len() as u32;
+        let places = self.link.member_limit().unwrap_or_default() as u32;
         let setting = |key: &str| self.link.lobby_data(key);
-        LobbyInfo::read(self.number, players, self.size, setting)
+        LobbyInfo::read(self.number, players, places, setting)
     }
 }
 
@@ -360,13 +361,12 @@ impl Lobbies for Demo {
             self.visit = Some(visit);
             return;
         }
-        let lobby = open_lobby();
+        let lobby = open_lobby(lobby_size());
         let host = lobby.join(HOST.0, HOST.1);
         let link = lobby.join(ME, "You");
         let place = lobby.clone();
         self.visit = Some(Visit {
             number: LOBBY,
-            size: lobby_size() as u32,
             link,
             lobby,
             has_entered: false,
@@ -376,7 +376,7 @@ impl Lobbies for Demo {
 
     fn create(&mut self, _: Visibility, max_players: u32, settings: Vec<(&'static str, String)>) {
         self.leave();
-        let lobby = open_lobby();
+        let lobby = open_lobby(max_players as usize);
         let link = lobby.join(ME, "You");
         for (key, value) in settings {
             lobby.set_data(key, &value);
@@ -384,7 +384,6 @@ impl Lobbies for Demo {
         let place = lobby.clone();
         self.visit = Some(Visit {
             number: OWN_LOBBY,
-            size: max_players,
             link,
             lobby,
             has_entered: false,
@@ -453,6 +452,10 @@ impl Link for Demo {
         if let Some(visit) = &mut self.visit {
             visit.link.set_lobby_data(key, value);
         }
+    }
+
+    fn member_limit(&self) -> Option<usize> {
+        self.visit.as_ref()?.link.member_limit()
     }
 
     fn send(&mut self, to: PlayerId, channel: u32, delivery: Delivery, message: &[u8]) {
