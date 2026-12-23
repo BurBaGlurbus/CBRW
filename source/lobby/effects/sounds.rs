@@ -250,6 +250,7 @@ pub const BALL_BURNS: Sound = Sound::placed(&["Fireball_ambient"], 0.75, falling
 
 // The win screen
 pub const CHEERS: Sound = Sound::flat(&["Cheering"], 0.35).looping();
+pub const DROP: Sound = Sound::flat(&["Pickup"], 0.75).pitched(0.9, 1.1);
 
 /// The clips of an item (`SoundComponent`), by its number.
 struct ItemClips {

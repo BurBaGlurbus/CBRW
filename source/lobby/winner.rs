@@ -206,6 +206,22 @@ pub struct Ceremony {
 }
 
 impl Ceremony {
+    /// The curtain is open.
+    #[cfg(test)]
+    pub fn begun() -> Self {
+        Self {
+            name: String::new(),
+            prize: 0,
+            outfit: None,
+            loader: None,
+            progress: Some(Progress {
+                seconds: 1.0,
+                given: 0,
+            }),
+            lamp: Vec::new(),
+        }
+    }
+
     /// Seconds since the first picture.
     pub fn seconds(&self) -> Option<f32> {
         self.progress.as_ref().map(|progress| progress.seconds)

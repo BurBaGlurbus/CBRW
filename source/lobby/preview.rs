@@ -39,6 +39,8 @@ use fps_controller::{
         packet::{HostPacket, ModeState, PlayerId},
         round::NO_KILLER,
         tables::{DORM, ModeKind},
+        transport::signed,
+        wire::Blob,
     },
     online::{
         Online,
@@ -549,13 +551,15 @@ const DEATHS: &[Step] = &[
     Picture("death-own-later"),
 ];
 
-/// The end of a game with all of its cameras, and the way back into the dorm.
+/// The end of a game with all of its cameras, and the way back into the dorm. Steam gives
+/// everybody something, and two of the guests open a crate.
 const HONOURS: &[Step] = &[
     Do(|_| {
         demo::order([HostPacket::ShowWinner {
             winner: GUESTS_WEAPONS[0].0,
             prize: 5_000_000,
         }]);
+        demo::order(GIFTS.map(give));
     }),
     Until("the first camera", |world| ceremony(world) > 0.6),
     Picture("winner-first"),
@@ -565,8 +569,12 @@ const HONOURS: &[Step] = &[
     Picture("winner-third"),
     Until("the dance", |world| ceremony(world) > 3.2),
     Picture("winner-dances"),
+    Do(|_| demo::order(CRATES.map(unpack))),
     Until("the whole picture", |world| ceremony(world) > 5.0),
     Picture("winner-later"),
+    Do(point_at_gifts),
+    Wait(0.2),
+    Do(|world| monkey::turn_wheel(world, -20.0)),
     Until("the money", |world| ceremony(world) > 9.0),
     Picture("winner-last"),
     Do(|_| demo::order([HostPacket::LoadMap { map: DORM, mode: 0 }])),
@@ -584,6 +592,54 @@ const OWN_OBJECT: i32 = 90_000;
 const DROPPED_OBJECT: i32 = 91_000;
 /// What the guests of the demo hold in the [`ARMOURY`].
 const GUESTS_WEAPONS: [(PlayerId, i32); 4] = [(3, PISTOL), (4, REVOLVER), (5, BOMB), (6, KATANA)];
+
+/// Who gets what at the end, and what is special about it. More than what the list has room for.
+type Gift = (PlayerId, i32, &'static str);
+const GIFTS: [Gift; 10] = [
+    (3, 200, "color:red"),
+    (demo::ME, 1000, ""),
+    (4, 209, "color:light blue;shiny:0.6;brand:yike"),
+    (5, 9, "color:black"),
+    (6, 214, "shiny:0.35"),
+    (2, 224, ""),
+    (3, 415, "color:golden"),
+    (4, 606, "color:creme;brand:yike"),
+    (5, 1_234_567, "color:red"),
+    (6, 607, "color:green;shiny:1.0"),
+];
+
+fn give((player, item_definition, tags): Gift) -> HostPacket {
+    let pairs = tags.split(';').filter_map(|tag| tag.split_once(':'));
+    let pairs = pairs.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    HostPacket::PlayerReceivedDrop {
+        player,
+        item_definition,
+        attributes: pairs.collect(),
+    }
+}
+
+/// What comes out of crates.
+const CRATES: [Gift; 3] = [
+    (4, 201, "color:red"),
+    (6, 210, "color:light blue"),
+    (5, 409, "color:golden;shiny:0.5;brand:yike"),
+];
+
+fn unpack((player, item, tags): Gift) -> HostPacket {
+    HostPacket::SerializedDrop {
+        player,
+        drop: Blob(signed(player, &[(1000, ""), (item, tags)])),
+    }
+}
+
+/// Holds the pointer over the list at the right side.
+fn point_at_gifts(world: &mut World) {
+    let mut windows = world.query::<&Window>();
+    let size = windows.iter(world).next().map(Window::size);
+    if let Some(size) = size {
+        monkey::point_at(world, Vec2::new(0.93, 0.5) * size);
+    }
+}
 
 fn show_weapon((player, item): (PlayerId, i32)) -> HostPacket {
     HostPacket::PlayerActiveItem { player, item }

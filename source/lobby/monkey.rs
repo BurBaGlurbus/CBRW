@@ -206,6 +206,22 @@ pub(super) fn point_at(world: &mut World, position: Vec2) {
     }
 }
 
+/// Turns the wheel of the mouse, upwards if `steps` is positive.
+pub(super) fn turn_wheel(world: &mut World, steps: f32) {
+    if let Some(window) = window(world) {
+        send(
+            world,
+            MouseWheel {
+                unit: MouseScrollUnit::Line,
+                x: 0.0,
+                y: steps,
+                window,
+                phase: TouchPhase::Moved,
+            },
+        );
+    }
+}
+
 pub(super) fn hold(world: &mut World, bind: InputBind, state: ButtonState) {
     let Some(window) = window(world) else {
         return;
@@ -382,18 +398,7 @@ impl Monkey {
                     self.hold(world, InputBind::Key(KeyCode::Enter), 0.1);
                 }
             }
-            Scroll => {
-                if let Some(window) = window(world) {
-                    let wheel = MouseWheel {
-                        unit: MouseScrollUnit::Line,
-                        x: 0.0,
-                        y: if fastrand::bool() { 1.0 } else { -1.0 },
-                        window,
-                        phase: TouchPhase::Moved,
-                    };
-                    send(world, wheel);
-                }
-            }
+            Scroll => turn_wheel(world, if fastrand::bool() { 1.0 } else { -1.0 }),
             Turn => {
                 let way = Vec2::new(fastrand::f32(), fastrand::f32()) - 0.5;
                 self.turning = Vec2::new(3000.0, 600.0) * way;
