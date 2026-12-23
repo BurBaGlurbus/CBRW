@@ -12,7 +12,7 @@ use bevy::{
     light::ShadowFilteringMethod,
     prelude::*,
     reflect::enums::{DynamicEnum, DynamicVariant},
-    window::{MonitorSelection, PresentMode, VideoModeSelection, WindowMode},
+    window::{Monitor, MonitorSelection, OnMonitor, PresentMode, VideoModeSelection, WindowMode},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,10 +33,10 @@ pub const RESOLUTIONS: [(u32, u32, u32); 6] = [
 ];
 
 pub const SHADOW_QUALITY_LABELS: [&str; 3] = ["Off", "Hard", "Soft"];
-pub const SHADOW_RES_LABELS: [&str; 4] = ["Low", "Medium", "High", "Very High"];
-pub const SHADOW_DIST_LABELS: [&str; 4] = ["Low", "Medium", "High", "Very High"];
+pub const SHADOW_RES_LABELS: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
+pub const SHADOW_DIST_LABELS: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
 pub const SHADOW_CASCADE_LABELS: [&str; 3] = ["None", "Two", "Four"];
-pub const TEXTURE_RES_LABELS: [&str; 4] = ["Very Low", "Low", "High", "Very High"];
+pub const TEXTURE_RES_LABELS: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
 pub const AA_LABELS: [&str; 4] = ["Off", "x2", "x4", "x8"];
 pub const BLOOM_LABELS: [&str; 3] = ["Off", "Fast", "Fancy"];
 pub const FULLSCREEN_MODE_LABELS: [&str; 4] = [
@@ -45,7 +45,7 @@ pub const FULLSCREEN_MODE_LABELS: [&str; 4] = [
     "MaximizedWindow",
     "Windowed",
 ];
-pub const VSYNC_LABELS: [&str; 3] = ["Off", "Every V Blank", "Every Second V Blank"];
+pub const VSYNC_LABELS: [&str; 3] = ["Off", "Always", "Half"];
 pub const MIC_SETTING_LABELS: [&str; 3] = ["Off", "HoldToUse", "VoiceActivation"];
 /// Places in this list.
 pub const MIC_OFF: usize = 0;
@@ -512,7 +512,7 @@ impl GameSettings {
 
     /// How many texels each picture of the sun's shadows is wide when the longer side of the game's
     /// picture has this many pixels (Unity 2020.3, `UnityPlayer.dll` `0x5A3000`). Each step of the
-    /// setting below "Very High" halves it, and several cascades share one picture.
+    /// setting below "Ultra" halves it, and several cascades share one picture.
     pub fn sun_shadow_size(&self, longest_side: u32) -> usize {
         const TEXELS_FOR_A_PIXEL: f64 = 3.8;
         let wanted = (f64::from(longest_side) * TEXELS_FOR_A_PIXEL) as usize;
@@ -654,7 +654,7 @@ impl Default for ManagedGraphicsCamera {
 }
 
 /// Plugin that loads `GameSettings`, syncs it to `FpsSettings`, `GlobalVolume`, `Window`,
-/// and cameras, and runs the `Max FPS` frame-rate limiter when VSync is off.
+/// and cameras, and runs the limiter for `Max FPS` and for the last step of VSync.
 pub struct SettingsPlugin;
 
 impl Plugin for SettingsPlugin {
@@ -717,8 +717,7 @@ fn apply_video_settings(
         *last_applied = Some(key);
         win.present_mode = match settings.vsync {
             0 => PresentMode::AutoNoVsync,
-            1 => PresentMode::Fifo,
-            _ => PresentMode::AutoVsync,
+            _ => PresentMode::Fifo,
         };
         win.mode = if !settings.fullscreen || settings.fullscreen_mode == 3 {
             WindowMode::Windowed
@@ -763,13 +762,32 @@ fn apply_graphics_settings(
     }
 }
 
-/// Software frame limiter matching `CurrentSettings.UpdateMaxFps` (`0x1050470`) when VSync is off.
-fn apply_fps_limit(settings: Res<GameSettings>, mut last_frame: Local<Option<Instant>>) {
-    if settings.vsync != 0 || settings.fps_limit >= 500 {
+/// The shortest time from one picture to the next. `CurrentSettings.UpdateMaxFps` (`0x1050470`)
+/// only counts without VSync. The last step of that (`UpdateVSync` `0x1053830`) shows a new picture
+/// with every second refresh of the monitor, whose rate is in millihertz. The graphics card's
+/// interface can only wait for every single one here, so the clock does the rest.
+fn shortest_frame(settings: &GameSettings, refresh_rate: Option<u32>) -> Option<Duration> {
+    let per_second = match settings.vsync {
+        0 if settings.fps_limit < 500 => settings.fps_limit.max(30) as f64,
+        2 => f64::from(refresh_rate?) / 2_000.0,
+        _ => return None,
+    };
+    Some(Duration::from_secs_f64(1.0 / per_second))
+}
+
+fn apply_fps_limit(
+    settings: Res<GameSettings>,
+    windows: Query<&OnMonitor, With<Window>>,
+    monitors: Query<&Monitor>,
+    mut last_frame: Local<Option<Instant>>,
+) {
+    let monitor = windows.iter().next().map(|on| on.0);
+    let monitor = monitor.and_then(|monitor| monitors.get(monitor).ok());
+    let refresh_rate = monitor.and_then(|monitor| monitor.refresh_rate_millihertz);
+    let Some(target) = shortest_frame(&settings, refresh_rate) else {
         *last_frame = Some(Instant::now());
         return;
-    }
-    let target = Duration::from_secs_f64(1.0 / settings.fps_limit.max(30) as f64);
+    };
     let now = Instant::now();
     if let Some(prev) = *last_frame {
         let elapsed = now.saturating_duration_since(prev);
@@ -822,6 +840,25 @@ mod tests {
         assert_eq!(s.music, 5);
         assert!((s.master_volume() - 0.7).abs() < 1e-6);
         assert!((s.music_volume() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_last_step_of_vsync_leaves_out_every_second_refresh() {
+        let pause = |vsync, fps_limit, refresh_rate| {
+            let settings = GameSettings {
+                vsync,
+                fps_limit,
+                ..default()
+            };
+            shortest_frame(&settings, refresh_rate).map(|pause| pause.as_micros())
+        };
+        assert_eq!(pause(0, 100, Some(144_000)), Some(10_000));
+        assert_eq!(pause(0, 500, Some(144_000)), None);
+        assert_eq!(pause(1, 100, Some(144_000)), None);
+        assert_eq!(pause(2, 100, Some(144_000)), Some(13_888));
+        assert_eq!(pause(2, 100, Some(59_940)), Some(33_366));
+        // Nobody knows the monitor of a hidden window.
+        assert_eq!(pause(2, 100, None), None);
     }
 
     #[test]

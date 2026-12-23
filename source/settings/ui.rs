@@ -758,7 +758,7 @@ fn rebuild_settings_ui(
                                 spawn_slider_row(
                                     rows,
                                     "Input Delay",
-                                    Some("(Higher value = Higher framerate, more sluggish mouse)"),
+                                    Some("(Higher value = Higher framerate, but\nmore sluggish mouse response)"),
                                     SliderKind::InputDelay,
                                     &settings,
                                     &fonts,
@@ -1093,6 +1093,11 @@ fn rebuild_settings_ui(
     });
 }
 
+/// The size of the words beside a name, and how far their lines are apart. The original breaks
+/// them where they get wider than 18 times their size (`Text` of "Input Delay", level0 #1389).
+const SMALL_LETTERS: f32 = 12.0;
+const SMALL_LINE: f32 = 1.172 * SMALL_LETTERS;
+
 fn spawn_row_frame(
     parent: &mut ChildSpawnerCommands,
     label: &str,
@@ -1111,17 +1116,18 @@ fn spawn_row_frame(
         false,
         images,
     );
-    let sub = sublabel.map(|s| {
-        render_sdf_text(
-            s,
+    let mut small_lines = Vec::new();
+    for line in sublabel.into_iter().flat_map(str::lines) {
+        small_lines.push(render_sdf_text(
+            line,
             &fonts.bold,
             &fonts.bold_atlas,
-            12.0,
-            [225, 228, 236],
+            SMALL_LETTERS,
+            [255, 255, 255],
             false,
             images,
-        )
-    });
+        ));
+    }
     parent
         .spawn((
             Node {
@@ -1150,16 +1156,25 @@ fn spawn_row_frame(
                     },
                     ImageNode::new(li),
                 ));
-                if let Some((si, sw, sh)) = sub {
-                    left.spawn((
-                        Node {
-                            width: unit(sw),
-                            height: unit(sh),
-                            ..default()
-                        },
-                        ImageNode::new(si),
-                    ));
-                }
+                left.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                })
+                .with_children(|lines| {
+                    for (n, (image, width, height)) in small_lines.into_iter().enumerate() {
+                        // The pictures of the lines are higher than the lines.
+                        let overlap = if n == 0 { 0.0 } else { height - SMALL_LINE };
+                        lines.spawn((
+                            Node {
+                                width: unit(width),
+                                height: unit(height),
+                                margin: UiRect::top(unit(-overlap)),
+                                ..default()
+                            },
+                            ImageNode::new(image),
+                        ));
+                    }
+                });
             });
             right_fn(row, images);
         });
