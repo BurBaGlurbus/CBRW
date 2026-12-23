@@ -17,7 +17,7 @@ use bevy::{
     image::{CompressedImageFormats, ImageSampler, ImageType},
     prelude::*,
 };
-use fps_controller::net::tables::MAPS;
+use fps_controller::net::{loot::Rarity, tables::MAPS};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -31,7 +31,7 @@ use std::{
 };
 
 /// `FORMAT` in the importer.
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 7;
 
 /// Pictures that the main menu uses as well: its name and size there, and ours.
 const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [
@@ -69,10 +69,44 @@ pub struct ModeText {
     pub music: usize,
 }
 
+/// Something that players can own (`CosmeticItem`).
+#[derive(Deserialize, Debug, Clone)]
+pub struct Good {
+    pub name: String,
+    pub rarity: Rarity,
+    /// Its place on the sheet "goods".
+    place: usize,
+}
+
+impl Good {
+    #[cfg(test)]
+    pub fn new(name: &str, rarity: Rarity) -> Self {
+        Self {
+            name: name.into(),
+            rarity,
+            place: 0,
+        }
+    }
+
+    /// Where its picture is on that sheet.
+    pub fn picture(&self) -> ImageNode {
+        const SIZE: f32 = 128.0;
+        const COLUMNS: usize = 10;
+        let place = UVec2::new((self.place % COLUMNS) as u32, (self.place / COLUMNS) as u32);
+        let corner = SIZE * place.as_vec2();
+        ImageNode {
+            rect: Some(Rect::from_corners(corner, corner + SIZE)),
+            ..default()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Contents {
     modes: Vec<ModeText>,
     items: Vec<String>,
+    /// By the numbers that Steam gives them.
+    goods: HashMap<i32, Good>,
     /// `Chatbox.profanityList`.
     chat_words: Vec<String>,
     fonts: HashMap<String, FontData>,
@@ -103,6 +137,7 @@ pub struct Art {
     sounds: HashMap<String, Handle<PcmClip>>,
     modes: Vec<ModeText>,
     items: Vec<String>,
+    goods: HashMap<i32, Good>,
     chat_words: Vec<String>,
     asked_for_maps: bool,
     maps: Arc<MapCount>,
@@ -117,6 +152,15 @@ struct MapCount {
 }
 
 impl Art {
+    /// Knows nothing but these things that players can own.
+    #[cfg(test)]
+    pub fn with_goods(goods: impl IntoIterator<Item = (i32, Good)>) -> Self {
+        Self {
+            goods: goods.into_iter().collect(),
+            ..default()
+        }
+    }
+
     /// Starts to read the pictures, letters, texts and sounds, unless that has happened before.
     pub fn ask_for_pictures(&mut self) {
         if matches!(self.reading, Reading::NotAsked) {
@@ -150,6 +194,11 @@ impl Art {
     pub fn item_name(&self, item: i32) -> Option<&str> {
         let name = self.items.get(usize::try_from(item).ok()?);
         name.map(String::as_str)
+    }
+
+    /// What Steam knows by this number. `None` if there is no such thing.
+    pub fn good(&self, item: i32) -> Option<&Good> {
+        self.goods.get(&item)
     }
 
     /// Words that the original replaces in what its player writes.
@@ -294,12 +343,14 @@ fn take_art(
     let Contents {
         modes,
         items,
+        goods,
         chat_words,
         fonts: mut letters,
         sounds,
         ..
     } = read.contents;
     (art.modes, art.items, art.chat_words) = (modes, items, chat_words);
+    art.goods = goods;
     let pictures = read.pictures.into_iter();
     art.pictures = pictures
         .map(|(name, image)| (name, images.add(image)))
