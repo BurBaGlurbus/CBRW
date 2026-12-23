@@ -237,6 +237,7 @@ mod tests {
             grass::GrassMaterial,
             import::{ensure_catalog, is_map_imported, map_folder},
             shield::ShieldMaterial,
+            water::WaterMaterial,
         },
     };
     use bevy::{ecs::system::RunSystemOnce, time::TimeUpdateStrategy};
@@ -262,6 +263,7 @@ mod tests {
             .init_asset::<GrassMaterial>()
             .init_asset::<ShieldMaterial>()
             .init_asset::<SkyMaterial>()
+            .init_asset::<WaterMaterial>()
             .insert_resource(CompressedImageFormatSupport(formats))
             .insert_resource(step);
         for _ in 0..4 {
