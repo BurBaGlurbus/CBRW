@@ -7,9 +7,10 @@ use crate::{
     map::import::{ensure_map_imported, has_format, is_map_imported, python},
     sound::{PcmClip, decode_pcm_chunk},
     ui::{
-        caption::{Face, MoreFonts},
+        caption::{Caption, Face, MoreFonts},
         copies::with_smaller_copies,
         menu::FontData,
+        writing::Writing,
     },
 };
 use bevy::{
@@ -415,6 +416,14 @@ fn take_art(
     }
 }
 
+/// Some texts in the world need letters that the main menu lacks, also outside of online play.
+fn ask_for_letters(mut art: ResMut<Art>, writings: Query<&Writing, Added<Writing>>) {
+    let mut captions = writings.iter().map(|writing| &writing.caption);
+    if captions.any(Caption::needs_more_fonts) {
+        art.ask_for_pictures();
+    }
+}
+
 fn show_pictures(art: Res<Art>, mut pictures: Query<(Ref<Picture>, &mut ImageNode)>) {
     for (picture, mut node) in &mut pictures {
         if (picture.is_changed() || art.is_changed())
@@ -442,7 +451,10 @@ pub fn install(app: &mut App) {
     app.init_resource::<Art>()
         .add_systems(
             Update,
-            take_art.run_if(|art: Res<Art>| matches!(art.reading, Reading::Running(_))),
+            (
+                ask_for_letters.run_if(|art: Res<Art>| matches!(art.reading, Reading::NotAsked)),
+                take_art.run_if(|art: Res<Art>| matches!(art.reading, Reading::Running(_))),
+            ),
         )
         .add_systems(
             PostUpdate,

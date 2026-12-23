@@ -1,6 +1,7 @@
 //! Universal 67-map Crab Game loader, explorer UI, Pause Menu, and HUD.
 
 pub mod air;
+mod canvas;
 pub mod explorer;
 pub mod grass;
 pub mod import;

@@ -2,7 +2,7 @@
 `RawImage` in the world shows that. `source/map/screen.rs` plays them."""
 import numpy as np
 
-from map_signs import Canvas, standing
+from map_signs import Canvas, image_style, standing
 from unity_films import read_film
 
 # `VideoRenderMode.RenderTexture`
@@ -30,11 +30,8 @@ def screens_of(scene, rules):
         if is_shown and player["m_RenderMode"] == INTO_A_TEXTURE:
             players[texture["m_FileID"], texture["m_PathID"]] = player
     for _, gpid, fields in rules.scripts.of("RawImage") if players else ():
-        # The material, the colour, whether clicks reach it and where, and whether a mask cuts it.
-        fields.pointer(), fields.color(), fields.bool(), fields.color(), fields.bool()
-        if fields.int():
-            raise ValueError("a picture with listeners")
-        player = players.get(fields.pointer())
+        _, texture = image_style(fields)
+        player = players.get(texture)
         if player is not None and rules.is_shown(gpid):
             yield player, scene.place_of(gpid)
 

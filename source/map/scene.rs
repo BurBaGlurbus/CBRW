@@ -5,6 +5,7 @@
 
 use super::{
     air::{self, Air, AirData},
+    canvas::CanvasData,
     grass::{self, Grass, GrassMaterial, Meadow},
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
@@ -110,6 +111,8 @@ struct SceneData {
     #[serde(default)]
     air: AirData,
     #[serde(default)]
+    canvases: CanvasData,
+    #[serde(default)]
     screens: Vec<ScreenData>,
     #[serde(default)]
     sounds: Vec<sounds::SoundData>,
@@ -143,6 +146,7 @@ pub struct LoadedMap {
     open_looks: Vec<(usize, Look)>,
     grass: Option<Meadow>,
     air: Air,
+    canvases: CanvasData,
     screens: Vec<(Screen, Transform)>,
     level: BuiltLevel,
     sounds: Vec<sounds::MapSound>,
@@ -258,6 +262,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         lights: scene.lights,
         far_shadows: scene.far_shadows,
         air: scene.air.prepare(&mut textures),
+        canvases: scene.canvases,
         screens,
         textures: textures.images,
         batches,
@@ -363,6 +368,7 @@ impl LoadedMap {
         }
         self.air
             .spawn(OfMap, commands, &assets.meshes, &images, &mut assets.paints);
+        self.canvases.spawn(commands, assets);
         screen::spawn(commands, self.screens);
         commands.insert_resource(looks);
         commands.insert_resource(walls);

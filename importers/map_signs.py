@@ -1,4 +1,6 @@
 """The texts on the walls of a map: round timers, score boards and the signs of the stage."""
+from collections import namedtuple
+
 import numpy as np
 
 from unity_assets import MIRROR, Fields, mat_quat, quat_mat, xyz
@@ -18,6 +20,14 @@ PLAIN = "turn_color"
 # text keeps to, in shares of the size, seen from the middle.
 SIDES = {1: -0.5, 2: 0.0, 4: 0.5}
 HEIGHTS = {256: 0.5, 512: 0.0, 1024: -0.5}
+
+# One bit of `FontStyles`.
+UPPER_CASE = 16
+
+# What a `TextMeshProUGUI` says and how it looks: the edges that it keeps to, the room between
+# letters and between lines in font sizes, the pointer to its font, and whether it only has
+# capital letters.
+Style = namedtuple("Style", "text color font_size anchor spacing font is_upper")
 
 
 class Canvas:
@@ -55,8 +65,7 @@ class Canvas:
 
 
 def text_style(raw):
-    """What a `TextMeshProUGUI` says and how it looks: text, colour, font size, the edges that it
-    keeps to, and the room between letters and between lines in font sizes."""
+    """Reads a `TextMeshProUGUI`."""
     f = Fields(raw)
     f.pointer(), f.bool(), f.pointer(), f.text()
     f.pointer(), f.color(), f.bool()
@@ -65,7 +74,9 @@ def text_style(raw):
     if f.int():
         raise ValueError("a text with listeners")
     text = f.text()
-    f.bool(), f.pointer(), f.pointer(), f.pointers(), f.pointer(), f.pointers()
+    f.bool()
+    font = f.pointer()
+    f.pointer(), f.pointers(), f.pointer(), f.pointers()
     f.int()
     color = f.color()
     f.bool(), f.int()
@@ -74,11 +85,23 @@ def text_style(raw):
     f.pointer(), f.pointer(), f.bool(), f.pointer(), f.bool(), f.int()
     f.int()
     font_size = f.float()
-    f.float(), f.int(), f.bool(), f.float(), f.float(), f.int()
+    f.float(), f.int(), f.bool(), f.float(), f.float()
+    is_upper = bool(f.int() & UPPER_CASE)
     anchor = [SIDES[f.int()], HEIGHTS[f.int()]]
     f.int()
     letters, _words, lines = f.float(), f.float(), f.float()
-    return text, color, font_size, anchor, [0.01 * letters, 0.01 * lines]
+    return Style(text, color, font_size, anchor, [0.01 * letters, 0.01 * lines], font, is_upper)
+
+
+def image_style(fields):
+    """The colour of a `RawImage`, and the pointer to its texture."""
+    fields.pointer()
+    color = fields.color()
+    # Whether clicks reach it and where, and whether a mask cuts it.
+    fields.bool(), fields.color(), fields.bool()
+    if fields.int():
+        raise ValueError("a picture with listeners")
+    return color, fields.pointer()
 
 
 def standing(matrix, size, pivot):
@@ -117,18 +140,17 @@ def signs_of(scene, scripts, is_shown, part_of):
                     continue
                 place, height = stands
                 raw = scene.objs[text].get_raw_data()
-                words, color, font_size, anchor, spacing = (
-                    ("", [0.0] * 4, 0.0, [0.0] * 2, [0.0] * 2) if kind == PLAIN else text_style(raw)
-                )
+                nothing = Style("", [0.0] * 4, 0.0, [0.0] * 2, [0.0] * 2, None, False)
+                style = nothing if kind == PLAIN else text_style(raw)
                 signs.append(
                     {
                         "kind": kind,
                         **place,
-                        "font_size": float(font_size * height),
-                        "anchor": anchor,
-                        "spacing": spacing,
-                        "color": color,
-                        "text": words,
+                        "font_size": float(style.font_size * height),
+                        "anchor": style.anchor,
+                        "spacing": style.spacing,
+                        "color": style.color,
+                        "text": style.text,
                         "part": part_of(gpid),
                     }
                 )

@@ -13,6 +13,7 @@ use bevy::{
     ui::UiSystems,
     window::PrimaryWindow,
 };
+use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::PI,
@@ -60,7 +61,8 @@ const STRONG_EDGE: f32 = 0.416;
 const STRONG_SPACING: f32 = 0.07;
 
 /// The letters of a text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum Face {
     Regular,
     #[default]
@@ -324,6 +326,11 @@ impl Caption {
     /// Additional room between two letters, in font sizes.
     fn letter_spacing(&self) -> f32 {
         self.spacing.x + if self.is_strong { STRONG_SPACING } else { 0.0 }
+    }
+
+    /// Whether its letters are only among [`MoreFonts`].
+    pub fn needs_more_fonts(&self) -> bool {
+        !matches!(self.face, Face::Bold | Face::Italic)
     }
 
     /// The colour of its first letters.
@@ -1032,6 +1039,14 @@ mod tests {
     fn lines(text: &str, widest: Option<f32>) -> Vec<&str> {
         let ranges = break_lines(&letters(text), widest);
         ranges.into_iter().map(|range| &text[range]).collect()
+    }
+
+    #[test]
+    fn the_menu_has_bold_and_slanted_letters_only() {
+        let caption = Caption::new("SALOON", 1.0, Color::WHITE);
+        let needs = |face| caption.clone().face(face).needs_more_fonts();
+        assert!(!needs(Face::Bold) && !needs(Face::Italic));
+        assert!(needs(Face::Black) && needs(Face::Light) && needs(Face::Regular));
     }
 
     #[test]
