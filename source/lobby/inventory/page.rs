@@ -49,7 +49,7 @@ const BLOCKER_LAYER: i32 = LAYER + 1;
 const LIST_LAYER: i32 = LAYER + 2;
 
 const SIZE: [f32; 2] = [938.0, 837.8];
-const TOP: f32 = 121.1;
+pub const TOP: f32 = 121.1;
 
 /// The `ColorBlock` of the tabs, and how strongly the white of those that are not lit covers the
 /// window (`TopNavigate.OnEnable` `0x14D8DE0`).
@@ -107,7 +107,7 @@ impl Page {
     }
 
     /// How far the window begins from the middle of the screen.
-    fn left(self) -> f32 {
+    pub fn left(self) -> f32 {
         match self {
             Self::Menu => -730.0,
             Self::Game => -469.0,
@@ -194,7 +194,7 @@ struct Icon(Entity);
 struct WornMark;
 
 /// A colour over an opaque one. The original mixes them as they are written.
-fn over(ground: Color, color: Color, alpha: f32) -> Color {
+pub fn over(ground: Color, color: Color, alpha: f32) -> Color {
     let color = color.to_srgba();
     ground.to_srgba().mix(&color, alpha).into()
 }
@@ -625,17 +625,21 @@ fn lift_tiles(
     }
 }
 
-/// The list below the button "Sort by".
-fn spawn_orders(commands: &mut Commands, window: Entity, page: Page, chosen: Order) {
-    let everywhere = Node {
+/// Covers the whole screen, wherever on it the node is that has it.
+pub fn everywhere() -> Node {
+    Node {
         position_type: PositionType::Absolute,
         left: vw(-100),
         top: vh(-100),
         width: vw(300),
         height: vh(300),
         ..default()
-    };
-    let blocker = (Blocker, GlobalZIndex(BLOCKER_LAYER), everywhere);
+    }
+}
+
+/// The list below the button "Sort by".
+fn spawn_orders(commands: &mut Commands, window: Entity, page: Page, chosen: Order) {
+    let blocker = (Blocker, GlobalZIndex(BLOCKER_LAYER), everywhere());
     commands.spawn((blocker, ChildOf(window)));
     let place = Node {
         flex_direction: FlexDirection::Column,

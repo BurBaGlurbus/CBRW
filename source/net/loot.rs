@@ -86,8 +86,9 @@ impl Loot {
     }
 }
 
-/// `CosmeticItemUtils.HairColorToRarity` `0x17AA410`.
-fn color_rarity(color: &str) -> Rarity {
+/// How rare it is that a thing has this colour (`CosmeticItemUtils.HairColorToRarity`
+/// `0x17AA410`).
+pub fn color_rarity(color: &str) -> Rarity {
     match color {
         "blue" | "green" | "red" => Rarity::Uncommon,
         "orange" | "pink" | "black" => Rarity::Rare,

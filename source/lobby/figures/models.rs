@@ -1126,12 +1126,11 @@ pub fn read_corners(skins: &[&str], pose: impl Fn(&Figure) -> Vec<Mat4>) -> Vec<
         let bones = skin.joints.iter().zip(&read.bind_poses[skin.poses]);
         let bones: Vec<Mat4> = bones.map(|(&node, pose)| nodes[node] * *pose).collect();
         for part in &read.meshes[skin.parts.clone()] {
-            let places = part.mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
-            let places = places.as_float3().unwrap().iter();
+            let places = tests::corners(&part.mesh).into_iter();
             let joints = tests::only_joints(&part.mesh).unwrap();
-            let moved = places.zip(joints).map(|(&place, joint)| {
-                bones[usize::from(joint)].transform_point3(Vec3::from_array(place))
-            });
+            let moved = places
+                .zip(joints)
+                .map(|(place, joint)| bones[usize::from(joint)].transform_point3(place));
             corners.extend(moved);
         }
     }
@@ -1153,6 +1152,13 @@ mod tests {
             corner[40 + 4 * number..][..4].copy_from_slice(&weight.to_le_bytes());
         }
         corner
+    }
+
+    /// Where the corners of a mesh are.
+    pub fn corners(mesh: &Mesh) -> Vec<Vec3> {
+        let places = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+        let places = places.as_float3().unwrap().iter();
+        places.map(|&place| Vec3::from_array(place)).collect()
     }
 
     /// The joints of all corners, if each of them follows one alone.
@@ -1212,6 +1218,31 @@ mod tests {
         }
     }
 
+    /// Of the meshes in the files, which also have a few corners that no material shows.
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn everything_that_players_can_own_has_a_middle() {
+        let read = read().unwrap();
+        let garments = read.wardrobe.iter().flat_map(|(item, garment)| {
+            garment.shapes.each_ref().map(|shape| match shape {
+                Shape::Soft(skin) => (item, skin.parts.clone(), garment.middle),
+                Shape::Stiff(parts) => (item, parts.clone(), garment.middle),
+            })
+        });
+        let stock = read.stock.iter();
+        let stock = stock.map(|(item, stock)| (item, stock.parts.clone(), stock.middle));
+        for (item, parts, middle) in garments.chain(stock) {
+            let corners = read.meshes[parts]
+                .iter()
+                .flat_map(|part| corners(&part.mesh));
+            let (least, most) = corners.fold((Vec3::MAX, Vec3::MIN), |(least, most), corner| {
+                (corner.min(least), corner.max(most))
+            });
+            let found = 0.5 * (least + most);
+            assert!(found.distance(middle) < 0.01, "{item}: {found}, {middle}");
+        }
+    }
+
     #[test]
     #[ignore = "reads the original's files"]
     fn the_figures_can_be_read() {
@@ -1226,10 +1257,11 @@ mod tests {
         let parts = read.meshes.iter();
         assert!(parts.filter(|part| part.is_tinted).count() >= 78);
         // Bat, bomb, pipe, stick, ball of fire, crab, the buckles of the backpacks and three
-        // hats, each hat also with the logo of a brand.
+        // hats, each hat also with the logo of a brand. Then three kinds of wood on each of six
+        // crates, and two of the rags.
         let parts = read.meshes.iter();
         let in_relief = parts.filter(|part| read.looks[part.material].needs_tangents());
-        assert_eq!(in_relief.clone().count(), 19);
+        assert_eq!(in_relief.clone().count(), 19 + 6 * 3 + 2);
         let mut meshes = in_relief.map(|part| &part.mesh);
         assert!(meshes.all(|mesh| mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)));
         assert_eq!(read.player.motions.len(), Clip::Dance as usize + 1);
