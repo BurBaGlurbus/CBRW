@@ -448,7 +448,6 @@ fn load_map_into_world(
     active_map.name.clone_from(&map.name);
     active_map.category.clone_from(&map.category);
     active_map.spawn = map.spawn;
-    let sky = map.sky;
     map.spawn(commands, assets);
 
     // Player + FPS Camera with ManagedGraphicsCamera
@@ -462,10 +461,6 @@ fn load_map_into_world(
         MapEntity,
         Camera3d::default(),
         bevy::core_pipeline::tonemapping::Tonemapping::Linear,
-        Camera {
-            clear_color: ClearColorConfig::Custom(sky),
-            ..default()
-        },
         Projection::from(PerspectiveProjection {
             fov: settings.fov.to_radians(),
             near: settings.near_clip,

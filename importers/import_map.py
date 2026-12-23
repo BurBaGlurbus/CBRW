@@ -10,10 +10,11 @@ import numpy as np
 import UnityPy
 
 from map_rules import MapRules
+from map_sky import sky_of
 from unity_assets import MIRROR, Assets, BankLoader, Scene, mat_quat, turn_of, xyz
 
 # Raised whenever the files under `target/maps` get another content or form.
-FORMAT = 9
+FORMAT = 10
 
 
 def build_catalog(source: Path):
@@ -346,26 +347,23 @@ def scene_lights(scene, slab_sun):
 
 
 def environment(scene):
-    """Ambient light, sky colour and fog."""
+    """Ambient light and fog."""
     ambient = [0.55, 0.62, 0.72]
-    sky_color = [0.35, 0.66, 0.96]
     fog = None
     for rs in scene.trees("RenderSettings"):
         ac = rs.get("m_AmbientSkyColor") or rs.get("m_AmbientLight")
         if ac:
             ambient = [float(ac["r"]), float(ac["g"]), float(ac["b"])]
-        fc = rs.get("m_FogColor")
-        if fc:
-            sky_color = [float(fc["r"]), float(fc["g"]), float(fc["b"])]
         if rs.get("m_Fog"):
+            fc = rs["m_FogColor"]
             fog = {
-                "color": sky_color,
+                "color": [float(fc["r"]), float(fc["g"]), float(fc["b"])],
                 "density": float(rs.get("m_FogDensity", 0.01)),
                 "mode": int(rs.get("m_FogMode", 3)),
                 "start": float(rs.get("m_LinearFogStart", 0.0)),
                 "end": float(rs.get("m_LinearFogEnd", 300.0)),
             }
-    return ambient, sky_color, fog
+    return ambient, fog
 
 
 def explorer_spawn(scene, batches):
@@ -409,7 +407,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
     drawn = render_batches(assets, rules)
     colliders, points = physics_colliders(assets, rules, read_tags(source), drawn)
     lights = scene_lights(scene, getattr(rules, "slab_sun", None))
-    ambient, sky_color, fog = environment(scene)
+    ambient, fog = environment(scene)
     spawn = explorer_spawn(scene, drawn)
     batches, vertices = drawn.write()
 
@@ -422,7 +420,7 @@ def import_level(source: Path, level_id: int, maps_root: Path):
         "category": meta["category"],
         "spawn": spawn,
         "ambient": ambient,
-        "sky": sky_color,
+        "sky": sky_of(scene, assets),
         "fog": fog,
         "lights": lights,
         "batches": batches,

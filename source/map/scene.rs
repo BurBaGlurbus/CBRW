@@ -8,6 +8,7 @@ use super::{
     import::{ensure_map_imported, maps_dir},
     paint::{Coat, Look, Paint, Paints, Surface, Textures, build_mesh, parse, read_vectors},
     shield,
+    sky::{self, Skies, Sky, SkyData},
 };
 use bevy::{asset::RenderAssetUsages, ecs::system::SystemParam, prelude::*};
 use fps_controller::{
@@ -65,7 +66,7 @@ struct SceneData {
     category: String,
     spawn: Vec3,
     ambient: [f32; 3],
-    sky: [f32; 3],
+    sky: Option<SkyData>,
     lights: Vec<LightData>,
     batches: Vec<BatchData>,
     #[serde(default)]
@@ -87,8 +88,8 @@ pub struct LoadedMap {
     pub name: String,
     pub category: String,
     pub spawn: Vec3,
-    pub sky: Color,
     ambient: Color,
+    sky: Option<Sky>,
     lights: Vec<LightData>,
     textures: Vec<Image>,
     batches: Vec<Batch>,
@@ -140,9 +141,10 @@ struct FadingSun {
 
 #[derive(SystemParam)]
 pub struct MapAssets<'w> {
-    meshes: ResMut<'w, Assets<Mesh>>,
+    pub meshes: ResMut<'w, Assets<Mesh>>,
     pub paints: Paints<'w>,
-    images: ResMut<'w, Assets<Image>>,
+    pub images: ResMut<'w, Assets<Image>>,
+    pub skies: Skies<'w>,
 }
 
 /// Reads a map, and imports it before if that has not happened yet. `report` gets the share
@@ -194,8 +196,8 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         name: scene.name,
         category: scene.category,
         spawn: scene.spawn,
-        sky: srgb(scene.sky),
         ambient: srgb(scene.ambient),
+        sky: scene.sky.map(Sky::from),
         lights: scene.lights,
         textures: textures.images,
         batches,
@@ -282,6 +284,9 @@ impl LoadedMap {
             brightness: 460.0,
             ..default()
         });
+        if let Some(sky) = self.sky {
+            sky.spawn(commands, assets);
+        }
         self.level.spawn(commands);
     }
 }
@@ -490,6 +495,7 @@ fn fade_shadows(
 pub fn install(app: &mut App) {
     glass::install(app);
     shield::install(app);
+    sky::install(app);
     app.init_resource::<PartLooks>();
     app.init_resource::<Walls>().add_systems(
         Update,
