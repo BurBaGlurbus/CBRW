@@ -38,7 +38,7 @@ const FUNKY_RISE: f32 = 0.5;
 /// The music of Bomb Tag ends so many seconds before the round
 /// (`GameModeBombTag.ModeUpdate` `0x134B640`).
 const BEFORE_THE_BOMB: f32 = 5.0;
-/// Not from the original, where the music of the main menu takes over.
+/// The menu asks for its own song (`MenuUI.Start` `0x12A47D0`), and what plays fades so long.
 const FAREWELL: f32 = 1.0;
 
 /// What is playing, if anything is.

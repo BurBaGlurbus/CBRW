@@ -31,6 +31,9 @@ use std::{collections::HashMap, fs, io, path::Path};
 
 #[derive(Deserialize)]
 struct BatchData {
+    /// That of its material.
+    #[serde(default)]
+    name: String,
     #[serde(flatten)]
     paint: Paint,
     count: usize,
@@ -114,6 +117,7 @@ struct SceneData {
 
 struct Batch {
     number: usize,
+    name: String,
     mesh: Mesh,
     look: Look,
     part: Option<usize>,
@@ -222,6 +226,7 @@ pub fn load(id: u32, report: impl Fn(f32)) -> io::Result<LoadedMap> {
         }
         batches.push(Batch {
             number,
+            name: data.name,
             mesh,
             look,
             part: data.part,
@@ -288,6 +293,15 @@ fn read_corners(folder: &Path) -> io::Result<Vec<Vec3>> {
 }
 
 impl LoadedMap {
+    /// Lamps will only shine on what is made of these materials.
+    pub fn keep_lamps_to(&mut self, materials: &[&str]) {
+        for batch in &mut self.batches {
+            if !materials.contains(&batch.name.as_str()) {
+                batch.look.hide_from_lamps();
+            }
+        }
+    }
+
     /// Puts everything into the world. It all has the marker [`OfMap`].
     pub fn spawn(self, commands: &mut Commands, assets: &mut MapAssets) {
         spawn_lights(commands, &self.lights);
@@ -348,7 +362,7 @@ impl LoadedMap {
             grass.spawn(commands, &mut assets.meshes, &mut assets.grasses, lights);
         }
         self.air
-            .spawn(commands, &assets.meshes, &images, &mut assets.paints);
+            .spawn(OfMap, commands, &assets.meshes, &images, &mut assets.paints);
         screen::spawn(commands, self.screens);
         commands.insert_resource(looks);
         commands.insert_resource(walls);
@@ -393,11 +407,7 @@ fn spawn_lights(commands: &mut Commands, lights: &[LightData]) {
             _ => (light.pos, light.range),
         };
         let color = light.color * light.intensity;
-        let lamp = Lamp {
-            color,
-            range,
-            degrees: None,
-        };
+        let lamp = Lamp { color, range };
         commands.spawn((OfMap, lamp, Transform::from_translation(place)));
     }
 }

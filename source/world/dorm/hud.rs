@@ -161,7 +161,7 @@ pub(super) fn spawn(mut commands: Commands, dorm: Res<Dorm>, mut images: ResMut<
                     border_radius: BorderRadius::MAX,
                     ..rect(90., 90., 113., 113.)
                 },
-                BorderColor::all(Color::srgb_u8(58, 219, 0)),
+                BorderColor::all(Color::srgb_u8(64, 255, 0)),
             ));
             for (d, x, w) in [(1, 111., 14.), (0, 129., 25.), (0, 157., 25.)] {
                 p.spawn((rect(x, 131., w, 31.), ImageNode::new(digits[d].clone())));

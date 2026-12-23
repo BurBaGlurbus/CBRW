@@ -113,7 +113,6 @@ mod tests {
         let greys: Vec<f32> = (0..128).map(|value| 0.85 * value as f32 / 127.0).collect();
         let picture: Vec<_> = greys.iter().map(|&grey| [grey, grey, grey, 1.0]).collect();
         let treatment = Treatment {
-            holds_light: false,
             has_occlusion: false,
             profile: &CINEMATIC,
             ..default()
@@ -149,7 +148,6 @@ mod tests {
         studio.aim(Transform::IDENTITY, default());
         let [once, twice, thin] = [&GAME, &TWICE, &THIN].map(|profile| {
             studio.treat(Treatment {
-                holds_light: false,
                 profile,
                 ..default()
             });

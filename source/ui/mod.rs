@@ -6,4 +6,6 @@ pub mod fade;
 pub mod hover;
 pub mod menu;
 pub mod shaders;
+mod snow;
+mod song;
 pub mod writing;

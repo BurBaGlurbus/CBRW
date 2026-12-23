@@ -663,6 +663,23 @@ fn the_platforms_are_asked_for_until_the_host_tells_them() {
 }
 
 #[test]
+fn nobody_hears_of_things_that_steam_has_not_given() {
+    let mut scene = Scene::new();
+    scene.join();
+    let gift = ClientPacket::ReceivedDrop {
+        item_definition: 100,
+        attributes: Vec::new(),
+    };
+    let crate_ = ClientPacket::SerializedDrop {
+        drop: Blob(vec![1, 2, 3]),
+    };
+    for packet in [gift, crate_] {
+        assert!(!scene.session.send(&mut scene.link, &packet), "{packet:?}");
+    }
+    assert_eq!(scene.requests(), []);
+}
+
+#[test]
 fn packets_that_get_a_player_banned_are_never_sent() {
     let mut scene = Scene::new();
     scene.join();

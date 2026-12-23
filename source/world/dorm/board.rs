@@ -24,6 +24,11 @@ const COLUMNS: usize = 5;
 const BOXES: Vec3 = Vec3::new(0.0, 5.0, -30.28);
 const COUNTDOWN: Vec3 = Vec3::new(0.0, 11.875, -30.28);
 const COUNTDOWN_SIZE: f32 = 6.0 * UNIT;
+/// The black sheet that all of it lies on (the `RawImage` of the canvas). It covers the screen
+/// itself, whose right side is a little farther away than its left one.
+const SHEET: Vec2 = Vec2::new(117.0 * UNIT, 68.0 * UNIT);
+const SHEET_PLACE: Vec3 = Vec3::new(0.0, 5.5, -30.2916);
+const SHEET_TURN: f32 = 0.0009;
 const READY: Color = Color::srgb(0.322, 1.0, 0.0);
 const NOT_READY: Color = Color::srgb(1.0, 0.488, 0.429);
 /// What the countdown says while nothing is counted.
@@ -107,6 +112,14 @@ pub(super) fn spawn(
         ready: paint(READY),
         not_ready: paint(NOT_READY),
     });
+    commands.spawn((
+        DormEntity,
+        Mesh3d(meshes.add(Rectangle::from_size(SHEET))),
+        MeshMaterial3d(paint(Color::BLACK)),
+        NotShadowCaster,
+        NotShadowReceiver,
+        Transform::from_translation(SHEET_PLACE).with_rotation(Quat::from_rotation_y(SHEET_TURN)),
+    ));
     let countdown = Caption::new(NO_COUNTDOWN, COUNTDOWN_SIZE, Color::WHITE).face(Face::Light);
     commands.spawn((
         DormEntity,
@@ -185,5 +198,19 @@ mod tests {
         // Forty players fill eight rows, and there are 62 units below the countdown.
         let height = place(0, 40).y - place(39, 40).y + BOX.y;
         assert!(height < 62.0 * UNIT);
+    }
+
+    #[test]
+    fn the_black_sheet_covers_the_screen_and_no_box() {
+        // Two corners of the screen's glass, as the importer writes them.
+        for corner in [
+            Vec3::new(-11.74, -1.28, -30.29),
+            Vec3::new(11.74, 12.28, -30.31),
+        ] {
+            let way = corner - SHEET_PLACE;
+            let sheet = SHEET_PLACE.z + (Quat::from_rotation_y(SHEET_TURN) * Vec3::X * way.x).z;
+            assert!(corner.z < sheet && sheet < BOXES.z, "{sheet}");
+            assert!(way.x.abs() < SHEET.x / 2.0 && way.y.abs() < SHEET.y / 2.0);
+        }
     }
 }

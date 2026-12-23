@@ -30,12 +30,7 @@ pub struct Numbers {
     far: f32,
     half_width: f32,
     fog_density: f32,
-    contrast: f32,
 }
-
-/// As much darker as written colours get by a factor, light gets by this power of it. That comes
-/// close enough to the curve between them.
-const CONTRAST_OF_LIGHT: f32 = 2.2;
 
 /// `ComputeFog` of the original's post-processing only knows the fog of the scene.
 fn density_of(fog: Option<&DistanceFog>) -> f32 {
@@ -91,11 +86,6 @@ pub fn extract(
             far: treatment.far,
             half_width: projection.x_axis.x.recip(),
             fog_density: density_of(fog),
-            contrast: if treatment.holds_light {
-                CONTRAST_OF_LIGHT
-            } else {
-                1.0
-            },
         };
         let mut entity = commands.entity(entity);
         entity.insert((*treatment, still.clone(), numbers));

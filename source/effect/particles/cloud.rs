@@ -409,26 +409,33 @@ impl Particle {
                 self.speed = direction * next;
             }
         }
+        // What carries it along without becoming a part of its speed.
+        let mut drift = Vec3::ZERO;
         if let Some(wind) = &system.wind {
-            way += world.axes * vector(wind, Lot::Wind) * seconds;
+            drift += world.axes * vector(wind, Lot::Wind);
         }
         if let Some(outwards) = &system.outwards {
             let speed = outwards.at(share, chance(seed, Lot::Outwards, 0));
-            way += self.place.normalize_or_zero() * speed * seconds;
+            drift += self.place.normalize_or_zero() * speed;
         }
         if let Some(noise) = &system.noise {
             let strength = noise.strength.at(share, chance(seed, Lot::Noise, 0));
             let place = self.place + world.field;
-            way += wind(place, noise.frequency, world.scrolled) * strength * seconds;
+            drift += wind(place, noise.frequency, world.scrolled) * strength;
         }
+        way += drift * seconds;
         if let Some(collision) = system.collision {
             let radius = 0.5 * self.size_now(system).max_element() * collision.radius;
             if let Some((share, normal)) = (world.obstacles)(self.place, way, radius) {
-                self.place += way * share;
-                let into = normal * self.speed.dot(normal).min(0.0);
-                let bounced = self.speed - into * (1.0 + collision.bounce);
-                // Even without any speed left it falls on as soon as nothing holds it.
-                self.speed = bounced * (1.0 - collision.dampen);
+                let left = |of: Vec3| {
+                    let into = normal * of.dot(normal).min(0.0);
+                    (of - into * (1.0 + collision.bounce)) * (1.0 - collision.dampen)
+                };
+                self.place += way * share + left(way * (1.0 - share));
+                // The surface changes its whole motion, and its speed makes up for the drift that
+                // goes on (`UnityPlayer.dll` `0x1EF8C0`). So whatever has lost everything lies
+                // still in the wind, and falls on as soon as nothing holds it.
+                self.speed = left(self.speed + drift) - drift;
                 return;
             }
         }
@@ -688,6 +695,21 @@ mod tests {
             "{fallen}"
         );
 
+        // The surface throws back what is left of the way, too.
+        let mut ball = falling(0.0, 1.0);
+        let particle = Particle {
+            place: Vec3::Y * 0.6,
+            speed: Vec3::new(2.0, -10.0, 0.0),
+            ..blood.particles[0].clone()
+        };
+        ball.particles = vec![particle];
+        ball.run(0.03, Vec3::ZERO, ground);
+        let place = ball.particles[0].place;
+        assert!(
+            (place - Vec3::new(0.06, 0.7, 0.0)).length() < 1e-3,
+            "{place}"
+        );
+
         let mut stone = falling(0.0, 0.5);
         run(&mut stone, 0.75, ground);
         // Half of 7 metres per second, and then three frames of gravity.
@@ -696,6 +718,49 @@ mod tests {
             (speed - Vec3::new(0.0, 3.0, -4.0)).length() < 0.05,
             "{speed}"
         );
+    }
+
+    /// Snow and money lie where they have come down, although the field still blows there.
+    #[test]
+    fn nothing_that_lies_down_slides_in_the_wind() {
+        let mut above = shape(Outline::Box);
+        above.scale = Vec3::new(50.0, 1.0, 50.0);
+        above.place = Vec3::Y * 5.0;
+        let mut cloud = cloud(System {
+            bursts: vec![(0.0, Value::always(200.0))],
+            life: Value::always(20.0),
+            size: vec![Value::always(0.2)],
+            shape: Some(above),
+            force: Some([0.0, -2.0, 0.0].map(Value::always)),
+            noise: Some(Noise {
+                strength: Value::always(1.0),
+                frequency: 0.5,
+                scroll: Value::always(0.0),
+            }),
+            collision: Some(Collision {
+                dampen: 1.0,
+                bounce: 0.0,
+                radius: 1.0,
+            }),
+            ..plain()
+        });
+        let ground: &Obstacles = &|place, way, radius| {
+            let distance = place.y - radius;
+            (way.y < -distance).then(|| ((distance / -way.y).clamp(0.0, 1.0), Vec3::Y))
+        };
+        cloud.run(0.01, Vec3::ZERO, NOTHING);
+        let start: Vec<Vec3> = cloud.particles.iter().map(|p| p.place).collect();
+        cloud.run(8.0, Vec3::ZERO, ground);
+        let lying: Vec<Vec3> = cloud.particles.iter().map(|p| p.place).collect();
+        // The wind has carried them on their way down.
+        let carried = start.iter().zip(&lying);
+        assert!(carried.clone().any(|(a, b)| a.xz().distance(b.xz()) > 0.5));
+        cloud.run(8.0, Vec3::ZERO, ground);
+        for (particle, before) in cloud.particles.iter().zip(&lying) {
+            let place = particle.place;
+            assert!((place.y - 0.1).abs() < 1e-2, "{place}");
+            assert!(place.distance(*before) < 1e-2, "{before} {place}");
+        }
     }
 
     #[test]

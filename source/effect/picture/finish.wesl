@@ -28,13 +28,6 @@ fn copy(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     return color_at(in.position);
 }
 
-// Only as long as the materials write light.
-@fragment
-fn write(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let color = color_at(in.position);
-    return vec4<f32>(to_written(color.rgb), color.a);
-}
-
 // The lens is dirty where light from elsewhere falls on it (`Bloom.dirtTexture`, with intensity
 // 1). The dirt keeps its shape and reaches over the edges of the picture.
 fn dirt_at(uv: vec2<f32>) -> vec3<f32> {

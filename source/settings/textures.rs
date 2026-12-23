@@ -81,12 +81,13 @@ fn leave_out(
 /// A material keeps the samplers that its textures had when it was prepared.
 fn prepare_again<M: Material>(
     settings: Res<GameSettings>,
-    mut materials: ResMut<Assets<M>>,
+    // The test level has no water and no walls of light.
+    materials: Option<ResMut<Assets<M>>>,
     mut used: Local<Option<LeftOut>>,
 ) {
     let wanted = LeftOut::new(&settings);
     let has_changed = used.replace(wanted).is_some_and(|used| used != wanted);
-    if has_changed {
+    if let Some(mut materials) = materials.filter(|_| has_changed) {
         for _ in materials.iter_mut() {}
     }
 }
@@ -136,6 +137,14 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(left_out), [3.0, 2.0, 1.0, 0.0]);
         // A broken file of settings does no harm.
         assert_eq!(left_out(9), 0.0);
+    }
+
+    #[test]
+    fn the_test_level_starts_without_the_materials_of_the_maps() {
+        let mut app = App::new();
+        app.init_resource::<GameSettings>()
+            .add_systems(PostUpdate, prepare_again::<ShieldMaterial>);
+        app.update();
     }
 
     #[test]

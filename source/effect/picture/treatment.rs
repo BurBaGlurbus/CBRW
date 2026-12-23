@@ -1,10 +1,7 @@
 //! What is done with the picture of which camera. The player's settings say so, and which of the
 //! original's cameras it stands for.
 
-use super::{
-    MATERIALS_WRITE_LIGHT,
-    profile::{CINEMATIC, GAME, Profile},
-};
+use super::profile::{CINEMATIC, GAME, Profile};
 use crate::ui::{fade::Wait, shaders::Missing};
 use bevy::{
     camera::Hdr,
@@ -23,8 +20,8 @@ use fps_controller::{online::view::View, settings::GameSettings};
 
 /// Which of the original's cameras it stands for.
 ///
-/// The profile "GamePP" with its bloom, its occlusion and its motion blur is there for all of
-/// them but the last: the object "Managers" brings it along from the menu into every scene
+/// The profile "GamePP" with its bloom, its occlusion and its motion blur is there for the eyes and
+/// the stage: the object "Managers" brings it along from the menu into every scene
 /// (`Object.DontDestroyOnLoad` in its `Awake` `0xDE02B0`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[require(Treatment, Still)]
@@ -38,13 +35,15 @@ pub enum Lens {
     /// The camera of the window in which one thing is looked at ("Camera (1)" #296 of `level0`).
     /// It only has the profile "Cinematic", and the player's settings do not reach that.
     Showcase,
+    /// Shows colours as they were drawn. The original has nothing like it, only checks do.
+    Bare,
 }
 
 /// What is done with the picture of a camera.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Treatment {
-    /// [`MATERIALS_WRITE_LIGHT`], except in tests.
-    pub holds_light: bool,
+    /// Whether there is a bloom.
+    pub shines: bool,
     /// Whether the bloom is "Fancy" or "Fast". The original shows the fast one for "Off", too
     /// (`PPController.SetBloom` `0x12D0FF0` only compares with 2).
     pub is_fancy: bool,
@@ -78,11 +77,12 @@ impl Treatment {
             return Self::SHOWCASE;
         }
         let is_stage = lens == Lens::Stage;
+        let is_bare = lens == Lens::Bare;
         Self {
-            holds_light: MATERIALS_WRITE_LIGHT,
+            shines: !is_bare,
             is_fancy: settings.bloom == FANCY,
-            has_occlusion: settings.ambient_occlusion,
-            is_smeared: settings.motion_blur,
+            has_occlusion: settings.ambient_occlusion && !is_bare,
+            is_smeared: settings.motion_blur && !is_bare,
             is_focused: is_stage,
             is_smoothed: is_stage,
             far: if is_stage { 1000.0 } else { 3000.0 },
@@ -91,7 +91,7 @@ impl Treatment {
     }
 
     const SHOWCASE: Self = Self {
-        holds_light: MATERIALS_WRITE_LIGHT,
+        shines: true,
         is_fancy: true,
         has_occlusion: true,
         is_smeared: true,
@@ -249,7 +249,7 @@ pub fn follow(
         let msaa = match eye.lens {
             // The original draws this one into a texture with one sample.
             Lens::Showcase => Msaa::Off,
-            Lens::Eyes | Lens::Stage => usual,
+            _ => usual,
         };
         let wants_change = *eye.msaa != msaa || eye.has_motion != treatment.is_smeared;
         let size = eye.camera.physical_target_size().unwrap_or_default();
@@ -351,7 +351,29 @@ mod tests {
         assert!(
             [eyes, stage, flight]
                 .iter()
-                .all(|it| it.has_occlusion && it.is_fancy)
+                .all(|it| it.shines && it.has_occlusion && it.is_fancy)
         );
+    }
+
+    #[test]
+    fn a_bloom_that_is_off_still_shines() {
+        let mut settings = GameSettings::default();
+        let shown = [0, 1, 2].map(|bloom| {
+            settings.bloom = bloom;
+            let treatment = Treatment::of(Lens::Eyes, &settings);
+            (treatment.shines, treatment.is_fancy)
+        });
+        assert_eq!(shown, [(true, false), (true, false), (true, true)]);
+    }
+
+    #[test]
+    fn nothing_changes_a_bare_picture() {
+        let settings = GameSettings {
+            motion_blur: true,
+            ..default()
+        };
+        let bare = Treatment::of(Lens::Bare, &settings);
+        assert!(!bare.shines && !bare.has_occlusion && !bare.is_smeared);
+        assert!(!bare.is_focused && !bare.is_smoothed);
     }
 }

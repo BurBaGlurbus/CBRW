@@ -1,8 +1,8 @@
-//! What `standard.wesl` and `finish.wesl` compute, once more: for tests, for the check of what the
-//! graphics card makes of them (`preview.rs`), and for whoever needs a single number. Colours are
-//! as they are written.
+//! What `standard.wesl` computes, once more: for tests, for the check of what the graphics card
+//! makes of it (`preview.rs`), and for whoever needs a single number. Colours are as they are
+//! written.
 
-use super::{FADING, Fog, Lamp, LitMaterial, Mix};
+use super::{FADING, Fog, LitMaterial, Mix};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
@@ -31,7 +31,9 @@ pub fn to_written(light: Vec3) -> Vec3 {
 }
 
 /// The light that stands for what a surface adds to the picture, and the share that it takes away
-/// from the light behind it.
+/// from the light behind it. Only the interface needs this: Bevy mixes it with the finished picture
+/// as light, and the original as written colours. The share is chosen so that the result is right
+/// over black and over white, for greys exactly.
 pub fn finish(written: Vec4) -> Vec4 {
     let added = written.truncate();
     let light = to_light(added);
@@ -68,19 +70,6 @@ impl Fog {
 /// How much of a lamp arrives at so many metres, facing it.
 pub fn fades(distance: f32, range: f32) -> f32 {
     1.0 / (1.0 + FADING * (distance / range).powi(2))
-}
-
-impl Lamp {
-    /// How much of its light goes so many degrees beside its way: all of it up to half of its
-    /// angle, and nothing beyond its edge.
-    pub fn reaches(&self, degrees: f32) -> f32 {
-        let Some(own) = self.degrees else {
-            return 1.0;
-        };
-        let edge = (own / 2.0).to_radians().cos();
-        let full = (own / 4.0).to_radians().cos();
-        ((degrees.to_radians().cos() - edge) / (full - edge)).clamp(0.0, 1.0)
-    }
 }
 
 fn fifth(x: f32) -> f32 {
@@ -328,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picture_mixes_light_like_written_colours() {
+    fn the_interface_mixes_light_like_written_colours() {
         for (shade, opacity) in [(1.0, 0.5), (0.3, 0.8), (0.0, 0.4), (0.7, 1.0)] {
             for mix in [Mix::Blend, Mix::Veil, Mix::Add] {
                 let written = mixed(mix, Vec3::splat(shade), opacity);

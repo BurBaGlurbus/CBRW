@@ -26,8 +26,6 @@ struct Numbers {
     half_width: f32,
     // Of the exponential squared fog.
     fog_density: f32,
-    // The power that does with light what a factor does with written colours.
-    contrast: f32,
 }
 
 @group(0) @binding(0) var<uniform> numbers: Numbers;

@@ -32,6 +32,7 @@ CBRW/
 ├── CONTRIBUTING.md              # Contributor workflow and testing standards
 ├── importers/                   # Local UnityPy importers (Steam Crab Game -> target/)
 │   ├── import_menu.py           # Main Menu scene, skinned character, fonts, and music
+│   ├── menu_snow.py             #   the snow of the Main Menu and the room where it lies
 │   ├── import_dorm.py           # Winter Dorm geometry, PBR maps, colliders, and HUD
 │   ├── import_map.py            # Universal importer for all 67 playable maps and the win screen
 │   ├── map_rules.py             #   what rules need of a map: zones, moving parts, shared objects
@@ -92,6 +93,7 @@ CBRW/
     ├── lobby/                   # Online play as the player sees it
     │   ├── browser.rs, hosting.rs, pause.rs, chat.rs, ...  # The windows
     │   ├── journey.rs, loading.rs, winner.rs               # From map to map to the win screen
+    │   ├── waiting.rs           # The film that runs while something loads
     │   ├── hud/                 # Health, clock, items, panels of the modes, player list
     │   ├── inventory/           # The page to choose what to wear
     │   ├── portraits.rs, goods.rs, drops.rs                # Steam's pictures of players, and news about items
@@ -112,6 +114,7 @@ CBRW/
     │   └── picture/             # What is done to a whole picture: dark corners, bloom, smooth edges, focus, motion blur
     ├── ui/                      # Main Menu (level0) scene, character preview, and SDF text
     │   ├── menu.rs, hover.rs, ...
+    │   ├── snow.rs, song.rs     # The snow of the Main Menu, and its music
     │   ├── fade.rs, shaders.rs  # The black curtain, which waits for the graphics card
     │   ├── caption.rs           # Texts of windows
     │   └── writing.rs           # Texts in the world
@@ -130,7 +133,7 @@ CBRW/
 ## Features & controls
 
 ### Main Menu (`level0`)
-- Plays Crab Game's `MainTheme` soundtrack (`sa0#597`) with `1.0 s` fade-in alongside `Lobby` wind ambience (`sa0#591`).
+- Plays Crab Game's `MainTheme` soundtrack (`sa0#597`) alongside `Lobby` wind ambience (`sa0#591`), as loud as there, and lets the song fade when the next scene is there.
 - **Start Game**: open a lobby of your own, or practice on a map of your choice.
 - **Find Game**: the list of open lobbies.
 - **Settings**: open the 5-tab Settings window (**Gameplay**, **Controls**, **Graphics**, **Video**, **Audio**), saved to `target/settings.json`:

@@ -6,6 +6,7 @@
 use crate::{
     AppMode,
     effect::picture::{self, Lens},
+    light::{self, LitMaterial, Shine},
     lobby::{MenuStage, Panel, kit::NeedsPointer},
     map::MapPickerState,
     settings::ui::{SettingsTab, SettingsUiState, open_settings},
@@ -15,23 +16,21 @@ use crate::{
     ui::{
         fade::{FadeState, UiFadeIn},
         hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+        snow::{self, SnowData},
+        song,
     },
 };
 use avian3d::prelude::{Physics, PhysicsTime};
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset},
-    audio::Volume,
-    camera::visibility::NoFrustumCulling,
+    asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    light::{NotShadowCaster, NotShadowReceiver},
-    mesh::{Indices, PrimitiveTopology},
+    mesh::PrimitiveTopology,
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
         view::screenshot::{Screenshot, save_to_disk},
     },
-    shader::ShaderRef,
     window::{CursorGrabMode, CursorOptions},
 };
 use fps_controller::{
@@ -39,7 +38,13 @@ use fps_controller::{
     shake::{ShakePreset, Shaker},
 };
 use serde::Deserialize;
-use std::{collections::HashMap, f32::consts::PI, fs, io, path::PathBuf, process::Command};
+use std::{
+    collections::HashMap,
+    f32::consts::PI,
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 // Measured from level0 Camera (#226) and MenuCamera (#4739), Z-mirrored into Bevy.
 const MENU_CAM_POS: Vec3 = Vec3::new(0.0, 1.38, 13.5);
@@ -51,6 +56,12 @@ const COSMETICS_CAM_FOV_DEG: f32 = 27.15;
 const MENU_CAM_LERP_RATE: f32 = 3.0; // DAT_1818b2f2c in MenuCamera.Update (0x16F2820)
 const MENU_SHAKE_STOP_FADE: f32 = 0.3; // DAT_1818c6e14 in CameraShakeWrap.StopShake (0xBCF9D0)
 
+// RenderSettings (#1660) and Directional Light (#1661), whose shadows are as dark as they can be.
+const AMBIENT: Vec3 = Vec3::new(0.594, 0.645, 0.745);
+const SUN_COLOR: Vec3 = Vec3::new(1.0, 0.957, 0.839);
+const SUN_INTENSITY: f32 = 0.8;
+const SUN_SHADOW: f32 = 1.0;
+
 // CosmeticsPlayer (#1197) world position, Z-mirrored from (0, -2.057, -1.0).
 const PLAYER_POS: Vec3 = Vec3::new(0.0, -2.057, 1.0);
 
@@ -61,25 +72,6 @@ const DRAG_MIN_SPEED: f32 = 40.0; // DAT_1818c0c90
 const DRAG_MAX_SPEED: f32 = 1500.0; // DAT_181a337e4
 const DRAG_STOP_EPS: f32 = 0.1; // DAT_1818b3030
 
-// Snow ParticleSystem (#1684) measured constants (Z-mirrored origin).
-const SNOW_ORIGIN: Vec3 = Vec3::new(8.718, 8.0, 5.5);
-const SNOW_BOX: Vec3 = Vec3::new(75.0, 15.0, 100.0);
-const SNOW_RATE: f32 = 75.0;
-const SNOW_MAX: usize = 1000;
-const SNOW_LIFETIME: f32 = 7.0;
-const SNOW_SIZE_MIN: f32 = 0.15;
-const SNOW_SIZE_MAX: f32 = 0.30;
-const SNOW_FORCE_Y: f32 = -2.0;
-const SNOW_NOISE_STRENGTH: f32 = 0.5;
-const SNOW_NOISE_FREQ: f32 = 0.5;
-
-// MusicController (0x13ADFB0 / 0x13A9DC0 / 0x13AABB0) & ===AMBIENCE=== (#1648) constants.
-// MusicController.Start overwrites the 0.2 ctor default with CurrentSettings.music (0..1).
-const MUSIC_VOL_SCALE: f32 = 0.75;
-const MUSIC_START_VOL: f32 = 0.02;
-const MUSIC_MENU_FADE_SECS: f32 = 1.0; // MenuUI.Start (0x12A47D0) -> PlaySong(2, 1.0)
-const AMBIENCE_VOL: f32 = 0.22; // AudioSource #1648 balanced beneath MainTheme
-
 #[derive(Deserialize)]
 struct MenuBatch {
     name: String,
@@ -88,10 +80,12 @@ struct MenuBatch {
     count: usize,
     texture: Option<[u32; 3]>,
     normal: Option<[u32; 3]>,
+    height: Option<[u32; 3]>,
     occlusion: Option<[u32; 3]>,
     gloss: f32,
     metallic: f32,
     bump: f32,
+    parallax: f32,
     ao: f32,
     specular: f32,
 }
@@ -127,7 +121,8 @@ impl FontData {
 }
 
 #[derive(Deserialize)]
-struct MenuScene {
+pub(super) struct MenuScene {
+    pub(super) snow: SnowData,
     version: String,
     env_batches: Vec<MenuBatch>,
     player_batches: Vec<MenuBatch>,
@@ -136,11 +131,11 @@ struct MenuScene {
 }
 
 #[derive(Resource)]
-struct MenuAssets {
-    dir: PathBuf,
-    scene: MenuScene,
+pub(super) struct MenuAssets {
+    pub(super) dir: PathBuf,
+    pub(super) scene: MenuScene,
     vertices: Vec<u8>,
-    clips: [PcmClip; 3], // 0 = BtnPress, 1 = Lobby, 2 = MainTheme
+    pub(super) clips: [PcmClip; 3], // 0 = BtnPress, 1 = Lobby, 2 = MainTheme
 }
 
 #[derive(Resource)]
@@ -151,8 +146,9 @@ pub struct MenuFonts {
     pub italic_atlas: Vec<u8>,
 }
 
-#[derive(Component)]
-struct MenuEntity;
+/// Everything that goes away with the menu.
+#[derive(Component, Clone, Copy)]
+pub(super) struct MenuEntity;
 
 #[derive(Component)]
 struct MenuCameraCtrl {
@@ -283,39 +279,6 @@ struct MainMenuRoot;
 #[derive(Component)]
 struct OverlayRoot;
 
-/// GPU-animated snow billboard material (static vertex buffer, zero per-frame CPU uploads).
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct SnowMaterial {
-    #[texture(0)]
-    #[sampler(1)]
-    texture: Handle<Image>,
-    /// `(lifetime, force_y, noise_strength, noise_freq)`
-    #[uniform(2)]
-    params: Vec4,
-}
-
-impl Material for SnowMaterial {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://CBRW/ui/snow.wesl".into()
-    }
-    fn fragment_shader() -> ShaderRef {
-        "embedded://CBRW/ui/snow.wesl".into()
-    }
-    fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Blend
-    }
-}
-
-#[derive(Component)]
-struct MenuMusic {
-    timer: f32,
-    fade_secs: f32,
-    start_vol: f32,
-}
-
-#[derive(Component)]
-struct MenuAmbience;
-
 fn unity_euler_to_bevy_quat(euler_deg: Vec3) -> Quat {
     // Unity Quaternion.Euler(x, y, z) is intrinsic YXZ; mirroring Z flips X and Y rotations.
     Quat::from_euler(
@@ -324,31 +287,6 @@ fn unity_euler_to_bevy_quat(euler_deg: Vec3) -> Quat {
         -euler_deg.x.to_radians(),
         euler_deg.z.to_radians(),
     )
-}
-
-/// Measured Snow ParticleSystem (#1684) SizeOverLifetime Hermite curve:
-/// (0, 0) -> (0.089725, 1) -> (1, 0, inSlope = -0.333655).
-#[cfg(test)]
-fn snow_size_curve(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let keys = [
-        (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32),
-        (0.08972502, 1.0, 0.0, 0.0),
-        (1.0, 0.0, -0.33365482, -0.33365482),
-    ];
-    for pair in keys.windows(2) {
-        let (a, v, _, out_m) = pair[0];
-        let (b, w, in_n, _) = pair[1];
-        if t <= b {
-            let x = (t - a) / (b - a);
-            let h00 = 1.0 - x * x * (3.0 - 2.0 * x);
-            let h10 = x * (1.0 - x) * (1.0 - x);
-            let h01 = x * x * (3.0 - 2.0 * x);
-            let h11 = x * x * (x - 1.0);
-            return (h00 * v + h10 * (b - a) * out_m + h01 * w + h11 * (b - a) * in_n).max(0.0);
-        }
-    }
-    0.0
 }
 
 fn decode_audio(mut bytes: &[u8]) -> io::Result<[PcmClip; 3]> {
@@ -361,7 +299,8 @@ fn decode_audio(mut bytes: &[u8]) -> io::Result<[PcmClip; 3]> {
     clips.try_into().map_err(|_| invalid())
 }
 
-pub fn install(app: &mut App) -> io::Result<()> {
+/// Converts the original's menu if that has not been done yet, and returns the folder.
+pub(super) fn ensure_menu_imported() -> io::Result<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dest = root.join("target/menu");
     let data = crate::effect::game_data();
@@ -388,7 +327,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
         "gradient_left.rgba",
         "vignette.rgba",
         "square_shadow.rgba",
-        "snow_circle.rgba",
+        "sharedassets0_261.rgba",
         "roboto_bold.rgba",
         "roboto_italic.rgba",
     ];
@@ -416,7 +355,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
             return Err(io::Error::other("Menu import failed"));
         }
     }
-    let scene: MenuScene = serde_json::from_slice(&fs::read(&manifest)?)?;
+    Ok(dest)
+}
+
+pub fn install(app: &mut App) -> io::Result<()> {
+    let dest = ensure_menu_imported()?;
+    let scene: MenuScene = serde_json::from_slice(&fs::read(dest.join("scene.json"))?)?;
     let vertices = fs::read(dest.join("vertices.bin"))?;
     let expected_verts: usize = scene
         .env_batches
@@ -437,9 +381,9 @@ pub fn install(app: &mut App) -> io::Result<()> {
         italic_atlas,
     };
 
-    embedded_asset!(app, "source", "snow.wesl");
-    app.add_plugins(MaterialPlugin::<SnowMaterial>::default())
-        .init_resource::<ActiveOverlay>()
+    snow::install(app);
+    song::install(app);
+    app.init_resource::<ActiveOverlay>()
         .insert_resource(fonts)
         .insert_resource(MenuAssets {
             dir: dest,
@@ -457,7 +401,6 @@ pub fn install(app: &mut App) -> io::Result<()> {
             (
                 update_menu_camera,
                 update_drag_rotate,
-                update_music,
                 sync_main_menu_visibility,
                 handle_button_clicks,
                 handle_escape_close,
@@ -473,9 +416,8 @@ pub fn install(app: &mut App) -> io::Result<()> {
     Ok(())
 }
 
-/// Register the three decoded menu audio clips once at startup so `BtnPress` is
-/// available in every mode (Main Menu, Dorm, Map pause/settings/picker) and
-/// re-entering the Main Menu never duplicates clip allocations.
+/// Registers the click of the buttons once at startup, so that it is available in every mode
+/// (Main Menu, Dorm, Map pause/settings/picker).
 fn init_menu_audio(
     mut commands: Commands,
     assets: Res<MenuAssets>,
@@ -489,8 +431,6 @@ fn init_menu_audio(
     let handles = MenuAudioHandles {
         btn_press: audio.add(assets.clips[0].clone()),
         btn_hover: audio.add(hover_clip),
-        lobby: audio.add(assets.clips[1].clone()),
-        main_theme: audio.add(assets.clips[2].clone()),
     };
     commands.insert_resource(handles);
 }
@@ -661,13 +601,12 @@ pub fn render_sdf_text(
     (handle, width as f32, height as f32)
 }
 
+/// Colours stay as they are written, because the original mixes neighbours like that. The other
+/// formats are for the way a surface leans and for shades of grey.
 fn load_batch_texture(
-    dir: &PathBuf,
+    dir: &Path,
     [id, width, height]: [u32; 3],
-    normal: bool,
-    ao: bool,
-    bump_scale: f32,
-    ao_strength: f32,
+    format: TextureFormat,
     images: &mut Assets<Image>,
 ) -> Handle<Image> {
     let mut img = Image::new_uninit(
@@ -677,32 +616,20 @@ fn load_batch_texture(
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        if normal || ao || id == 214 {
-            TextureFormat::Rgba8Unorm
-        } else {
-            TextureFormat::Rgba8UnormSrgb
-        },
+        format,
         RenderAssetUsages::RENDER_WORLD,
     );
-    let mut bytes = fs::read(dir.join(format!("{id}.rgba"))).expect("Missing menu 3D texture");
-    if normal {
-        for p in bytes.chunks_exact_mut(4) {
-            let x = (p[3] as f32 / 127.5 - 1.0) * bump_scale;
-            let y = (p[1] as f32 / 127.5 - 1.0) * bump_scale;
-            let z = (1.0 - x * x - y * y).max(0.0).sqrt();
-            p.copy_from_slice(&[
-                (127.5 * (1.0 + x)) as u8,
-                (127.5 * (1.0 + y)) as u8,
-                (127.5 * (1.0 + z)) as u8,
-                255,
-            ]);
-        }
-    } else if ao {
-        for p in bytes.chunks_exact_mut(4) {
-            p[0] = (255.0 - ao_strength * (255.0 - p[1] as f32)).round() as u8;
-        }
-    }
-    img.data = Some(bytes);
+    let bytes = fs::read(dir.join(format!("{id}.rgba"))).expect("Missing menu 3D texture");
+    let (pixels, _) = bytes.as_chunks();
+    img.data = Some(match format {
+        // Unity keeps the way to the right in the alpha, and the way up in the green.
+        TextureFormat::Rg8Unorm => pixels
+            .iter()
+            .flat_map(|&[_, up, _, right]| [right, up])
+            .collect(),
+        TextureFormat::R8Unorm => pixels.iter().map(|&[_, green, ..]| green).collect(),
+        _ => bytes,
+    });
     img.texture_descriptor.mip_level_count = width.max(height).ilog2() + 1;
     img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         anisotropy_clamp: 8,
@@ -716,11 +643,11 @@ fn load_batch_texture(
 fn build_batch_mesh_and_mat(
     b: &MenuBatch,
     floats: &mut impl Iterator<Item = f32>,
-    dir: &PathBuf,
+    dir: &Path,
     meshes: &mut Assets<Mesh>,
-    mats: &mut Assets<StandardMaterial>,
+    mats: &mut Assets<LitMaterial>,
     images: &mut Assets<Image>,
-) -> (Handle<Mesh>, Handle<StandardMaterial>) {
+) -> (Handle<Mesh>, Handle<LitMaterial>) {
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(b.count);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(b.count);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(b.count);
@@ -738,47 +665,44 @@ fn build_batch_mesh_and_mat(
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
 
-    let base_color_texture = b
-        .texture
-        .map(|tex| load_batch_texture(dir, tex, false, false, b.bump, b.ao, images));
-    let normal_map_texture = b.normal.map(|tex| {
+    if b.normal.is_some() || b.height.is_some() {
         let _ = mesh.generate_tangents();
-        load_batch_texture(dir, tex, true, false, b.bump, b.ao, images)
-    });
-    let occlusion_texture = b
-        .occlusion
-        .map(|tex| load_batch_texture(dir, tex, false, true, b.bump, b.ao, images));
-
+    }
+    let mut read = |texture: Option<_>, format| {
+        texture.map(|texture| load_batch_texture(dir, texture, format, images))
+    };
     let [r, g, blue] = b.color;
     let [er, eg, eb] = b.glow;
-    let mat = StandardMaterial {
+    let base = StandardMaterial {
         base_color: Color::srgb(r, g, blue),
-        base_color_texture,
-        normal_map_texture,
-        flip_normal_map_y: true,
-        occlusion_texture,
+        base_color_texture: read(b.texture, TextureFormat::Rgba8Unorm),
+        normal_map_texture: read(b.normal, TextureFormat::Rg8Unorm),
+        depth_map: read(b.height, TextureFormat::R8Unorm),
+        occlusion_texture: read(b.occlusion, TextureFormat::R8Unorm),
         emissive: LinearRgba::rgb(er, eg, eb),
-        perceptual_roughness: (1.0 - b.gloss).clamp(0.45, 1.0),
-        reflectance: 0.25 * b.specular,
+        perceptual_roughness: 1.0 - b.gloss,
         metallic: b.metallic,
         ..default()
     };
-    (meshes.add(mesh), mats.add(mat))
+    let extension = Shine {
+        is_dull: b.specular == 0.0,
+        relief: b.bump,
+        occlusion: b.ao,
+        height: b.parallax,
+        ..default()
+    };
+    (meshes.add(mesh), mats.add(LitMaterial { base, extension }))
 }
 
 fn spawn_menu(
     mut commands: Commands,
     assets: Res<MenuAssets>,
     fonts: Res<MenuFonts>,
-    settings: Res<GameSettings>,
-    existing_audio: Option<Res<MenuAudioHandles>>,
     mut physics_time: ResMut<Time<Physics>>,
     mut cursor: Single<&mut CursorOptions>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut mats: ResMut<Assets<StandardMaterial>>,
-    mut snow_mats: ResMut<Assets<SnowMaterial>>,
+    mut mats: ResMut<Assets<LitMaterial>>,
     mut images: ResMut<Assets<Image>>,
-    mut audio: ResMut<Assets<PcmClip>>,
     mut overlay: ResMut<ActiveOverlay>,
 ) {
     // Pause Avian3D physics while on the static Main Menu scene.
@@ -844,21 +768,12 @@ fn spawn_menu(
     }
 
     // 3. Lighting from level0 RenderSettings & Directional Light (#1661).
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.594, 0.645, 0.745),
-        brightness: 340.0,
-        ..default()
-    });
+    commands.insert_resource(light::ambient(AMBIENT));
     // Unity forward (-0.3214, -0.766, 0.5567) mirrored on Z -> (-0.3214, -0.766, -0.5567)
     let sun_dir = Vec3::new(-0.3214, -0.766, -0.5567).normalize();
     commands.spawn((
         MenuEntity,
-        DirectionalLight {
-            color: Color::srgb(1.0, 0.957, 0.839),
-            illuminance: 4200.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
+        light::sun(SUN_COLOR, SUN_INTENSITY, SUN_SHADOW),
         Transform::from_translation(-sun_dir * 30.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
@@ -882,108 +797,7 @@ fn spawn_menu(
         ManagedGraphicsCamera { apply_fov: false },
     ));
 
-    // 5. Snow ParticleSystem (#1684): static GPU-animated billboard Mesh (1 draw call, zero CPU uploads).
-    let snow_tex = load_ui_image(
-        &assets.dir,
-        "snow_circle",
-        assets.scene.ui_textures["snow_circle"],
-        &mut images,
-    );
-    let count = ((SNOW_RATE * SNOW_LIFETIME) as usize).min(SNOW_MAX);
-    let mut positions = Vec::with_capacity(count * 4);
-    let mut normals = Vec::with_capacity(count * 4);
-    let mut uvs = Vec::with_capacity(count * 4);
-    let mut colors = Vec::with_capacity(count * 4);
-    let mut indices = Vec::with_capacity(count * 6);
-    for i in 0..count {
-        let rx = (fastrand::f32() - 0.5) * SNOW_BOX.x;
-        let ry = (fastrand::f32() - 0.5) * SNOW_BOX.y;
-        let rz = (fastrand::f32() - 0.5) * SNOW_BOX.z;
-        let origin = (SNOW_ORIGIN + Vec3::new(rx, ry, rz)).to_array();
-        let size = SNOW_SIZE_MIN + fastrand::f32() * (SNOW_SIZE_MAX - SNOW_SIZE_MIN);
-        let phase = i as f32 / count as f32;
-        let seed = fastrand::f32() * 256.0;
-        let base = (i * 4) as u32;
-        positions.extend([origin, origin, origin, origin]);
-        normals.extend([
-            [-0.5, -0.5, size],
-            [0.5, -0.5, size],
-            [0.5, 0.5, size],
-            [-0.5, 0.5, size],
-        ]);
-        uvs.extend([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-        let color = [phase, seed, 0.0, 1.0];
-        colors.extend([color, color, color, color]);
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
-    let snow_mesh = meshes.add(mesh);
-    let snow_mat = snow_mats.add(SnowMaterial {
-        texture: snow_tex,
-        params: Vec4::new(
-            SNOW_LIFETIME,
-            SNOW_FORCE_Y,
-            SNOW_NOISE_STRENGTH,
-            SNOW_NOISE_FREQ,
-        ),
-    });
-    commands.spawn((
-        MenuEntity,
-        Name::new("MenuSnowBatch"),
-        Mesh3d(snow_mesh),
-        MeshMaterial3d(snow_mat),
-        Transform::IDENTITY,
-        NotShadowCaster,
-        NotShadowReceiver,
-        NoFrustumCulling,
-    ));
-
-    // 6. Audio: ===AMBIENCE=== (Lobby) + MusicController (MainTheme fade-in 1.0 s -> CurrentSettings.music)
-    let (lobby_handle, theme_handle) = if let Some(h) = existing_audio {
-        (h.lobby.clone(), h.main_theme.clone())
-    } else {
-        let hover_clip = derive_hover_clip(&assets.clips[0]);
-        let handles = MenuAudioHandles {
-            btn_press: audio.add(assets.clips[0].clone()),
-            btn_hover: audio.add(hover_clip),
-            lobby: audio.add(assets.clips[1].clone()),
-            main_theme: audio.add(assets.clips[2].clone()),
-        };
-        let pair = (handles.lobby.clone(), handles.main_theme.clone());
-        commands.insert_resource(handles);
-        pair
-    };
-    commands.spawn((
-        MenuEntity,
-        MenuAmbience,
-        AudioPlayer(lobby_handle),
-        PlaybackSettings::LOOP.with_volume(Volume::Linear(AMBIENCE_VOL)),
-    ));
-    let start_vol = if settings.music_volume() > 0.0 {
-        MUSIC_START_VOL.min(settings.music_volume() * MUSIC_VOL_SCALE)
-    } else {
-        0.0
-    };
-    commands.spawn((
-        MenuEntity,
-        MenuMusic {
-            timer: 0.0,
-            fade_secs: MUSIC_MENU_FADE_SECS,
-            start_vol,
-        },
-        AudioPlayer(theme_handle),
-        PlaybackSettings::LOOP.with_volume(Volume::Linear(start_vol)),
-    ));
-
-    // 7. Main Menu UI (1920x1080 height-matched canvas)
+    // 5. Main Menu UI (1920x1080 height-matched canvas)
     spawn_menu_ui(&mut commands, &assets, &fonts, &mut images);
 }
 
@@ -1674,44 +1488,6 @@ fn update_drag_rotate(
     }
 }
 
-fn update_music(
-    time: Res<Time>,
-    settings: Res<GameSettings>,
-    fade: Res<FadeState>,
-    mut music: Query<(&mut MenuMusic, Option<&mut AudioSink>)>,
-    mut ambience: Query<&mut AudioSink, (With<MenuAmbience>, Without<MenuMusic>)>,
-    mut last_music_vol: Local<Option<f32>>,
-    mut last_amb_vol: Local<Option<f32>>,
-) {
-    // Bevy's GlobalVolume only counts when a sound begins, AudioListener.volume always does.
-    let duck = fade.audio_duck_factor() * settings.master_volume();
-    let target_music = settings.music_volume() * MUSIC_VOL_SCALE;
-    for (mut m, sink) in &mut music {
-        if m.timer < m.fade_secs {
-            m.timer = (m.timer + time.delta_secs()).min(m.fade_secs);
-        }
-        let frac = (m.timer / m.fade_secs.max(0.001)).clamp(0.0, 1.0);
-        let vol = if target_music <= 0.001 {
-            0.0
-        } else {
-            (m.start_vol + (target_music - m.start_vol) * frac) * duck
-        };
-        if let Some(mut sink) = sink {
-            if last_music_vol.is_none_or(|prev| (prev - vol).abs() > 1e-4) {
-                sink.set_volume(Volume::Linear(vol));
-                *last_music_vol = Some(vol);
-            }
-        }
-    }
-    let amb_vol = AMBIENCE_VOL * duck;
-    if last_amb_vol.is_none_or(|prev| (prev - amb_vol).abs() > 1e-4) {
-        for mut sink in &mut ambience {
-            sink.set_volume(Volume::Linear(amb_vol));
-            *last_amb_vol = Some(amb_vol);
-        }
-    }
-}
-
 fn sync_main_menu_visibility(
     overlay: Res<ActiveOverlay>,
     settings_ui: Res<SettingsUiState>,
@@ -1889,7 +1665,7 @@ fn settings_preview(
 
 fn menu_preview(
     mut stage: Local<u8>,
-    mut timer: Local<f32>,
+    (mut timer, mut frames): (Local<f32>, Local<u32>),
     time: Res<Time>,
     mut commands: Commands,
     mut cam: Single<&mut MenuCameraCtrl>,
@@ -1897,8 +1673,10 @@ fn menu_preview(
     mut exit: MessageWriter<AppExit>,
 ) {
     *timer += time.delta_secs();
+    *frames += 1;
     match *stage {
-        0 if *timer >= 2.5 => {
+        // The first frames are empty until the shaders are ready.
+        0 if *timer >= 2.5 && *frames >= 120 => {
             let _ = fs::remove_file("target/menu.png");
             let _ = fs::remove_file("target/menu-cosmetics.png");
             commands
@@ -1992,14 +1770,6 @@ mod tests {
         }
         assert!((s - 1.0).abs() < 1e-4, "s={s}");
         assert!(h.done);
-    }
-
-    #[test]
-    fn snow_curve_peaks_near_0_09_and_tapers() {
-        assert!(snow_size_curve(0.0).abs() < 1e-5);
-        assert!((snow_size_curve(0.089725) - 1.0).abs() < 1e-3);
-        assert!(snow_size_curve(0.5) > 0.3 && snow_size_curve(0.5) < 0.8);
-        assert!(snow_size_curve(1.0).abs() < 1e-5);
     }
 
     #[test]

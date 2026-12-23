@@ -27,6 +27,15 @@ impl<T: Copy> Canvas<T> {
         self.pixels[(place.y * self.size.x + place.x) as usize]
     }
 
+    /// With the rows from the bottom instead.
+    fn turned_over(&self) -> Self {
+        let rows = self.pixels.chunks(self.size.x as usize).rev();
+        Self {
+            size: self.size,
+            pixels: rows.flatten().copied().collect(),
+        }
+    }
+
     fn map(&self, change: impl Fn(T) -> T) -> Self {
         Self {
             size: self.size,
@@ -134,6 +143,11 @@ pub fn bloom(picture: &Canvas, is_fast: bool) -> Canvas {
 
 /// What the occlusion leaves of the light. The distances are parts of the far plane.
 pub fn openness(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
+    // The original's pictures begin with the lowest row.
+    openness_from_below(&distances.turned_over(), half_width).turned_over()
+}
+
+fn openness_from_below(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
     let half = |canvas: &Canvas<f32>| {
         let size = canvas.size.map(|length| length.div_ceil(2));
         Canvas::new(size, |texel| canvas.at(2 * texel.as_ivec2()))
@@ -142,11 +156,13 @@ pub fn openness(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
     while sizes.len() < 5 {
         sizes.push(half(&sizes[sizes.len() - 1]));
     }
-    let mut sum = look_around(&sizes[4], half_width);
+    let mut sum = look_around(&sizes[4], half_width, 0.0);
     for level in (0..4).rev() {
         sum = enlarge(&sizes[level + 1], &sum, &sizes[level]);
         if level > 0 {
-            let own = look_around(&sizes[level], half_width);
+            // Outside, the first step finds the sky, and the second nothing at all.
+            let outside = if level > 2 { 0.0 } else { 1e5 };
+            let own = look_around(&sizes[level], half_width, outside);
             for (sum, own) in sum.pixels.iter_mut().zip(&own.pixels) {
                 *sum *= own;
             }
@@ -156,7 +172,7 @@ pub fn openness(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
 }
 
 /// The mean of all places within the ball around each pixel. They are 4 pixels apart.
-fn look_around(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
+fn look_around(distances: &Canvas<f32>, half_width: f32, outside: f32) -> Canvas<f32> {
     const RINGS: [[i32; 2]; 7] = [[0, 2], [0, 4], [1, 1], [2, 2], [3, 3], [1, 3], [2, 4]];
     let last = distances.size.map(|length| length.div_ceil(4)).as_ivec2() - 1;
     let count = (last.x + 1) as f32 / (20.0 * half_width);
@@ -165,7 +181,11 @@ fn look_around(distances: &Canvas<f32>, half_width: f32) -> Canvas<f32> {
         let distance = |step: IVec2| {
             let pixel = 4 * (texel + step).clamp(IVec2::ZERO, last) + place;
             let is_inside = pixel.cmplt(distances.size.as_ivec2()).all();
-            if is_inside { distances.at(pixel) } else { 1e5 }
+            if is_inside {
+                distances.at(pixel)
+            } else {
+                outside
+            }
         };
         let mut sum = 0.0;
         let mut weights = 0.0;
