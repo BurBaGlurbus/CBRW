@@ -15,10 +15,13 @@ use bevy::{
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
 };
-use fps_controller::settings::{
-    AA_LABELS, BLOOM_LABELS, FULLSCREEN_MODE_LABELS, GameSettings, InputBind, MIC_SETTING_LABELS,
-    RESOLUTIONS, SHADOW_CASCADE_LABELS, SHADOW_DIST_LABELS, SHADOW_QUALITY_LABELS,
-    SHADOW_RES_LABELS, TEXTURE_RES_LABELS, VSYNC_LABELS,
+use fps_controller::{
+    settings::{
+        AA_LABELS, BLOOM_LABELS, FULLSCREEN_MODE_LABELS, GameSettings, InputBind,
+        MIC_SETTING_LABELS, RESOLUTIONS, SHADOW_CASCADE_LABELS, SHADOW_DIST_LABELS,
+        SHADOW_QUALITY_LABELS, SHADOW_RES_LABELS, TEXTURE_RES_LABELS, VSYNC_LABELS,
+    },
+    voice::microphone,
 };
 
 const BG_WINDOW: Color = Color::srgb(0.239, 0.239, 0.322); // #3d3d52
@@ -997,6 +1000,7 @@ fn rebuild_settings_ui(
                                     &fonts,
                                     &mut images,
                                 );
+                                spawn_microphone_row(rows, &fonts, &mut images);
                                 spawn_toggle_row(
                                     rows,
                                     "Deafen Voice Chat",
@@ -1528,6 +1532,46 @@ fn spawn_keybind_row(
                     ImageNode::new(ki),
                 ));
             });
+        },
+    );
+}
+
+/// `DisplayMic` `0x11BE0A0` shows the first microphone in the system's list, which need not be
+/// the one that is used. This one is.
+fn spawn_microphone_row(
+    parent: &mut ChildSpawnerCommands,
+    fonts: &MenuFonts,
+    images: &mut Assets<Image>,
+) {
+    const LONGEST_NAME: usize = 40;
+    let name = microphone::name().unwrap_or_else(|| "None".into());
+    let name: String = name.chars().take(LONGEST_NAME).collect();
+    spawn_row_frame(
+        parent,
+        "Input Device",
+        Some("(the default one of your system)"),
+        [255, 255, 255],
+        fonts,
+        images,
+        |row, images| {
+            let (image, width, height) = render_sdf_text(
+                &name,
+                &fonts.bold,
+                &fonts.bold_atlas,
+                22.0,
+                [255, 255, 255],
+                false,
+                images,
+            );
+            row.spawn((
+                Pickable::IGNORE,
+                Node {
+                    width: unit(width),
+                    height: unit(height),
+                    ..default()
+                },
+                ImageNode::new(image),
+            ));
         },
     );
 }

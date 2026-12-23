@@ -21,6 +21,7 @@ mod pause;
 mod preview;
 mod service;
 mod signs;
+mod voice;
 mod winner;
 
 use crate::{
@@ -145,6 +146,7 @@ pub fn install(app: &mut App) {
     signs::install(app);
     figures::install(app);
     effects::install(app);
+    voice::install(app);
     winner::install(app);
     if preview::is_wanted() {
         preview::install(app);

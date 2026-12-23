@@ -54,6 +54,9 @@ pub const FULLSCREEN_MODE_LABELS: [&str; 4] = [
 ];
 pub const VSYNC_LABELS: [&str; 3] = ["Off", "Every V Blank", "Every Second V Blank"];
 pub const MIC_SETTING_LABELS: [&str; 3] = ["Off", "HoldToUse", "VoiceActivation"];
+/// Places in this list.
+pub const MIC_OFF: usize = 0;
+pub const MIC_BY_VOICE: usize = 2;
 
 /// A keyboard key or mouse button binding matching Unity's `KeyCode` (which includes Mouse0..Mouse4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

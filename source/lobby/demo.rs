@@ -2,8 +2,9 @@
 //! a lobby whose host and guests are part of this program, and the same guests come into
 //! every lobby that the player opens. Everything above the lobby service is the real thing:
 //! the host is a second game without a window, and all of them only exchange packets. With
-//! `--demo-outfits` everybody has clothes of their own. For the [`monkey`](super::monkey)
-//! everybody comes and goes as they like.
+//! `--demo-outfits` everybody has clothes of their own, and with `--demo-voices` the guests
+//! talk and the player has a microphone that speaks by itself. For the
+//! [`monkey`](super::monkey) everybody comes and goes as they like.
 
 use super::monkey;
 use crate::map::scene::load_ground;
@@ -24,7 +25,7 @@ use fps_controller::{
         movement::OwnMovement,
         outfit::Worn,
         packet::{CHANNEL_FROM_HOST, Delivery, HostPacket, PlayerId},
-        round::Effect,
+        round::{Effect, Round},
         tables::{MAPS, MODES, ModeKind, net_map},
         transport::{Connection, Incoming, Link, MemoryLink, MemoryLobby},
     },
@@ -32,10 +33,15 @@ use fps_controller::{
         Online, OnlineNews, OnlinePlugin,
         level::{BuiltLevel, OfMap},
     },
+    voice::{
+        babble::babble,
+        session::Talk,
+        speech::{FRAME, Packer},
+    },
 };
 use std::{
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -66,6 +72,11 @@ const HOSTS_PATIENCE: f64 = 400.0;
 const VANITY: f64 = 20.0;
 /// One of so many unreliable messages gets lost on a slow line.
 const LOSS: u32 = 20;
+/// Seconds that a guest talks, and is silent at most.
+const TALK: f64 = 2.5;
+const SILENCE: f64 = 6.0;
+/// Seconds between two pieces of speech.
+const PIECE: f64 = 0.04;
 
 /// The only lobby in the list that exists.
 pub const LOBBY: u64 = 109_775_240_000_000_001;
@@ -125,6 +136,11 @@ fn take_orders() -> Option<Vec<HostPacket>> {
 pub fn is_wanted() -> bool {
     monkey::is_wanted()
         || std::env::args_os().any(|arg| arg == "--demo-lobby" || arg == "--lobby-preview")
+}
+
+/// Whether the guests talk.
+pub fn has_voices() -> bool {
+    monkey::is_wanted() || std::env::args_os().any(|arg| arg == "--demo-voices")
 }
 
 /// The number behind an option of the command line.
@@ -637,9 +653,68 @@ struct Guests {
     broken: Option<([PlayerId; 2], f64)>,
 }
 
+/// The voice of a guest, who talks about the same things again and again.
+struct Mouth {
+    talk: Talk,
+    /// Since when, or from when on.
+    begins: f64,
+    /// The next piece of the speech, and when it is due.
+    piece: usize,
+    next_piece: f64,
+}
+
+/// What guests say, in three voices.
+static WORDS: LazyLock<[Vec<Vec<u8>>; 3]> = LazyLock::new(|| {
+    [110.0, 150.0, 210.0].map(|pitch| {
+        let mut packer = Packer::default();
+        let speech = babble(TALK as f32 + 1.0, pitch);
+        let (pieces, _) = speech.as_chunks::<FRAME>();
+        let packed = pieces.iter().filter_map(|piece| packer.pack(piece));
+        packed.collect()
+    })
+});
+
+impl Mouth {
+    fn new(link: &MemoryLink, now: f64) -> Self {
+        Self {
+            talk: Talk::new(link),
+            begins: now + SILENCE * fastrand::f64(),
+            piece: 0,
+            next_piece: now,
+        }
+    }
+
+    /// Speaks to everybody who is near `eyes`.
+    fn update(
+        &mut self,
+        now: f64,
+        link: &mut MemoryLink,
+        incoming: &[Incoming],
+        near: Option<(&Round, Vec3)>,
+    ) {
+        self.talk.update(now, link, incoming);
+        if now > self.begins + TALK + 1.0 {
+            self.begins = now + SILENCE * fastrand::f64();
+        }
+        let talks = (self.begins..self.begins + TALK).contains(&now);
+        let near = near.filter(|_| talks);
+        let listeners = near.map(|(round, eyes)| round.listeners(eyes));
+        self.talk.address(now, &listeners.unwrap_or_default());
+        if !self.talk.is_speaking() {
+            (self.piece, self.next_piece) = (0, now + PIECE);
+        } else if now >= self.next_piece {
+            let words = &WORDS[link.me() as usize % WORDS.len()];
+            self.talk.speak(link, &words[self.piece % words.len()]);
+            self.piece += 1;
+            self.next_piece += PIECE;
+        }
+    }
+}
+
 struct Guest {
     link: MemoryLink,
     client: Client,
+    mouth: Option<Mouth>,
     body: Option<OwnMovement>,
     /// The middle of the way, in packet axes.
     middle: Vec3,
@@ -726,6 +801,7 @@ impl Guest {
     fn new(link: MemoryLink, now: f64) -> Self {
         Self {
             client: Client::new(now, &link, false),
+            mouth: has_voices().then(|| Mouth::new(&link, now)),
             link,
             body: None,
             middle: Vec3::ZERO,
@@ -738,9 +814,12 @@ impl Guest {
     }
 
     fn update(&mut self, now: f64, step: f32) {
+        // Whoever talks stands still, so that one can look at their mouth.
+        let mouth = self.mouth.as_ref();
+        let talks = mouth.is_some_and(|mouth| mouth.talk.is_speaking());
         // Down for two seconds out of ten, everybody at another time.
-        let crouching = (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
-        self.walk(step, crouching);
+        let crouching = !talks && (now + 2.0 * self.link.me() as f64) % 10.0 < 2.0;
+        self.walk(if talks { 0.0 } else { step }, crouching);
         let incoming = self.link.receive();
         let own = self.body.map(|movement| OwnBody {
             movement,
@@ -750,6 +829,11 @@ impl Guest {
         self.client.fixed_step(step);
         for item in news {
             self.follow(item);
+        }
+        if let Some(mouth) = &mut self.mouth {
+            let eyes = self.body.map(|body| body.position);
+            let near = self.client.round().zip(eyes);
+            mouth.update(now, &mut self.link, &incoming, near);
         }
         self.think(now);
     }

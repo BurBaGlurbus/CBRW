@@ -1,5 +1,6 @@
 //! Sounds in the world as an `AudioSource` of Unity plays them: quieter with the distance,
-//! from the side on which they are, and higher while they come closer.
+//! from the side on which they are, and higher while they come closer. What they play is a clip
+//! or the voice of somebody who speaks right now.
 
 use super::PcmClip;
 use crate::effect::curve::{Key, value_at};
@@ -7,13 +8,16 @@ use bevy::{
     audio::{AddAudioSource, GlobalVolume, Source},
     prelude::*,
 };
-use fps_controller::controller::FpsCamera;
+use fps_controller::{
+    controller::FpsCamera,
+    voice::{playback::Stream, speech::RATE},
+};
 use rodio::buffer::SamplesBuffer;
 use std::{
     f32::consts::SQRT_2,
     num::{NonZeroU16, NonZeroU32},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
@@ -105,12 +109,20 @@ impl Dial {
     }
 }
 
-/// A clip that a [`Voice`] plays.
+/// What a [`Voice`] plays.
 #[derive(Asset, TypePath)]
 pub struct Track {
-    samples: SamplesBuffer,
-    loops: bool,
+    tape: Tape,
     dial: Arc<Dial>,
+}
+
+enum Tape {
+    Clip {
+        samples: SamplesBuffer,
+        loops: bool,
+    },
+    /// It can be played only once.
+    Speech(Mutex<Option<Stream>>),
 }
 
 impl Decodable for Track {
@@ -121,11 +133,61 @@ impl Decodable for Track {
     }
 }
 
+enum Groove {
+    Clip {
+        rest: SamplesBuffer,
+        /// The clip from its beginning, for the next turn.
+        clip: Option<SamplesBuffer>,
+    },
+    Speech(Stream),
+    Empty,
+}
+
+impl Groove {
+    fn new(tape: &Tape) -> Self {
+        match tape {
+            Tape::Clip { samples, loops } => Self::Clip {
+                rest: samples.clone(),
+                clip: loops.then(|| samples.clone()),
+            },
+            Tape::Speech(stream) => {
+                let mut stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
+                stream.take().map_or(Self::Empty, Self::Speech)
+            }
+        }
+    }
+
+    /// Frames per second.
+    fn rate(&self) -> NonZeroU32 {
+        match self {
+            Self::Clip { rest, .. } => rest.sample_rate(),
+            _ => const { NonZeroU32::new(RATE as u32).unwrap() },
+        }
+    }
+
+    fn read(&mut self) -> Option<[f32; 2]> {
+        let (rest, clip) = match self {
+            Self::Clip { rest, clip } => (rest, clip),
+            Self::Speech(stream) => return stream.next().map(|sample| [sample; 2]),
+            Self::Empty => return None,
+        };
+        let left = match (rest.next(), clip) {
+            (Some(left), _) => left,
+            (None, Some(clip)) => {
+                *rest = clip.clone();
+                rest.next()?
+            }
+            (None, None) => return None,
+        };
+        let is_mono = rest.channels().get() == 1;
+        let right = if is_mono { left } else { rest.next()? };
+        Some([left, right])
+    }
+}
+
 /// Reads a [`Track`]. It always gives two channels.
 pub struct Needle {
-    /// The clip from its beginning, for the next turn.
-    clip: Option<SamplesBuffer>,
-    rest: SamplesBuffer,
+    groove: Groove,
     dial: Arc<Dial>,
     levels: Option<Levels>,
     /// How far the levels go towards their goal with every frame.
@@ -139,32 +201,16 @@ pub struct Needle {
 
 impl Needle {
     fn new(track: &Track) -> Self {
-        let mut needle = Self {
-            clip: track.loops.then(|| track.samples.clone()),
-            rest: track.samples.clone(),
+        let mut groove = Groove::new(&track.tape);
+        Self {
+            frames: [(); 2].map(|()| groove.read().unwrap_or_default()),
+            glide: 1.0 / (GLIDE * groove.rate().get() as f32),
+            groove,
             dial: track.dial.clone(),
             levels: None,
-            glide: 1.0 / (GLIDE * track.samples.sample_rate().get() as f32),
-            frames: [[0.0; 2]; 2],
             phase: 0.0,
             right: None,
-        };
-        needle.frames = [(); 2].map(|()| needle.read().unwrap_or_default());
-        needle
-    }
-
-    fn read(&mut self) -> Option<[f32; 2]> {
-        let left = match (self.rest.next(), &self.clip) {
-            (Some(left), _) => left,
-            (None, Some(clip)) => {
-                self.rest = clip.clone();
-                self.rest.next()?
-            }
-            (None, None) => return None,
-        };
-        let is_mono = self.rest.channels().get() == 1;
-        let right = if is_mono { left } else { self.rest.next()? };
-        Some([left, right])
+        }
     }
 
     /// The loudness that this frame has.
@@ -200,7 +246,7 @@ impl Iterator for Needle {
         let levels = self.levels(goal);
         while self.phase >= 1.0 {
             self.phase -= 1.0;
-            self.frames = [self.frames[1], self.read()?];
+            self.frames = [self.frames[1], self.groove.read()?];
         }
         let [before, after] = self.frames;
         let [left, right] =
@@ -222,7 +268,7 @@ impl Source for Needle {
     }
 
     fn sample_rate(&self) -> NonZeroU32 {
-        self.rest.sample_rate()
+        self.groove.rate()
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -248,22 +294,27 @@ pub struct Voice {
 impl Voice {
     /// A voice and what it has to play.
     pub fn new(clip: &PcmClip, loops: bool, tone: Tone, spot: Spot) -> (Self, Track) {
+        let samples = clip.0.clone();
+        Self::playing(Tape::Clip { samples, loops }, tone, spot)
+    }
+
+    /// The voice of somebody who speaks. It has no end.
+    pub fn speaking(stream: Stream, tone: Tone, spot: Spot) -> (Self, Track) {
+        Self::playing(Tape::Speech(Mutex::new(Some(stream))), tone, spot)
+    }
+
+    fn playing(tape: Tape, tone: Tone, spot: Spot) -> (Self, Track) {
         let dial = Arc::new(Dial::default());
-        let track = Track {
-            samples: clip.0.clone(),
-            loops,
-            dial: dial.clone(),
-        };
         let voice = Self {
             tone,
             spot,
             pauses: false,
-            is_bound: loops,
-            dial,
+            is_bound: matches!(tape, Tape::Clip { loops: true, .. }),
+            dial: dial.clone(),
             place: None,
             is_over: false,
         };
-        (voice, track)
+        (voice, Track { tape, dial })
     }
 }
 
