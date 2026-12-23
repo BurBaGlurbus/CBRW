@@ -348,7 +348,7 @@ impl LoadedMap {
             grass.spawn(commands, &mut assets.meshes, &mut assets.grasses, lights);
         }
         self.air
-            .spawn(commands, &assets.meshes, &images, &mut assets.paints);
+            .spawn(OfMap, commands, &assets.meshes, &images, &mut assets.paints);
         screen::spawn(commands, self.screens);
         commands.insert_resource(looks);
         commands.insert_resource(walls);

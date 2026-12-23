@@ -15,23 +15,21 @@ use crate::{
     ui::{
         fade::{FadeState, UiFadeIn},
         hover::{HoverBgTint, HoverChildImageTint, HoverScale, HoverSfx},
+        snow::{self, SnowData},
     },
 };
 use avian3d::prelude::{Physics, PhysicsTime};
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset},
+    asset::RenderAssetUsages,
     audio::Volume,
-    camera::visibility::NoFrustumCulling,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
-    light::{NotShadowCaster, NotShadowReceiver},
-    mesh::{Indices, PrimitiveTopology},
+    mesh::PrimitiveTopology,
     picking::{Pickable, events::PointerClick, hover::Hovered, pointer::PointerButton},
     prelude::*,
     render::{
-        render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat},
+        render_resource::{Extent3d, TextureDimension, TextureFormat},
         view::screenshot::{Screenshot, save_to_disk},
     },
-    shader::ShaderRef,
     window::{CursorGrabMode, CursorOptions},
 };
 use fps_controller::{
@@ -60,18 +58,6 @@ const DRAG_SPEED_MULT: f32 = 4.0; // DAT_1818c0c10
 const DRAG_MIN_SPEED: f32 = 40.0; // DAT_1818c0c90
 const DRAG_MAX_SPEED: f32 = 1500.0; // DAT_181a337e4
 const DRAG_STOP_EPS: f32 = 0.1; // DAT_1818b3030
-
-// Snow ParticleSystem (#1684) measured constants (Z-mirrored origin).
-const SNOW_ORIGIN: Vec3 = Vec3::new(8.718, 8.0, 5.5);
-const SNOW_BOX: Vec3 = Vec3::new(75.0, 15.0, 100.0);
-const SNOW_RATE: f32 = 75.0;
-const SNOW_MAX: usize = 1000;
-const SNOW_LIFETIME: f32 = 7.0;
-const SNOW_SIZE_MIN: f32 = 0.15;
-const SNOW_SIZE_MAX: f32 = 0.30;
-const SNOW_FORCE_Y: f32 = -2.0;
-const SNOW_NOISE_STRENGTH: f32 = 0.5;
-const SNOW_NOISE_FREQ: f32 = 0.5;
 
 // MusicController (0x13ADFB0 / 0x13A9DC0 / 0x13AABB0) & ===AMBIENCE=== (#1648) constants.
 // MusicController.Start overwrites the 0.2 ctor default with CurrentSettings.music (0..1).
@@ -127,7 +113,8 @@ impl FontData {
 }
 
 #[derive(Deserialize)]
-struct MenuScene {
+pub(super) struct MenuScene {
+    pub(super) snow: SnowData,
     version: String,
     env_batches: Vec<MenuBatch>,
     player_batches: Vec<MenuBatch>,
@@ -136,9 +123,9 @@ struct MenuScene {
 }
 
 #[derive(Resource)]
-struct MenuAssets {
-    dir: PathBuf,
-    scene: MenuScene,
+pub(super) struct MenuAssets {
+    pub(super) dir: PathBuf,
+    pub(super) scene: MenuScene,
     vertices: Vec<u8>,
     clips: [PcmClip; 3], // 0 = BtnPress, 1 = Lobby, 2 = MainTheme
 }
@@ -151,8 +138,9 @@ pub struct MenuFonts {
     pub italic_atlas: Vec<u8>,
 }
 
-#[derive(Component)]
-struct MenuEntity;
+/// Everything that goes away with the menu.
+#[derive(Component, Clone, Copy)]
+pub(super) struct MenuEntity;
 
 #[derive(Component)]
 struct MenuCameraCtrl {
@@ -283,29 +271,6 @@ struct MainMenuRoot;
 #[derive(Component)]
 struct OverlayRoot;
 
-/// GPU-animated snow billboard material (static vertex buffer, zero per-frame CPU uploads).
-#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
-struct SnowMaterial {
-    #[texture(0)]
-    #[sampler(1)]
-    texture: Handle<Image>,
-    /// `(lifetime, force_y, noise_strength, noise_freq)`
-    #[uniform(2)]
-    params: Vec4,
-}
-
-impl Material for SnowMaterial {
-    fn vertex_shader() -> ShaderRef {
-        "embedded://CBRW/ui/snow.wesl".into()
-    }
-    fn fragment_shader() -> ShaderRef {
-        "embedded://CBRW/ui/snow.wesl".into()
-    }
-    fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Blend
-    }
-}
-
 #[derive(Component)]
 struct MenuMusic {
     timer: f32,
@@ -326,31 +291,6 @@ fn unity_euler_to_bevy_quat(euler_deg: Vec3) -> Quat {
     )
 }
 
-/// Measured Snow ParticleSystem (#1684) SizeOverLifetime Hermite curve:
-/// (0, 0) -> (0.089725, 1) -> (1, 0, inSlope = -0.333655).
-#[cfg(test)]
-fn snow_size_curve(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let keys = [
-        (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32),
-        (0.08972502, 1.0, 0.0, 0.0),
-        (1.0, 0.0, -0.33365482, -0.33365482),
-    ];
-    for pair in keys.windows(2) {
-        let (a, v, _, out_m) = pair[0];
-        let (b, w, in_n, _) = pair[1];
-        if t <= b {
-            let x = (t - a) / (b - a);
-            let h00 = 1.0 - x * x * (3.0 - 2.0 * x);
-            let h10 = x * (1.0 - x) * (1.0 - x);
-            let h01 = x * x * (3.0 - 2.0 * x);
-            let h11 = x * x * (x - 1.0);
-            return (h00 * v + h10 * (b - a) * out_m + h01 * w + h11 * (b - a) * in_n).max(0.0);
-        }
-    }
-    0.0
-}
-
 fn decode_audio(mut bytes: &[u8]) -> io::Result<[PcmClip; 3]> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid menu audio cache");
     bytes = bytes.strip_prefix(b"MA01").ok_or_else(invalid)?;
@@ -361,7 +301,8 @@ fn decode_audio(mut bytes: &[u8]) -> io::Result<[PcmClip; 3]> {
     clips.try_into().map_err(|_| invalid())
 }
 
-pub fn install(app: &mut App) -> io::Result<()> {
+/// Converts the original's menu if that has not been done yet, and returns the folder.
+pub(super) fn ensure_menu_imported() -> io::Result<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dest = root.join("target/menu");
     let data = crate::effect::game_data();
@@ -388,7 +329,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
         "gradient_left.rgba",
         "vignette.rgba",
         "square_shadow.rgba",
-        "snow_circle.rgba",
+        "sharedassets0_261.rgba",
         "roboto_bold.rgba",
         "roboto_italic.rgba",
     ];
@@ -416,7 +357,12 @@ pub fn install(app: &mut App) -> io::Result<()> {
             return Err(io::Error::other("Menu import failed"));
         }
     }
-    let scene: MenuScene = serde_json::from_slice(&fs::read(&manifest)?)?;
+    Ok(dest)
+}
+
+pub fn install(app: &mut App) -> io::Result<()> {
+    let dest = ensure_menu_imported()?;
+    let scene: MenuScene = serde_json::from_slice(&fs::read(dest.join("scene.json"))?)?;
     let vertices = fs::read(dest.join("vertices.bin"))?;
     let expected_verts: usize = scene
         .env_batches
@@ -437,9 +383,8 @@ pub fn install(app: &mut App) -> io::Result<()> {
         italic_atlas,
     };
 
-    embedded_asset!(app, "source", "snow.wesl");
-    app.add_plugins(MaterialPlugin::<SnowMaterial>::default())
-        .init_resource::<ActiveOverlay>()
+    snow::install(app);
+    app.init_resource::<ActiveOverlay>()
         .insert_resource(fonts)
         .insert_resource(MenuAssets {
             dir: dest,
@@ -776,7 +721,6 @@ fn spawn_menu(
     mut cursor: Single<&mut CursorOptions>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    mut snow_mats: ResMut<Assets<SnowMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut audio: ResMut<Assets<PcmClip>>,
     mut overlay: ResMut<ActiveOverlay>,
@@ -882,71 +826,7 @@ fn spawn_menu(
         ManagedGraphicsCamera { apply_fov: false },
     ));
 
-    // 5. Snow ParticleSystem (#1684): static GPU-animated billboard Mesh (1 draw call, zero CPU uploads).
-    let snow_tex = load_ui_image(
-        &assets.dir,
-        "snow_circle",
-        assets.scene.ui_textures["snow_circle"],
-        &mut images,
-    );
-    let count = ((SNOW_RATE * SNOW_LIFETIME) as usize).min(SNOW_MAX);
-    let mut positions = Vec::with_capacity(count * 4);
-    let mut normals = Vec::with_capacity(count * 4);
-    let mut uvs = Vec::with_capacity(count * 4);
-    let mut colors = Vec::with_capacity(count * 4);
-    let mut indices = Vec::with_capacity(count * 6);
-    for i in 0..count {
-        let rx = (fastrand::f32() - 0.5) * SNOW_BOX.x;
-        let ry = (fastrand::f32() - 0.5) * SNOW_BOX.y;
-        let rz = (fastrand::f32() - 0.5) * SNOW_BOX.z;
-        let origin = (SNOW_ORIGIN + Vec3::new(rx, ry, rz)).to_array();
-        let size = SNOW_SIZE_MIN + fastrand::f32() * (SNOW_SIZE_MAX - SNOW_SIZE_MIN);
-        let phase = i as f32 / count as f32;
-        let seed = fastrand::f32() * 256.0;
-        let base = (i * 4) as u32;
-        positions.extend([origin, origin, origin, origin]);
-        normals.extend([
-            [-0.5, -0.5, size],
-            [0.5, -0.5, size],
-            [0.5, 0.5, size],
-            [-0.5, 0.5, size],
-        ]);
-        uvs.extend([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
-        let color = [phase, seed, 0.0, 1.0];
-        colors.extend([color, color, color, color]);
-        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
-    let snow_mesh = meshes.add(mesh);
-    let snow_mat = snow_mats.add(SnowMaterial {
-        texture: snow_tex,
-        params: Vec4::new(
-            SNOW_LIFETIME,
-            SNOW_FORCE_Y,
-            SNOW_NOISE_STRENGTH,
-            SNOW_NOISE_FREQ,
-        ),
-    });
-    commands.spawn((
-        MenuEntity,
-        Name::new("MenuSnowBatch"),
-        Mesh3d(snow_mesh),
-        MeshMaterial3d(snow_mat),
-        Transform::IDENTITY,
-        NotShadowCaster,
-        NotShadowReceiver,
-        NoFrustumCulling,
-    ));
-
-    // 6. Audio: ===AMBIENCE=== (Lobby) + MusicController (MainTheme fade-in 1.0 s -> CurrentSettings.music)
+    // 5. Audio: ===AMBIENCE=== (Lobby) + MusicController (MainTheme fade-in 1.0 s -> CurrentSettings.music)
     let (lobby_handle, theme_handle) = if let Some(h) = existing_audio {
         (h.lobby.clone(), h.main_theme.clone())
     } else {
@@ -983,7 +863,7 @@ fn spawn_menu(
         PlaybackSettings::LOOP.with_volume(Volume::Linear(start_vol)),
     ));
 
-    // 7. Main Menu UI (1920x1080 height-matched canvas)
+    // 6. Main Menu UI (1920x1080 height-matched canvas)
     spawn_menu_ui(&mut commands, &assets, &fonts, &mut images);
 }
 
@@ -1995,14 +1875,6 @@ mod tests {
         }
         assert!((s - 1.0).abs() < 1e-4, "s={s}");
         assert!(h.done);
-    }
-
-    #[test]
-    fn snow_curve_peaks_near_0_09_and_tapers() {
-        assert!(snow_size_curve(0.0).abs() < 1e-5);
-        assert!((snow_size_curve(0.089725) - 1.0).abs() < 1e-3);
-        assert!(snow_size_curve(0.5) > 0.3 && snow_size_curve(0.5) < 0.8);
-        assert!(snow_size_curve(1.0).abs() < 1e-5);
     }
 
     #[test]

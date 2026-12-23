@@ -1,7 +1,8 @@
 //! What always drifts through the air of a map: snow, wind, and the dust beside the train.
 //!
 //! `importers/map_air.py` writes the particle systems, and `effect/particles` runs them. Snow and
-//! wind stay in the world, but come from boxes of 75 to 170 metres that follow the camera.
+//! wind stay in the world, but come from boxes of 75 to 170 metres that follow the camera. The
+//! snow of the Main Menu (`ui/snow.rs`) stands still.
 
 use super::paint::{Look, Paint, Paints, Surface, Textures};
 use crate::effect::particles::{
@@ -9,11 +10,11 @@ use crate::effect::particles::{
     data::{Effect, System},
 };
 use bevy::prelude::*;
-use fps_controller::{online::level::OfMap, settings::ManagedGraphicsCamera};
+use fps_controller::settings::ManagedGraphicsCamera;
 use serde::Deserialize;
 use std::sync::Arc;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct SourceData {
     /// Where it is, seen from the camera, if it follows that.
     follows: Option<Vec3>,
@@ -21,7 +22,7 @@ struct SourceData {
 }
 
 /// The section `air` of a map.
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Clone, Default)]
 pub struct AirData {
     materials: Vec<Paint>,
     systems: Vec<SourceData>,
@@ -49,9 +50,10 @@ impl AirData {
 }
 
 impl Air {
-    /// Starts everything. It has the marker [`OfMap`].
+    /// Starts everything, marked as a part of the scene that it goes away with.
     pub fn spawn(
         self,
+        scene: impl Bundle + Copy,
         commands: &mut Commands,
         meshes: &Assets<Mesh>,
         images: &[Handle<Image>],
@@ -71,7 +73,7 @@ impl Air {
                 systems: vec![Arc::new(source.system)],
                 trails: Vec::new(),
             };
-            let mut root = commands.spawn(OfMap);
+            let mut root = commands.spawn(scene);
             if let Some(offset) = source.follows {
                 root.insert(Follower(offset));
             }
