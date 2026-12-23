@@ -3,15 +3,20 @@
 use super::canvas::PICTURE_FORMAT;
 use bevy::{
     asset::RenderAssetUsages,
-    image::ImageSampler,
+    image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
 /// Makes a picture of the interface out of its pixels and adds copies of half the size, a quarter
-/// and so on.
+/// and so on. Unity looks into the one that fits best, not between two of them (`m_FilterMode` 1).
 pub fn with_smaller_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
-    with_copies(pixels, [width, height], PICTURE_FORMAT, u32::MAX, average)
+    let mut image = with_copies(pixels, [width, height], PICTURE_FORMAT, u32::MAX, average);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mipmap_filter: ImageFilterMode::Nearest,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
 }
 
 /// The same for a square picture that has one number for each pixel, with only so many copies.

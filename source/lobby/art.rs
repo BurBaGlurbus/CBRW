@@ -43,6 +43,23 @@ const MENU_PICTURES: [(&str, [u32; 2], &str); 4] = [
     ("logo", [2048, 2048], "logo"),
 ];
 
+/// Pictures of which the original has smaller copies (`m_MipCount`). The edges of the others are a
+/// little rough wherever they show far smaller than they are.
+const WITH_COPIES: [&str; 11] = [
+    "arrow",
+    "cut",
+    "dark_edge",
+    "drop_down",
+    "exit",
+    "hole",
+    "no_microphone",
+    "plus",
+    "shadow",
+    "vignette",
+    // The importer puts this sheet together, out of larger pictures.
+    "thumbnails",
+];
+
 const FACES: [(&str, Face); 6] = [
     ("regular", Face::Regular),
     ("light", Face::Light),
@@ -71,9 +88,6 @@ pub struct ModeText {
     pub music: usize,
 }
 
-/// The sheet with the pictures of all that players can own.
-const GOODS: &str = "goods";
-
 /// Something that players can own (`CosmeticItem`).
 #[derive(Deserialize, Debug, Clone)]
 pub struct Good {
@@ -82,7 +96,7 @@ pub struct Good {
     pub description: String,
     pub kind: Kind,
     pub rarity: Rarity,
-    /// Its place on the sheet "goods", if it has a picture.
+    /// Its place on the sheet "goods" with the pictures of all this, if it has one.
     place: Option<u32>,
 }
 
@@ -319,15 +333,18 @@ fn read_picture(folder: &Path, name: &str, [width, height]: [u32; 2]) -> io::Res
     if pixels.len() != 4 * width as usize * height as usize {
         return Err(io::Error::other(format!("{name}.rgba has a wrong size")));
     }
-    if name == GOODS {
-        return Ok(without_copies(pixels, width, height));
-    }
-    // The windows show most pictures far smaller than they are.
-    Ok(with_smaller_copies(pixels, width, height))
+    Ok(prepared(name, pixels, [width, height]))
 }
 
-/// The original has no smaller copies of these pictures, so that their edges are a little rough.
-fn without_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
+/// The pictures of all items show hard pixels (`m_FilterMode` 0), except the one of the snowball.
+fn has_hard_pixels(name: &str) -> bool {
+    name.starts_with("item_") && name != "item_9"
+}
+
+fn prepared(name: &str, pixels: Vec<u8>, [width, height]: [u32; 2]) -> Image {
+    if WITH_COPIES.contains(&name) {
+        return with_smaller_copies(pixels, width, height);
+    }
     let size = Extent3d {
         width,
         height,
@@ -335,7 +352,11 @@ fn without_copies(pixels: Vec<u8>, width: u32, height: u32) -> Image {
     };
     let usage = RenderAssetUsages::RENDER_WORLD;
     let mut image = Image::new(size, TextureDimension::D2, pixels, PICTURE_FORMAT, usage);
-    image.sampler = ImageSampler::linear();
+    image.sampler = if has_hard_pixels(name) {
+        ImageSampler::nearest()
+    } else {
+        ImageSampler::linear()
+    };
     image
 }
 
@@ -444,6 +465,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::image::ImageFilterMode;
 
     #[test]
     fn a_letter_stands_in_for_a_picture_that_has_not_been_read() {
@@ -470,6 +492,27 @@ mod tests {
         let late = show(&mut app);
         for letter in [early, late] {
             assert_eq!(look(&app, letter), Display::None);
+        }
+    }
+
+    #[test]
+    fn pictures_get_as_rough_as_in_the_original() {
+        for (name, copies, filter) in [
+            ("ring", 1, ImageFilterMode::Linear),
+            ("exit", 4, ImageFilterMode::Linear),
+            ("item_2", 1, ImageFilterMode::Nearest),
+            ("item_9", 1, ImageFilterMode::Linear),
+        ] {
+            let image = prepared(name, vec![255; 4 * 8 * 8], [8, 8]);
+            assert_eq!(image.texture_descriptor.mip_level_count, copies, "{name}");
+            let ImageSampler::Descriptor(sampler) = image.sampler else {
+                panic!("{name} has no sampler");
+            };
+            assert_eq!(sampler.mag_filter, filter, "{name}");
+            assert_eq!(sampler.min_filter, filter, "{name}");
+            // "Bilinear" looks into one of the copies, not between two of them.
+            let is_bilinear = sampler.mipmap_filter == ImageFilterMode::Nearest;
+            assert!(is_bilinear || copies == 1, "{name}");
         }
     }
 

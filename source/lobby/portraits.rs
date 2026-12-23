@@ -4,11 +4,7 @@
 
 use super::is_online;
 use crate::ui::copies::with_smaller_copies;
-use bevy::{
-    image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
-    prelude::*,
-    ui::UiSystems,
-};
+use bevy::{prelude::*, ui::UiSystems};
 use fps_controller::{
     net::{packet::PlayerId, transport::PORTRAIT},
     online::Online,
@@ -59,12 +55,8 @@ fn read(pixels: Vec<u8>) -> Option<Image> {
     if pixels.len() != 4 * PORTRAIT * PORTRAIT {
         return None;
     }
-    let mut image = with_smaller_copies(pixels, PORTRAIT as u32, PORTRAIT as u32);
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        mipmap_filter: ImageFilterMode::Nearest,
-        ..ImageSamplerDescriptor::linear()
-    });
-    Some(image)
+    let side = PORTRAIT as u32;
+    Some(with_smaller_copies(pixels, side, side))
 }
 
 /// Asks for one player in every frame, first for the one who has waited longest, so that a full
