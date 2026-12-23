@@ -4,6 +4,7 @@
 use super::DormEntity;
 use crate::{
     light::{LitMaterial, lit},
+    lobby::art::Art,
     ui::{
         caption::{Caption, Face, Side},
         writing::Writing,
@@ -22,7 +23,9 @@ const STEP: Vec2 = Vec2::new(20.0 * UNIT, 6.0 * UNIT);
 const COLUMNS: usize = 5;
 /// The middle of all boxes, and the countdown, both a little in front of the screen.
 const BOXES: Vec3 = Vec3::new(0.0, 5.0, -30.28);
-const COUNTDOWN: Vec3 = Vec3::new(0.0, 11.875, -30.28);
+/// It stands in the middle of the upper 4.53 units of the canvas and of 3.26 more, which are its lower
+/// margin.
+const COUNTDOWN: Vec3 = Vec3::new(0.0, 5.5 + (34.0 - (4.53 + 3.26) / 2.0) * UNIT, -30.28);
 const COUNTDOWN_SIZE: f32 = 6.0 * UNIT;
 /// The black sheet that all of it lies on (the `RawImage` of the canvas). It covers the screen
 /// itself, whose right side is a little farther away than its left one.
@@ -99,7 +102,12 @@ pub(super) fn spawn(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<LitMaterial>>,
+    art: Option<ResMut<Art>>,
 ) {
+    // The countdown has thin letters, which come with the pictures of the lobby.
+    if let Some(mut art) = art {
+        art.ask_for_pictures();
+    }
     let mut paint = |color| {
         materials.add(lit(StandardMaterial {
             base_color: color,
