@@ -1,9 +1,14 @@
-//! What this player has chosen to wear (`CosmeticsManager`). The original keeps the choice in its
-//! save, which this program only reads.
+//! What this player has chosen to wear (`CosmeticsManager`), and the rules for it.
+//!
+//! The original keeps the choice in its save, which this program only reads. What the player
+//! chooses here goes into a file of this program. As long as there is no such file, the choice of
+//! the original counts, also when it changes there.
 
 use super::outfit::{Choice, Look, Worn};
 use bevy::prelude::*;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::BTreeMap, fs, io, path::Path};
 
 /// Where something is worn (`CosmeticItem.type`), in the order in which the original asks Steam
 /// for this player's own items (`CosmeticsManager.GetCosmetics` `0xFE8A70`).
@@ -27,7 +32,7 @@ impl Place {
         Self::Backpack,
     ];
 
-    /// The field of the original's save (`PlayerSave`).
+    /// The field of the original's save (`PlayerSave`), and of the own file.
     fn field(self) -> &'static str {
         match self {
             Self::Hair => "hair",
@@ -40,14 +45,26 @@ impl Place {
     }
 }
 
-/// The copy of an item that is worn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Chosen {
-    /// The number that Steam gives every single copy.
+/// Things of the same kind that somebody owns (`SteamItemDetails_t`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stack {
+    /// The number that Steam gives every single one.
     pub id: u64,
-    /// Which item it is (`CosmeticItem.itemdefid`), or 0 if only Steam knows that.
+    /// Which item it is (`CosmeticItem.itemdefid`).
     pub item: i32,
-    /// How this copy differs from others, as in `color:red;shiny:0.6`.
+    pub count: u32,
+    /// How it differs from others of its kind, as in `color:red;shiny:0.6`.
+    pub tags: String,
+}
+
+/// The copy of an item that is worn.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Chosen {
+    pub id: u64,
+    /// As in [`Stack`], or 0 if only Steam knows that.
+    pub item: i32,
+    /// As in [`Stack`], and empty until Steam has said it.
     pub tags: String,
 }
 
@@ -55,6 +72,9 @@ pub struct Chosen {
 #[derive(Resource, Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wardrobe {
     worn: BTreeMap<Place, Chosen>,
+    /// The player has chosen something with this program, so that the choice of the original does
+    /// not count any more.
+    is_own: bool,
 }
 
 impl Wardrobe {
@@ -79,12 +99,104 @@ impl Wardrobe {
         });
         Self {
             worn: places.collect(),
+            is_own: false,
         }
+    }
+
+    /// Reads the own file. `None`: there is no such file, so that the original's choice counts.
+    pub fn read_file(path: &Path) -> io::Result<Option<Self>> {
+        match fs::read(path) {
+            Ok(text) => Ok(Some(Self::read(&text)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A place that cannot be read is empty, and one with an unknown name is left out.
+    fn read(text: &[u8]) -> serde_json::Result<Self> {
+        let file: BTreeMap<String, Value> = serde_json::from_slice(text)?;
+        let places = Place::ALL.into_iter().filter_map(|place| {
+            let chosen = Chosen::deserialize(file.get(place.field())?).ok()?;
+            (chosen.id != 0).then_some((place, chosen))
+        });
+        Ok(Self {
+            worn: places.collect(),
+            is_own: true,
+        })
+    }
+
+    /// Writes the own file, unless the player has not chosen anything here. A file that cannot be
+    /// read stays beside the new one.
+    pub fn write_file(&self, path: &Path) -> io::Result<()> {
+        if !self.is_own {
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if Self::read_file(path).is_err() {
+            let copy = path.with_extension("unreadable.json");
+            fs::copy(path, &copy)?;
+            warn!("What could not be read is in {} now", copy.display());
+        }
+        let places = self.worn.iter();
+        let places: BTreeMap<&str, &Chosen> = places
+            .map(|(place, chosen)| (place.field(), chosen))
+            .collect();
+        fs::write(path, serde_json::to_string_pretty(&places)?)
+    }
+
+    /// Takes over what has been chosen in the original, unless this player has chosen something
+    /// here. What Steam has already said about the same copies stays known.
+    pub fn follow(&mut self, original: Self) {
+        if self.is_own {
+            return;
+        }
+        let known = std::mem::replace(self, original).worn;
+        for (place, chosen) in &mut self.worn {
+            if let Some(known) = known.get(place).filter(|known| known.id == chosen.id) {
+                *chosen = known.clone();
+            }
+        }
+    }
+
+    /// `GeneralUiInventory.EquipItem` `0xAE9510`: whatever is worn at the same place goes.
+    pub fn wear(&mut self, place: Place, stack: &Stack) {
+        self.is_own = true;
+        self.worn.insert(place, Chosen::from(stack));
+    }
+
+    /// `GeneralUiInventory.UnEquip` `0xAF6EB0`.
+    pub fn take_off(&mut self, place: Place) {
+        self.is_own = true;
+        self.worn.remove(&place);
+    }
+
+    /// `CosmeticsManager.IsItemEquipped` `0xFE9BA0`.
+    pub fn is_worn(&self, id: u64) -> bool {
+        self.worn.values().any(|chosen| chosen.id == id)
+    }
+
+    /// Steam has named everything that this player owns (`CosmeticsManager.InventoryUpdated`
+    /// `0xFE9190`). What is gone cannot be worn any more, and the rest may look different.
+    pub fn compare(&mut self, owned: &[Stack]) {
+        self.worn.retain(|_, chosen| {
+            let stack = owned.iter().find(|stack| stack.id == chosen.id);
+            if let Some(stack) = stack {
+                *chosen = Chosen::from(stack);
+            }
+            stack.is_some()
+        });
     }
 
     /// The copies that Steam is asked about.
     pub fn choice(&self) -> Choice {
         Choice(Place::ALL.map(|place| self.worn.get(&place).map_or(0, |chosen| chosen.id)))
+    }
+
+    /// Everything that is worn.
+    pub fn chosen(&self) -> impl Iterator<Item = (Place, &Chosen)> {
+        self.worn.iter().map(|(place, chosen)| (*place, chosen))
     }
 
     /// How that looks.
@@ -94,6 +206,16 @@ impl Wardrobe {
             look: Look::read(&chosen.tags),
         });
         worn.collect()
+    }
+}
+
+impl From<&Stack> for Chosen {
+    fn from(stack: &Stack) -> Self {
+        Self {
+            id: stack.id,
+            item: stack.item,
+            tags: stack.tags.clone(),
+        }
     }
 }
 
@@ -154,6 +276,19 @@ pub fn original_save() -> Option<String> {
 mod tests {
     use super::*;
 
+    fn stack(id: u64, item: i32, tags: &str) -> Stack {
+        Stack {
+            id,
+            item,
+            count: 1,
+            tags: tags.into(),
+        }
+    }
+
+    fn items(wardrobe: &Wardrobe) -> Vec<i32> {
+        wardrobe.worn().iter().map(|worn| worn.item).collect()
+    }
+
     #[test]
     fn the_choice_is_read_from_the_save_of_the_original() {
         let save = "<PlayerSave>\r\n  <hairDefId>4</hairDefId>\r\n  <hatDefId>0</hatDefId>\r\n  \
@@ -164,8 +299,7 @@ mod tests {
         assert_eq!(wardrobe.choice(), choice);
         assert!(!choice.is_empty());
         // The save does not know which items the others are.
-        let items: Vec<i32> = wardrobe.worn().iter().map(|worn| worn.item).collect();
-        assert_eq!(items, [4, 0, 0]);
+        assert_eq!(items(&wardrobe), [4, 0, 0]);
 
         let nothing = Wardrobe::read_save("");
         assert!(nothing.choice().is_empty());
@@ -177,9 +311,101 @@ mod tests {
     #[ignore = "reads the save of the original"]
     fn the_save_of_the_original_is_found() {
         let wardrobe = Wardrobe::read_save(&original_save().unwrap());
-        let items: Vec<i32> = wardrobe.worn().iter().map(|worn| worn.item).collect();
+        let items = items(&wardrobe);
         println!("{} of its places are filled, with {items:?}", items.len());
         // Where the save names a copy, it also names its item.
         assert!(!items.contains(&0));
+    }
+
+    #[test]
+    fn one_thing_is_worn_at_every_place() {
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.wear(Place::Hat, &stack(5, 200, "color:red"));
+        wardrobe.wear(Place::Hair, &stack(6, 4, ""));
+        assert!(wardrobe.is_worn(5) && wardrobe.is_worn(6));
+        // The other hat goes, the hair stays.
+        wardrobe.wear(Place::Hat, &stack(7, 205, ""));
+        assert!(!wardrobe.is_worn(5));
+        assert_eq!(wardrobe.choice(), Choice([6, 7, 0, 0, 0, 0]));
+        assert_eq!(items(&wardrobe), [4, 205]);
+
+        wardrobe.take_off(Place::Hair);
+        assert_eq!(wardrobe.choice(), Choice([0, 7, 0, 0, 0, 0]));
+        wardrobe.take_off(Place::Backpack);
+        assert_eq!(wardrobe.choice(), Choice([0, 7, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn what_is_gone_is_not_worn_any_more() {
+        let save = "<hat>5</hat><hatDefId>200</hatDefId><face>8</face><faceDefId>400</faceDefId>";
+        let mut wardrobe = Wardrobe::read_save(save);
+        // Another copy of the same glasses does not count.
+        let owned = [stack(5, 200, "color:red"), stack(9, 400, "")];
+        wardrobe.compare(&owned);
+        assert_eq!(wardrobe.choice(), Choice([0, 5, 0, 0, 0, 0]));
+        // Steam has also said how the hat looks.
+        let red = Look::read("color:red");
+        assert_eq!(
+            wardrobe.worn(),
+            [Worn {
+                item: 200,
+                look: red
+            }]
+        );
+    }
+
+    #[test]
+    fn the_choice_of_the_original_counts_until_there_is_an_own_one() {
+        let save = |hat: u64, shoes: u64| {
+            let save = format!("<hat>{hat}</hat><hatDefId>200</hatDefId><shoes>{shoes}</shoes>");
+            Wardrobe::read_save(&save)
+        };
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.follow(save(5, 6));
+        wardrobe.compare(&[stack(5, 200, "color:red"), stack(6, 600, "")]);
+        // Other shoes have been put on in the original, and the hat keeps its colour.
+        wardrobe.follow(save(5, 7));
+        assert_eq!(wardrobe.choice(), Choice([0, 5, 0, 7, 0, 0]));
+        assert_eq!(wardrobe.worn()[0].look, Look::read("color:red"));
+
+        wardrobe.take_off(Place::Shoes);
+        wardrobe.follow(save(8, 7));
+        assert_eq!(wardrobe.choice(), Choice([0, 5, 0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn the_own_file_keeps_the_choice() {
+        let folder = std::env::temp_dir().join(format!("cbrw-wardrobe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let path = folder.join("wardrobe.json");
+        assert_eq!(Wardrobe::read_file(&path).unwrap(), None);
+        // The original's choice is not copied into it.
+        let original = Wardrobe::read_save("<hat>5</hat>");
+        original.write_file(&path).unwrap();
+        assert!(!path.exists());
+
+        let mut wardrobe = original;
+        let id = 0x0102_0304_0506_0708;
+        wardrobe.wear(Place::Shoes, &stack(id, 600, "color:light blue;shiny:0.5"));
+        wardrobe.write_file(&path).unwrap();
+        assert_eq!(Wardrobe::read_file(&path).unwrap(), Some(wardrobe));
+
+        // Files that are older or newer than this program, or written by hand.
+        let read = |text: &str| Wardrobe::read(text.as_bytes()).unwrap().choice();
+        assert_eq!(read("{}"), Choice::default());
+        assert_eq!(read(r#"{"hat": {"id": 4}}"#), Choice([0, 4, 0, 0, 0, 0]));
+        let odd = r#"{"hat": 3, "gloves": {"id": 1}, "face": {"id": 2, "size": 9}}"#;
+        assert_eq!(read(odd), Choice([0, 0, 2, 0, 0, 0]));
+
+        fs::write(&path, "nonsense").unwrap();
+        assert!(Wardrobe::read_file(&path).is_err());
+        let mut wardrobe = Wardrobe::default();
+        wardrobe.take_off(Place::Hat);
+        wardrobe.write_file(&path).unwrap();
+        // Nothing at all is a choice, too.
+        assert_eq!(Wardrobe::read_file(&path).unwrap(), Some(wardrobe));
+        let copy = fs::read(folder.join("wardrobe.unreadable.json")).unwrap();
+        assert_eq!(copy, b"nonsense");
+        fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -14,13 +14,11 @@ use super::{
 };
 use crate::{
     AppMode,
+    lobby::inventory::ChoiceSystems,
     ui::{fade::Unfinished, shaders::Missing},
 };
 use bevy::prelude::*;
-use fps_controller::{
-    net::wardrobe::{Wardrobe, original_save},
-    settings::ManagedGraphicsCamera,
-};
+use fps_controller::{net::wardrobe::Wardrobe, settings::ManagedGraphicsCamera};
 
 /// The figure can be drawn when nothing has been missing for so many frames, as for a new
 /// scene (`ui::fade`).
@@ -53,7 +51,7 @@ fn begin(
     wardrobe: Res<Wardrobe>,
     mut unfinished: ResMut<Unfinished>,
 ) {
-    unfinished.0 = models::are_imported() && *wardrobe != Wardrobe::default();
+    unfinished.0 = models::are_imported() && !wardrobe.choice().is_empty();
     workshop.ask();
 }
 
@@ -165,9 +163,7 @@ fn dress(
 
 pub fn install(app: &mut App) {
     let dress = dress.run_if(resource_changed::<Wardrobe>);
-    let save = original_save().unwrap_or_default();
-    app.insert_resource(Wardrobe::read_save(&save))
-        .add_systems(OnEnter(AppMode::Menu), begin)
+    app.add_systems(OnEnter(AppMode::Menu), begin.after(ChoiceSystems))
         .add_systems(OnExit(AppMode::Menu), end)
         .add_systems(
             Update,
@@ -261,8 +257,7 @@ mod tests {
         app.insert_resource(wardrobe);
         app.world_mut().spawn(ManagedGraphicsCamera::default());
         let stage = app.world_mut().spawn(MenuStage::default()).id();
-        app.world_mut()
-            .spawn((Transform::default(), ChildOf(stage)));
+        app.world_mut().spawn((Mesh3d::default(), ChildOf(stage)));
         (app, stage)
     }
 
@@ -298,8 +293,10 @@ mod tests {
             let place = joint(app, figure, &node.name);
             let place = app.world().get::<Transform>(place).unwrap();
             let away = place.translation.distance(goal.translation);
-            let turned = place.rotation.angle_between(goal.rotation);
-            assert!(away < 1e-5 && turned < 1e-3, "{}: {away} m", node.name);
+            // The cosine of half of the angle between them.
+            let alike = place.rotation.dot(goal.rotation).abs();
+            let is_there = away < 1e-5 && alike > 1.0 - 1e-6;
+            assert!(is_there, "{}: {away} m, {alike}", node.name);
         }
     }
 

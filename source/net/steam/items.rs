@@ -3,7 +3,6 @@
 
 use super::super::outfit::{Choice, LONGEST_LIST, Look, Worn};
 use super::super::packet::{PlayerId, short};
-use super::super::wardrobe::{Wardrobe, original_save};
 use bevy::log::{info, warn};
 use std::collections::VecDeque;
 use std::ptr::null_mut;
@@ -152,7 +151,9 @@ struct Question {
 /// The items of the players in a lobby.
 pub struct Lists {
     me: PlayerId,
-    /// This player has to be asked for again.
+    /// What this player wears, as soon as somebody has said it.
+    choice: Option<Choice>,
+    /// Steam has to be asked about it.
     is_own_wanted: bool,
     /// Lists that Steam has not seen yet, one for each player.
     unread: VecDeque<(PlayerId, Vec<u8>)>,
@@ -167,7 +168,8 @@ impl Lists {
     pub fn new(me: PlayerId) -> Self {
         Self {
             me,
-            is_own_wanted: true,
+            choice: None,
+            is_own_wanted: false,
             unread: VecDeque::new(),
             asked: None,
             own: Vec::new(),
@@ -175,12 +177,19 @@ impl Lists {
         }
     }
 
-    /// This player comes into a lobby. The clothes may have been changed with the original in the
-    /// meantime.
+    /// This player comes into a lobby. An item may have been sold in the meantime.
     pub fn start_again(&mut self) {
         self.unread.clear();
         self.read.clear();
         self.is_own_wanted = true;
+    }
+
+    /// This player wears something else.
+    pub fn wear(&mut self, choice: Choice) {
+        if self.choice != Some(choice) {
+            self.choice = Some(choice);
+            self.is_own_wanted = true;
+        }
     }
 
     /// Lets Steam read a list. Only the last one of every player counts.
@@ -219,10 +228,9 @@ impl Lists {
 
     fn next_question(&mut self) -> Option<Question> {
         let mut number = sys::k_SteamInventoryResultInvalid;
-        let is_own = std::mem::take(&mut self.is_own_wanted);
-        let (owner, is_asked) = if is_own {
-            let save = original_save().unwrap_or_default();
-            let Choice(items) = Wardrobe::read_save(&save).choice();
+        let own = self.choice.filter(|_| self.is_own_wanted);
+        let (owner, is_asked) = if let Some(Choice(items)) = own {
+            self.is_own_wanted = false;
             // SAFETY: Steam copies the numbers during the call.
             let is_asked = unsafe {
                 sys::SteamAPI_ISteamInventory_GetItemsByID(
@@ -257,7 +265,7 @@ impl Lists {
         }
         Some(Question {
             owner,
-            is_own,
+            is_own: own.is_some(),
             answer: Answer(number),
             since: Instant::now(),
         })

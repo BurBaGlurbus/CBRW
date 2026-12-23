@@ -11,6 +11,7 @@ mod field;
 mod figures;
 mod hosting;
 mod hud;
+mod inventory;
 mod journey;
 pub mod kit;
 mod loading;
@@ -155,6 +156,7 @@ pub fn install(app: &mut App) {
     chat::install(app);
     hud::install(app);
     signs::install(app);
+    inventory::install(app);
     figures::install(app);
     effects::install(app);
     voice::install(app);

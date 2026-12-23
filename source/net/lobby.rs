@@ -1,6 +1,7 @@
 //! What a Crab Game host publishes about its lobby and the rules for joining one
 //! (`ServerList`, `SerevrUIPrefab.SetUI` `0x147BB70`, `SteamManager.LobbyEnter` `0x1154970`).
 
+use super::outfit::Choice;
 use super::packet::PlayerId;
 use super::tables::{MAPS, MODES};
 use super::text::{replace_word, without_addresses};
@@ -268,6 +269,9 @@ pub trait Lobbies: Link {
 
     /// Invites a friend to the current lobby.
     fn invite(&mut self, friend: PlayerId) -> bool;
+
+    /// This player wears these items from now on, in every lobby.
+    fn wear(&mut self, choice: Choice);
 }
 
 /// The settings a host writes when it opens a lobby (`LobbyManager` `0xD14460`,
