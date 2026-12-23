@@ -3,12 +3,13 @@
 use super::shield::ShieldMaterial;
 use crate::{
     light::{LitMaterial, Mix, Shine},
+    settings::textures::follow_setting,
     ui::copies::texture_with_smaller_copies,
 };
 use bevy::{
     asset::RenderAssetUsages,
     ecs::system::SystemParam,
-    image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
+    image::ImageSampler,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
     render::render_resource::{Extent3d, Face, TextureDimension, TextureFormat},
@@ -173,22 +174,12 @@ impl Content {
     }
 }
 
-/// How the original reads the textures of surfaces. All of them are "Bilinear", which never mixes
-/// two of the smaller copies. Its quality level "Very Low" switches anisotropic filters off, and the
-/// usual "Texture Resolution" leaves the largest copy out
-/// (`CurrentSettings.UpdateTextureQuality` `0x1053630`).
-fn sampler(content: Content) -> ImageSampler {
-    let beyond = match content {
-        Content::Sprite => ImageAddressMode::ClampToEdge,
-        _ => ImageAddressMode::Repeat,
-    };
-    ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: beyond,
-        address_mode_v: beyond,
-        mipmap_filter: ImageFilterMode::Nearest,
-        lod_min_clamp: 1.0,
-        ..ImageSamplerDescriptor::linear()
-    })
+/// Signs end at their edges and have no smaller copies that could take their place.
+fn choose_sampler(content: Content, image: &mut Image) {
+    match content {
+        Content::Sprite => image.sampler = ImageSampler::linear(),
+        _ => follow_setting(image),
+    }
 }
 
 /// Unity only keeps how far a surface leans to the right (in the alpha, while the red is 1) and
@@ -223,7 +214,7 @@ impl Textures {
         let entry = self.known.entry((of.0.clone(), content));
         *entry.or_insert_with(|| {
             let mut image = content.read(root, of)?;
-            image.sampler = sampler(content);
+            choose_sampler(content, &mut image);
             images.push(image);
             Some(images.len() - 1)
         })
@@ -352,6 +343,7 @@ pub fn parse<T: DeserializeOwned>(text: &str) -> io::Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
 
     #[test]
     fn a_relief_says_how_far_a_surface_leans() {
@@ -368,9 +360,13 @@ mod tests {
 
     #[test]
     fn textures_are_half_as_fine_and_repeat_unless_they_are_signs() {
-        let descriptor = |content| match sampler(content) {
-            ImageSampler::Descriptor(descriptor) => descriptor,
-            ImageSampler::Default => ImageSamplerDescriptor::default(),
+        let descriptor = |content| {
+            let mut image = Image::default();
+            choose_sampler(content, &mut image);
+            match image.sampler {
+                ImageSampler::Descriptor(descriptor) => descriptor,
+                ImageSampler::Default => ImageSamplerDescriptor::default(),
+            }
         };
         let [wall, sign] = [Content::Whole, Content::Sprite].map(descriptor);
         // Coarser copies are never mixed with finer ones.
