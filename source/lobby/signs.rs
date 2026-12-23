@@ -382,6 +382,7 @@ pub fn install(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::import::maps_dir;
 
     #[test]
     fn clocks_cut_seconds_off() {
@@ -394,6 +395,30 @@ mod tests {
     fn long_names_are_cut_on_score_boards() {
         assert_eq!(score_line(7, "Ferris"), "7 - Ferris");
         assert_eq!(score_line(0, "ABCDEFGHIJKLMNOPQ"), "0 - ABCDEFGHIJKLMN");
+    }
+
+    /// In the files these fields look away from the hall, unlike the texts that they cover.
+    #[test]
+    #[ignore = "reads the original's files"]
+    fn the_colour_of_a_button_covers_both_clocks_of_the_stage() {
+        #[derive(serde::Deserialize)]
+        struct Scene {
+            network: MapFacts,
+        }
+        let scene = std::fs::read(maps_dir().join("level43/scene.json")).expect("the map");
+        let scene: Scene = serde_json::from_slice(&scene).expect("its signs");
+        let all = |kind| {
+            let signs = scene.network.signs.iter();
+            signs.filter(move |sign| sign.kind == kind)
+        };
+        assert_eq!(all(SignKind::TurnColor).count(), 2);
+        for (cover, clock) in all(SignKind::TurnColor).zip(all(SignKind::TurnTime)) {
+            let (cover, clock) = (place(cover, COVERS), place(clock, IN_FRONT));
+            let to_reader = clock.rotation * Vec3::Z;
+            assert!((cover.rotation * Vec3::Z).dot(to_reader) > 0.999);
+            let ahead = (cover.translation - clock.translation).dot(to_reader);
+            assert!((ahead - (COVERS - IN_FRONT)).abs() < 1e-3, "{ahead}");
+        }
     }
 
     #[test]

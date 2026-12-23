@@ -35,17 +35,19 @@ use bevy::{
 use fps_controller::{
     controller::{FpsCamera, FpsLook, MAP_BIT},
     net::{
+        client::News,
         convert::{look_along, vector},
+        facts,
         items::{BAT, BOMB, DOUBLE_BARREL, HeldItem, KATANA, PISTOL, REVOLVER, SNOWBALL},
         outfit::{Look, Worn},
         packet::{HostPacket, ModeState, PlayerId},
-        round::NO_KILLER,
+        round::{Effect, NO_KILLER},
         tables::{DORM, ModeKind},
         transport::signed,
         wire::Blob,
     },
     online::{
-        Online,
+        Online, OnlineNews,
         combat::CombatCue,
         controls::Pointer,
         level::{PartKind, Parts},
@@ -1189,6 +1191,14 @@ fn before_a_speaker(world: &mut World) -> Option<(Vec3, Vec3)> {
     Some((eyes, eyes - ahead * DISTANCE - Vec3::Y * DOWN))
 }
 
+/// The screens of the stage show what the last button did, or whose turn it is.
+fn color_screens(world: &mut World, state: facts::ButtonState) {
+    let packet = HostPacket::ButtonState {
+        state: state.into(),
+    };
+    world.write_message(OnlineNews(News::Round(Effect::Mode(packet))));
+}
+
 /// The middle of the first picture with this name, or of the first text with these words. The
 /// pointer does not count the display's pixels.
 fn find(world: &mut World, what: &str) -> Option<Vec2> {
@@ -1307,7 +1317,14 @@ impl Tour {
             return true;
         };
         self.seat = Some((place, middle));
+        let is_colored = name == "sight-TurnColor";
+        if is_colored && self.frames == SETTLING {
+            color_screens(world, facts::ButtonState::Harmless);
+        }
         if self.waited > LOOK && self.frames > SETTLING && self.take(world, &name) {
+            if is_colored {
+                color_screens(world, facts::ButtonState::Choose);
+            }
             self.sights.as_mut().and_then(Vec::pop);
             (self.waited, self.frames) = (0.0, 0);
             self.is_taken = false;

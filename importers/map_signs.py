@@ -122,6 +122,20 @@ def standing(matrix, size, pivot):
     return place, height
 
 
+def _front(rotation):
+    x, y, z, w = rotation
+    return np.array([2.0 * (x * z + w * y), 2.0 * (y * z - w * x), 1.0 - 2.0 * (x * x + y * y)])
+
+
+def towards_reader(rotation, text):
+    """The rotation of a coloured field, turned round if it looks away from who reads the text. In
+    the original that does not matter, because a field on a canvas shows on both sides."""
+    if _front(rotation) @ _front(text) >= 0.0:
+        return rotation
+    x, y, z, w = rotation
+    return [-z, w, x, -y]
+
+
 def signs_of(scene, scripts, is_shown, part_of):
     """Every text as a rectangle in Bevy's axes: x to the right, y up, z towards the reader."""
     canvas = Canvas(scene)
@@ -131,6 +145,7 @@ def signs_of(scene, scripts, is_shown, part_of):
             if not is_shown(gpid):
                 continue
             pointers = [fields.pointer()[1] for _ in kinds]
+            text_rotation = None
             for kind, text in zip(kinds, pointers):
                 if text not in scene.objs:
                     continue
@@ -139,6 +154,10 @@ def signs_of(scene, scripts, is_shown, part_of):
                 if stands is None:  # the same script in the display of the player
                     continue
                 place, height = stands
+                if kind != PLAIN:
+                    text_rotation = place["rotation"]
+                elif text_rotation is not None:
+                    place["rotation"] = towards_reader(place["rotation"], text_rotation)
                 raw = scene.objs[text].get_raw_data()
                 nothing = Style("", [0.0] * 4, 0.0, [0.0] * 2, [0.0] * 2, None, False)
                 style = nothing if kind == PLAIN else text_style(raw)
