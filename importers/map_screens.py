@@ -56,7 +56,7 @@ def read_sheet(source, clip, width, height):
     is_half = (clip["Width"], clip["Height"]) == (2 * width, 2 * height)
     assert is_half or (clip["Width"], clip["Height"]) == (width, height), "other sizes do not occur"
     assert width % BLOCK == height % BLOCK == 0
-    pictures = [in_blocks(picture) for picture in read_film(source, clip, is_half)]
+    pictures = list(read_film(source, clip, is_half, in_blocks))
     columns = WIDEST // width
     rows = -(-len(pictures) // columns)
     assert rows * height <= WIDEST, "too many pictures"

@@ -6,6 +6,7 @@ import ctypes
 import subprocess
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from ctypes import POINTER, byref, c_int, c_int64, c_uint, c_void_p
 from pathlib import Path
 
@@ -158,23 +159,26 @@ def in_bytes(values):
     return np.clip(np.rint(values), 0, 255).astype(np.uint8)
 
 
-def read_film(source: Path, clip: dict, is_half=False):
+def read_film(source: Path, clip: dict, is_half=False, finish=lambda picture: picture):
     """Every picture of a film as red, green, blue and opacity, with the first line on top, for a
-    texture that is as large as the film or half as wide and high. Raises an `OSError` if nothing
-    on this computer can decode it."""
+    texture that is as large as the film or half as wide and high, or whatever `finish` makes out
+    of it. Several threads do that at once. Raises an `OSError` if nothing on this computer can
+    decode the film."""
     place = clip["m_ExternalResources"]
     with open(source / Path(place["m_Source"]).name, "rb") as file:
         file.seek(place["m_Offset"])
         film = file.read(place["m_Size"])
     width, height = clip["Width"], clip["Height"]
     has_opacity = clip["m_HasSplitAlpha"]
-    # The opacity stands at the right side of the colours.
-    for bright, colors in read_planes(film, 2 * width if has_opacity else width, height):
+
+    def paint(planes):
+        bright, colors = planes
         # The numbers are those of BT.601 in 64ths. Black is written as 16 and grey as 128.
         light = 74.0 * (bright[:height].astype(np.float32) - 16.0)
         colors = colors[: height // 2, : width // 2].astype(np.float32) - 128.0
         spread = mean_of_blocks if is_half else between_blocks
         blue, red = np.moveaxis(spread(spread(colors, 0), 1), 2, 0)
+        # The opacity stands at the right side of the colours.
         light, opacity = light[:, :width], light[:, width : 2 * width]
         if not has_opacity:
             opacity = np.full_like(light, 64.0 * 255.0)
@@ -182,7 +186,10 @@ def read_film(source: Path, clip: dict, is_half=False):
             light, opacity = halved(light), halved(opacity)
         green = light - 25.0 * blue - 52.0 * red
         picture = [light + 102.0 * red, green, light + 127.0 * blue, opacity]
-        yield in_bytes(np.stack(picture, axis=2) / 64.0)
+        return finish(in_bytes(np.stack(picture, axis=2) / 64.0))
+
+    with ThreadPoolExecutor() as threads:
+        yield from threads.map(paint, read_planes(film, (1 + has_opacity) * width, height))
 
 
 def as_shown(picture):

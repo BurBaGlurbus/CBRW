@@ -341,7 +341,7 @@ def read_waiting(files, dest):
     """All pictures of the film on one sheet. Without them the windows show a ring of their own."""
     clip = files.object(*WAITING).read_typetree()
     try:
-        pictures = [as_shown(picture) for picture in read_film(files.source, clip)]
+        pictures = list(read_film(files.source, clip, finish=as_shown))
     except OSError as error:
         print("Nothing here can decode films:", error)
         return
