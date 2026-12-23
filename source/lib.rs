@@ -10,4 +10,4 @@ pub mod voice;
 pub mod settings;
 
 // Convenience top-level re-exports for downstream callers and integration tests.
-pub use player::{capsule_mesh, controller, shake};
+pub use player::{controller, shake};
