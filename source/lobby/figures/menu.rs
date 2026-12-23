@@ -181,7 +181,10 @@ mod tests {
         winner,
     };
     use super::*;
-    use crate::{light::LitMaterial, map::shield::ShieldMaterial};
+    use crate::{
+        light::LitMaterial,
+        map::{shield::ShieldMaterial, water::WaterMaterial},
+    };
     use bevy::{
         mesh::skinning::SkinnedMeshInverseBindposes, state::app::StatesPlugin,
         time::TimeUpdateStrategy,
@@ -245,6 +248,7 @@ mod tests {
             .init_asset::<SkinnedMeshInverseBindposes>()
             .init_asset::<LitMaterial>()
             .init_asset::<ShieldMaterial>()
+            .init_asset::<WaterMaterial>()
             .init_resource::<Missing>()
             .init_resource::<Unfinished>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
