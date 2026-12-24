@@ -15,6 +15,9 @@
 
 CBRW aims to be a faithful 1:1 rewrite of Crab Game 1.362. Its movement constants, camera shakes, menu layouts and settings defaults were measured in the original game instead of guessed, and [NOTES.md](NOTES.md) records where they come from.
 
+> [!NOTE]
+> **This project was written with AI.** Expect mistakes, and check the code yourself before you rely on it.
+
 You need your own copy of Crab Game on Steam. CBRW reads the models, maps and sounds from that installation, and this repository contains none of them.
 
 ## What works
