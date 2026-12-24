@@ -112,7 +112,7 @@ pub struct Art(pub Set<Handle<Image>>);
 struct Reader(JoinHandle<io::Result<Set<Image>>>);
 
 fn folder() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/picture")
+    fps_controller::files::generated("picture")
 }
 
 fn read_file((name, shape): (&str, Shape)) -> io::Result<Image> {

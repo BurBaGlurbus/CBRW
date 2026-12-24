@@ -10,7 +10,7 @@ use std::{
     fs::{self, File},
     io::{self, BufWriter},
     panic,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Mutex, PoisonError},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -52,7 +52,7 @@ pub fn start(_: &mut App) -> Option<BoxedLayer> {
 
 /// Every run has a file of its own, because a test may need a few.
 fn create() -> io::Result<(PathBuf, Record)> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    let folder = fps_controller::files::root().join("target");
     fs::create_dir_all(&folder)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let path = folder.join(format!("packets-{}.txt", now.unwrap_or_default().as_secs()));

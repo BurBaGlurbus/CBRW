@@ -6,7 +6,8 @@ pub mod movement;
 pub mod particles;
 pub mod picture;
 
-pub use movement::{Bank as MovementBank, Grass, game_data, preview};
+pub use fps_controller::files::game_data;
+pub use movement::{Bank as MovementBank, Grass, preview};
 
 use bevy::prelude::*;
 use std::io;

@@ -17,8 +17,13 @@ use bevy::{
     mesh::PrimitiveTopology,
     prelude::*,
 };
-use fps_controller::{controller::*, online::Online, shake::perlin_noise};
-use std::{io, path::PathBuf, process::Command};
+use fps_controller::{
+    controller::*,
+    files::{self, game_data},
+    online::Online,
+    shake::perlin_noise,
+};
+use std::io;
 
 #[derive(Resource)]
 struct Imported {
@@ -46,23 +51,13 @@ fn decode(mut bytes: &[u8]) -> io::Result<Imported> {
     })
 }
 
-pub fn game_data() -> PathBuf {
-    let root = std::env::var_os("CRAB_GAME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(r"C:\Program Files (x86)\Steam\steamapps\common\Crab Game")
-        });
-    root.join("Crab Game_Data")
-}
-
 pub fn install(app: &mut App) -> io::Result<()> {
     if std::env::args_os().any(|s| s == "--controller-only") {
         return Ok(());
     }
     let data = game_data();
-    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let cache = project.join("target/movement.fx");
-    let script = project.join("importers/import_fx.py");
+    let cache = files::generated("movement.fx");
+    let script = files::importer("import_fx.py");
     let mut latest = script.metadata()?.modified()?;
     for name in [
         "sharedassets0.assets",
@@ -79,9 +74,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .and_then(|m| m.modified())
         .is_ok_and(|t| t >= latest)
     {
-        let status = Command::new("uv")
-            .args(["run", "--no-project", "--with", "UnityPy==1.25.4", "python"])
-            .arg(script)
+        let status = files::python("import_fx.py")
             .arg(data)
             .arg(&cache)
             .status()

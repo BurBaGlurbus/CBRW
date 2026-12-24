@@ -22,6 +22,7 @@ use board::Board;
 use button::Depth;
 use fps_controller::{
     controller::*,
+    files,
     online::{
         Online,
         things::{Target, Usable},
@@ -29,7 +30,7 @@ use fps_controller::{
 };
 use round::Role;
 use serde::Deserialize;
-use std::{fs, io, path::PathBuf, process::Command};
+use std::{fs, io, path::PathBuf};
 
 pub const SPAWN: Vec3 = Vec3::new(-25., -17.8, 14.57);
 pub const YAW: f32 = -59.6;
@@ -98,10 +99,9 @@ struct Scene {
 struct Dorm(PathBuf, Scene, Vec<[f32; 8]>);
 
 pub fn install(app: &mut App) -> io::Result<()> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dest = root.join("target/dorm");
+    let dest = files::generated("dorm");
     let data = crate::effect::game_data();
-    let script = root.join("importers/import_dorm.py");
+    let script = files::importer("import_dorm.py");
     let mut changed = script.metadata()?.modified()?;
     for file in [
         "resources.assets",
@@ -134,17 +134,7 @@ pub fn install(app: &mut App) -> io::Result<()> {
         .iter()
         .any(|name| !dest.join(name).exists())
     {
-        let status = Command::new("uv")
-            .args([
-                "run",
-                "--no-project",
-                "--with",
-                "UnityPy==1.25.4",
-                "--with",
-                "numpy",
-                "python",
-            ])
-            .arg(script)
+        let status = files::python("import_dorm.py")
             .arg(data)
             .arg(&dest)
             .status()?;

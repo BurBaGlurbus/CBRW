@@ -36,6 +36,7 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions},
 };
 use fps_controller::{
+    files,
     settings::{GameSettings, ManagedGraphicsCamera},
     shake::{ShakePreset, Shaker},
 };
@@ -45,7 +46,6 @@ use std::{
     f32::consts::PI,
     fs, io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 // Measured from level0 Camera (#226) and MenuCamera (#4739), Z-mirrored into Bevy.
@@ -303,10 +303,9 @@ fn decode_audio(mut bytes: &[u8]) -> io::Result<[PcmClip; 3]> {
 
 /// Converts the original's menu if that has not been done yet, and returns the folder.
 pub(super) fn ensure_menu_imported() -> io::Result<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let dest = root.join("target/menu");
+    let dest = files::generated("menu");
     let data = crate::effect::game_data();
-    let script = root.join("importers/import_menu.py");
+    let script = files::importer("import_menu.py");
     let mut changed = script.metadata()?.modified()?;
     for file in [
         "level0",
@@ -339,17 +338,7 @@ pub(super) fn ensure_menu_imported() -> io::Result<PathBuf> {
         .is_ok_and(|t| t >= changed)
         || required.iter().any(|name| !dest.join(name).exists())
     {
-        let status = Command::new("uv")
-            .args([
-                "run",
-                "--no-project",
-                "--with",
-                "UnityPy==1.25.4",
-                "--with",
-                "numpy",
-                "python",
-            ])
-            .arg(&script)
+        let status = files::python("import_menu.py")
             .arg(&data)
             .arg(&dest)
             .status()?;

@@ -492,7 +492,7 @@ struct Reader {
 }
 
 fn folder() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/models")
+    fps_controller::files::generated("models")
 }
 
 fn list() -> PathBuf {

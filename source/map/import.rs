@@ -1,12 +1,12 @@
 //! Runs the map importer, which reads the installed game (`importers/import_map.py`).
 
+pub use fps_controller::files::python;
 use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
-    process::Command,
     sync::{Condvar, Mutex, PoisonError},
 };
 
@@ -25,28 +25,7 @@ static RUNNING: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 static FINISHED: Condvar = Condvar::new();
 
 pub fn maps_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/maps")
-}
-
-/// Starts one of the importers.
-pub fn python(script: &str) -> Command {
-    let mut command = Command::new("uv");
-    command
-        .args([
-            "run",
-            "--no-project",
-            "--with",
-            "UnityPy==1.25.4",
-            "--with",
-            "numpy",
-            "python",
-        ])
-        .arg(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("importers")
-                .join(script),
-        );
-    command
+    fps_controller::files::generated("maps")
 }
 
 pub fn ensure_catalog() -> io::Result<Vec<MapEntry>> {

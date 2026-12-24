@@ -252,7 +252,7 @@ impl Art {
 }
 
 fn folder() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/online")
+    fps_controller::files::generated("online")
 }
 
 /// Runs the importer if that has not happened yet, and reads its files.

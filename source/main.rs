@@ -26,6 +26,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use effect::picture::{self, Lens};
 use fps_controller::{
+    files,
     online::{Online, OnlinePlugin},
     player::controller::{
         FpsCamera, FpsControllerPlugin, FpsLook, FpsSettings, FpsTuning, physics_plugins,
@@ -33,6 +34,7 @@ use fps_controller::{
     },
     settings::{ManagedGraphicsCamera, SettingsPlugin},
 };
+use std::io::IsTerminal;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AppMode {
@@ -48,6 +50,30 @@ pub enum AppMode {
 }
 
 fn main() -> std::io::Result<()> {
+    if !files::is_packed() {
+        return run();
+    }
+    let result = prepare_folder().and_then(|()| run());
+    // Whoever has clicked on the program could not read the reason in a window that closes.
+    if let Err(error) = &result
+        && std::io::stdin().is_terminal()
+    {
+        eprintln!("\nCBRW could not start: {error}\nREADME.txt says what it needs. Press Enter.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    result
+}
+
+/// A packed copy starts without generated data.
+fn prepare_folder() -> std::io::Result<()> {
+    let menu = files::generated("menu");
+    if !menu.exists() {
+        println!("The first start reads your copy of Crab Game. This takes a few minutes.");
+    }
+    std::fs::create_dir_all(files::root().join("target"))
+}
+
+fn run() -> std::io::Result<()> {
     if light::preview::is_wanted() {
         return end(light::preview::run(default_plugins(true)));
     }

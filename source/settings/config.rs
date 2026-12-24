@@ -550,7 +550,7 @@ impl GameSettings {
     }
 
     pub fn settings_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/settings.json")
+        crate::files::generated("settings.json")
     }
 
     pub fn load_or_default() -> Self {
