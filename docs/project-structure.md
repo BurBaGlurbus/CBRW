@@ -7,6 +7,8 @@ CBRW/
 ├── Cargo.toml                   # Builds target/release/CBRW.exe + fps_controller library
 ├── build.rs                     # Loads steam_api64.dll late and copies it next to CBRW.exe
 ├── build.bat                    # Windows helper: build.bat [run | test]
+├── package.ps1                  # Packs target/CBRW-<version>-windows.zip for other PCs
+├── packaging/                   # README.txt and licence of uv for the zip
 ├── README.md                    # Overview and quick start
 ├── docs/                        # Playing, command line, project structure, library
 ├── NOTES.md                     # Reverse-engineered RVAs, constants, and approximations
@@ -38,6 +40,7 @@ CBRW/
 └── source/
     ├── main.rs                  # CBRW.exe entrypoint, AppMode state machine, CLI routing
     ├── lib.rs                   # Reusable fps_controller library root
+    ├── files.rs                 # Where importers, generated data, and the game are (library)
     ├── player/                  # First-person physics, noclip, camera shake, capsule mesh
     │   ├── controller.rs        # Movement, sliding, ice, ladders, water, noclip, rebinds
     │   ├── shake.rs             # MilkShake Perlin camera shake solver and presets

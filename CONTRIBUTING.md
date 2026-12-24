@@ -35,6 +35,10 @@ launch the sandbox, and `build.bat test` to run the headless movement suite.
 
 The importer reads the local game installation and writes generated data into `target/`. Generated files, Steam files and captured media are ignored and should not be committed.
 
+## Packing a release
+
+`.\package.ps1 -Version v1.0.0` builds `target/CBRW-v1.0.0-windows.zip`, which runs on PCs without Rust, uv or this checkout. Try the zip in a folder outside the checkout before you upload it: `source/files.rs` decides which importers and data a copy uses.
+
 ## Before opening a pull request
 
 Run the formatting check and tests.

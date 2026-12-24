@@ -37,7 +37,9 @@ You need your own copy of Crab Game on Steam. CBRW reads the models, maps and so
 
 ## Quick start
 
-You need Windows, [Rust](https://rustup.rs) (stable), [uv](https://docs.astral.sh/uv/) and Crab Game installed through Steam.
+**Without building:** download the zip from the [releases](https://github.com/BurBaGlurbus/CBRW/releases), unpack all of it and start `CBRW.exe`. You need Windows, Crab Game installed through Steam, and the internet at the first start.
+
+**From source:** you need Windows, [Rust](https://rustup.rs) (stable), [uv](https://docs.astral.sh/uv/) and Crab Game installed through Steam.
 
 ```powershell
 git clone https://github.com/BurBaGlurbus/CBRW.git
@@ -48,7 +50,7 @@ cd CBRW
 This builds `target/release/CBRW.exe` and starts it. `cargo run --release` does the same.
 
 - **The first start takes longer**, because CBRW converts what it needs from your installation into the ignored `target/` folder. Players and maps follow when you first open **Find Game** or **Start Game**, which takes a few minutes.
-- **Crab Game is somewhere else?** Set `CRAB_GAME_DIR` to the folder that contains `Crab Game.exe`. The default is `C:\Program Files (x86)\Steam\steamapps\common\Crab Game`.
+- **Crab Game is somewhere else?** CBRW looks in all your Steam libraries. For any other place, set `CRAB_GAME_DIR` to the folder that contains `Crab Game.exe`.
 - **Online play** needs the running Steam client. To build without Steam, use `cargo build --release --no-default-features`.
 
 ## Ways to play
