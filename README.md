@@ -29,9 +29,7 @@ You need your own copy of Crab Game on Steam. CBRW reads the models, maps and so
 | 🧢 **Cosmetics** | Everybody wears their Steam items, and you choose yours on the inventory page |
 | ⚙️ **Menus** | The main menu and all five settings tabs, including key rebinding |
 
-> [!IMPORTANT]
-> **Online play has not been tested with the original game yet.** Whole games run between copies of CBRW in automated tests, but no lobby has been shared with an original client. For a first try, use a private lobby with friends who know about it.
->
+
 > CBRW is an unofficial client and marks itself as one. It hides lobbies of unchanged hosts by default and asks before joining one. [More about playing with others](docs/playing.md#playing-with-others)
 
 ## Quick start
