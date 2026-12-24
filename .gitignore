@@ -1,2 +1,3 @@
 target/
 CONVERSATION.md
+__pycache__/
